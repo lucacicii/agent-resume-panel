@@ -55,6 +55,19 @@ export function getSettingSections(): SettingSection[] {
           enumLabels: Object.fromEntries(UI_LANGUAGE_OPTIONS.map((value) => [value, getUiLanguageOptionLabel(value)]))
         },
         {
+          key: "sidebarViewMode",
+          label: t("settings.fieldSidebarViewModeLabel"),
+          description: t("settings.fieldSidebarViewModeDescription"),
+          type: "enum",
+          default: "webview",
+          enum: ["webview", "tree", "both"],
+          enumLabels: {
+            webview: t("settings.enum.sidebarViewModeWebview"),
+            tree: t("settings.enum.sidebarViewModeTree"),
+            both: t("settings.enum.sidebarViewModeBoth")
+          }
+        },
+        {
           key: "maxItems",
           label: t("settings.fieldMaxItemsLabel"),
           description: t("settings.fieldMaxItemsDescription"),

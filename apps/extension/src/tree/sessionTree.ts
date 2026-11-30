@@ -76,7 +76,7 @@ interface ShowMoreProjectSessionsNode {
   remaining: number;
 }
 
-interface ProjectNode {
+export interface ProjectNode {
   kind: "project";
   projectPath: string;
   projectId?: string;
@@ -87,7 +87,7 @@ interface ProjectNode {
   favorited?: boolean;
 }
 
-interface SessionNode {
+export interface SessionNode {
   kind: "session";
   session: AgentSession;
   showProjectName?: boolean;
@@ -302,6 +302,39 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     });
     return page.sessions.map((s) => this.applySummaryOverride(s));
   }
+  getSessionDisplayDetails(session: AgentSession): {
+    label: string;
+    description: string;
+    tooltip: string;
+    gtdStatusLabel?: string;
+    hasNote: boolean;
+    herdrMatch?: HerdrSessionMatch;
+  } {
+    const item = buildSessionTreeItem(session, this.getSessionTreeItemOptions(false));
+    const tooltipText =
+      typeof item.tooltip === "string"
+        ? item.tooltip
+        : item.tooltip instanceof vscode.MarkdownString
+          ? item.tooltip.value
+          : "";
+    return {
+      label: typeof item.label === "string" ? item.label : session.title,
+      description: typeof item.description === "string" ? item.description : "",
+      tooltip: tooltipText,
+      gtdStatusLabel: this.gtdStatusResolver(session),
+      hasNote: this.hasSessionNoteResolver(session),
+      herdrMatch: this.herdrMatchResolver(session)
+    };
+  }
+
+  getProjectTooltipText(projectPath: string): string {
+    return buildProjectTooltip(
+      projectPath,
+      this.projectAliasResolver(projectPath),
+      this.hasProjectNoteResolver(projectPath)
+    );
+  }
+
   getTreeItem(element: TreeNode): vscode.TreeItem {
     switch (element.kind) {
       case "recentRoot":

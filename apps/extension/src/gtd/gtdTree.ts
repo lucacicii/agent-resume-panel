@@ -11,7 +11,7 @@ import { SessionGtdStore } from "./sessionGtdStore";
 const gtdInitialLimit = 20;
 const gtdLimitStep = 20;
 
-type GtdTreeNode =
+export type GtdTreeNode =
   | { kind: "status"; status: GtdStatus; count: number }
   | { kind: "session"; session: AgentSession }
   | { kind: "showMoreStatus"; status: GtdStatus; remaining: number }

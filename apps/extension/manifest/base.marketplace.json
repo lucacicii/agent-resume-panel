@@ -55,6 +55,7 @@
   ],
   "activationEvents": [
     "onStartupFinished",
+    "onView:agentResume.panel",
     "onView:agentResume.sessions",
     "onView:agentResume.acpChats",
     "onView:agentResume.gtd",
@@ -217,6 +218,16 @@
           ],
           "default": "legacy",
           "description": "Sidebar session cap. legacy uses Max Sessions; full shows up to syncMaxItems."
+        },
+        "agentResume.sidebarViewMode": {
+          "type": "string",
+          "enum": [
+            "webview",
+            "tree",
+            "both"
+          ],
+          "default": "webview",
+          "description": "Sidebar presentation mode: webview (unified panel), tree (legacy tree views), or both."
         },
         "agentResume.acp.autoApprovePermissions": {
           "type": "string",
@@ -764,24 +775,35 @@
     "views": {
       "agentResume": [
         {
+          "id": "agentResume.panel",
+          "name": "Agent Resume",
+          "type": "webview",
+          "icon": "$(layers)",
+          "when": "config.agentResume.sidebarViewMode != 'tree'"
+        },
+        {
           "id": "agentResume.sessions",
           "name": "Sessions",
-          "icon": "$(history)"
+          "icon": "$(history)",
+          "when": "config.agentResume.sidebarViewMode != 'webview'"
         },
         {
           "id": "agentResume.acpChats",
           "name": "ACP Chats",
-          "icon": "$(comment-discussion)"
+          "icon": "$(comment-discussion)",
+          "when": "config.agentResume.sidebarViewMode != 'webview'"
         },
         {
           "id": "agentResume.gtd",
           "name": "GTD",
-          "icon": "$(tag)"
+          "icon": "$(tag)",
+          "when": "config.agentResume.sidebarViewMode != 'webview'"
         },
         {
           "id": "agentResume.notes",
           "name": "Notes",
-          "icon": "$(notebook)"
+          "icon": "$(notebook)",
+          "when": "config.agentResume.sidebarViewMode != 'webview'"
         }
       ]
     },

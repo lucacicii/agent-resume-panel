@@ -8,7 +8,7 @@ import { agentIconPath } from "../icons/agentIcons";
 import { matchesProjectScope, ProjectFilterScope } from "../filter/projectFilter";
 import { AcpSessionRecord } from "./types";
 
-type AcpChatTreeNode =
+export type AcpChatTreeNode =
   | { kind: "recentRoot" }
   | { kind: "projectsRoot" }
   | { kind: "warning"; message: string }
@@ -87,6 +87,24 @@ export class AcpChatTreeProvider implements vscode.TreeDataProvider<AcpChatTreeN
       return node.record.projectPath;
     }
     return undefined;
+  }
+
+  getChatTooltipText(record: AcpSessionRecord): string {
+    const title = record.title || t("tree.acp.defaultTitle");
+    return [
+      title,
+      t("tree.acp.tooltipAcpAgent", record.provider),
+      t("tree.acp.tooltipProject", record.projectPath),
+      t("tree.acp.tooltipMessages", record.messageCount),
+      record.acpSessionId ? t("tree.acp.tooltipAcpSession", record.acpSessionId) : undefined,
+      t("tree.acp.tooltipChatId", record.id)
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  getProjectTooltipText(projectPath: string): string {
+    return buildAcpProjectTooltip(projectPath, this.projectAliasResolver(projectPath));
   }
 
   getTreeItem(element: AcpChatTreeNode): vscode.TreeItem {

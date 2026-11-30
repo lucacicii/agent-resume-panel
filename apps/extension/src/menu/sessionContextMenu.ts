@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import { t } from "../i18n";
 
-type SessionMenuAction =
+export type SessionMenuAction =
   | "copyResumeCommand"
   | "openProject"
   | "openInGhostty"
@@ -13,7 +13,7 @@ type SessionMenuAction =
   | "openSessionNote"
   | "deleteSessionNote";
 
-const ALL_SESSION_MENU_ACTIONS: SessionMenuAction[] = [
+export const ALL_SESSION_MENU_ACTIONS: SessionMenuAction[] = [
   "copyResumeCommand",
   "openProject",
   "openInGhostty",
@@ -36,7 +36,7 @@ const DEFAULT_MAIN_SESSION_ACTIONS: SessionMenuAction[] = [
 const CONFIG_KEY = "sessionMenu.mainActions";
 const ORDER_CONFIG_KEY = "sessionMenu.itemOrder";
 
-function getSessionMenuActionLabels(): Record<SessionMenuAction, string> {
+export function getSessionMenuActionLabels(): Record<SessionMenuAction, string> {
   return {
     copyResumeCommand: t("menu.session.copyResumeCommand"),
     openProject: t("menu.session.openProject"),

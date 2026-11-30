@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src {{cspSource}}; style-src {{cspSource}}; script-src 'nonce-{{nonce}}';"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="{{styleUri}}" />
+  </head>
+  <body>
+    <div class="sidebar-shell">
+      <header class="sidebar-header">
+        <nav id="tab-bar" class="tab-bar" role="tablist" aria-label="Agent Resume Views"></nav>
+        <div id="toolbar-row" class="toolbar-row" role="toolbar"></div>
+        <div id="filter-banner" class="filter-banner hidden"></div>
+      </header>
+      <main id="tree-root" class="tree-root" role="tree" tabindex="0"></main>
+    </div>
+    <div id="context-menu" class="context-menu hidden" role="menu"></div>
+    <div id="context-submenu" class="context-menu context-submenu hidden" role="menu"></div>
+    <div id="hover-tooltip" class="hover-tooltip hidden" role="tooltip"></div>
+    <script nonce="{{nonce}}" src="{{scriptUri}}"></script>
+  </body>
+</html>

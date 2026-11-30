@@ -145,6 +145,7 @@ import { SessionTreeDragDrop } from "./tree/sessionTreeDragDrop";
 import { projectUri, sessionQuickPickLabel, SessionTreeProvider } from "./tree/sessionTree";
 import { PANEL_DOC_ISSUES, PANEL_DOC_README } from "./constants/docLinks";
 import { configureMcpCommand, syncBundledMcpIfInstalled } from "./mcp/configureMcpCommand";
+import { SidebarWebviewProvider } from "./sidebar/sidebarWebviewProvider";
 import { promptReloadIfContributionsStale } from "./upgrade/contributionSync";
 
 type NewSessionTarget = AgentProvider | "codexApp" | "ghostty";
@@ -343,8 +344,25 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
   });
 
   const currentProjectFilter = new CurrentProjectFilterController(context);
+  const sidebarProvider = new SidebarWebviewProvider({
+    context,
+    tree,
+    acpTree,
+    gtdTree,
+    notesTree,
+    notesStore,
+    currentProjectFilter,
+    onRefreshSessions: () => refresh(tree, true),
+    onRefreshAcpChats: () => refreshAcpChats(acpTree, true),
+    onRefreshNotes: async () => {
+      refreshNotesUi(tree, true);
+    },
+    onOpenSettingsToProjectMenu: () => openSettingsPanelToProjectMenu(context),
+    onOpenSettingsToSessionMenu: () => openSettingsPanelToSessionMenu(context)
+  });
   const applyCurrentProjectFilterDescriptions = () => {
     const desc = currentProjectFilter.getDescriptionLabel();
+    sidebarProvider.setDescription(desc);
     treeView.description = desc;
     acpTreeView.description = desc;
     gtdTreeView.description = desc;
@@ -359,11 +377,20 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     gtdTree?.setProjectFilter(scope);
     notesTree?.setProjectFilter(scope);
     applyCurrentProjectFilterDescriptions();
+    sidebarProvider.scheduleRefresh();
   };
   void currentProjectFilter.initialize();
   applyCurrentProjectFilter();
 
   context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider(SidebarWebviewProvider.viewId, sidebarProvider, {
+      webviewOptions: { retainContextWhenHidden: true }
+    }),
+    sidebarProvider,
+    tree.onDidChangeTreeData(() => sidebarProvider.scheduleRefresh()),
+    acpTree.onDidChangeTreeData(() => sidebarProvider.scheduleRefresh()),
+    gtdTree.onDidChangeTreeData(() => sidebarProvider.scheduleRefresh()),
+    notesTree.onDidChangeTreeData(() => sidebarProvider.scheduleRefresh()),
     treeView,
     acpTreeView,
     gtdTreeView,
@@ -376,6 +403,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       gtdTree?.refresh();
       backgroundAutoRename?.onHerdrTerminalsChanged(herdrTracker.getTerminals());
       applyHerdrAvailability();
+      sidebarProvider.scheduleRefresh();
     }),
     backgroundAutoRename,
     { dispose: () => setHerdrSessionTracker(undefined) },
@@ -752,15 +780,18 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
         event.affectsConfiguration("agentResume.projectMenu.itemOrder")
       ) {
         void applyProjectMenuContextFromConfig();
+        sidebarProvider.scheduleRefresh();
       }
       if (
         event.affectsConfiguration("agentResume.sessionMenu.mainActions") ||
         event.affectsConfiguration("agentResume.sessionMenu.itemOrder")
       ) {
         void applySessionMenuContextFromConfig();
+        sidebarProvider.scheduleRefresh();
       }
       if (event.affectsConfiguration("agentResume.codexIdePanelResume")) {
         void applyCodexIdePanelContext();
+        sidebarProvider.scheduleRefresh();
       }
       if (
         event.affectsConfiguration("agentResume.herdrSocketPath") ||
@@ -838,7 +869,8 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     refreshSessionSearch: refreshSessionSearchPanel,
     refreshSessionPreview: refreshSessionPreviewPanel,
     refreshSessionManager: refreshSessionManagerPanel,
-    refreshAcpChatPanels
+    refreshAcpChatPanels,
+    refreshSidebarPanel: () => sidebarProvider.refreshLocalizedUi()
   });
 
   onDidChangeSessionsEmitter = new vscode.EventEmitter<void>();

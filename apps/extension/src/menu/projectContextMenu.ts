@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import { t } from "../i18n";
 
-type ProjectMenuAction =
+export type ProjectMenuAction =
   | "favorite"
   | "setProjectAlias"
   | "openProject"
@@ -20,7 +20,7 @@ type ProjectMenuAction =
   | "openProjectNote"
   | "deleteProjectNote";
 
-const ALL_PROJECT_MENU_ACTIONS: ProjectMenuAction[] = [
+export const ALL_PROJECT_MENU_ACTIONS: ProjectMenuAction[] = [
   "favorite",
   "setProjectAlias",
   "openProject",
@@ -45,7 +45,7 @@ const DEFAULT_MAIN_ACTIONS: ProjectMenuAction[] = ["newCodexSession", "newClaude
 const CONFIG_KEY = "projectMenu.mainActions";
 const ORDER_CONFIG_KEY = "projectMenu.itemOrder";
 
-function getProjectMenuActionLabels(): Record<ProjectMenuAction, string> {
+export function getProjectMenuActionLabels(): Record<ProjectMenuAction, string> {
   return {
     favorite: t("menu.project.favorite"),
     setProjectAlias: t("menu.project.setProjectAlias"),
