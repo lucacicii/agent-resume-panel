@@ -8,6 +8,15 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.24.1]
+
+#### 新增
+
+- **本地 MCP 服务推广说明与使用引导**：
+  - 在仓库根目录 [README.md](../../README.md)、商店 [apps/extension/README.md](README.md) 与 [MCP 使用文档](../../docs/panel/mcp.md) 中补充本地 stdio MCP（12 款客户端一键配置、零云端、关闭 VS Code 仍可用）亮点说明与典型提问示例，并补齐 Alma 客户端文档。
+  - 在侧边栏底部新增可关闭的本地 MCP 引导横幅（仅在尚未注册任何 MCP 客户端且未关闭时展示），支持「一键配置」「了解详情（直达设置页本地 MCP 分栏）」与状态自动联动刷新。
+  - 在「Agent Resume 设置 → 本地 MCP」新增「启用后你可以这样问 AI」场景卡片与一键复制示例提示词。
+
 ### [2.24.0]
 
 #### 新增
@@ -662,6 +671,15 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.24.1]
+
+#### Added
+
+- **Local MCP Server Promotion & Onboarding**:
+  - Highlighted the built-in local stdio MCP server across root [README.md](../../README.md), Marketplace/Open VSX [apps/extension/README.md](README.md), and [MCP docs](../../docs/panel/mcp.md) with concrete example prompts, zero-cloud/offline benefits, and full 12-client coverage (including Alma).
+  - Added a compact, dismissible Local MCP onboarding banner to the bottom of the unified sidebar when no MCP clients are registered yet, with **Set Up MCP…**, **Details** (deep-linking to **Settings → Local MCP**), and automatic hiding once a client is registered.
+  - Added a **"What You Can Ask Your Agent"** example prompts section with one-click copy buttons inside **Agent Resume Settings → Local MCP**.
 
 ### [2.24.0]
 
