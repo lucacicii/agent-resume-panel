@@ -135,6 +135,7 @@ import { scheduleUnifiedSearchIndexSync } from "./search/unifiedSearch";
 import {
   openSettingsPanel,
   openSettingsPanelToAcp,
+  openSettingsPanelToMcp,
   openSettingsPanelToProjectMenu,
   openSettingsPanelToSessionMenu,
   refreshSettingsPanel,
@@ -358,7 +359,8 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       refreshNotesUi(tree, true);
     },
     onOpenSettingsToProjectMenu: () => openSettingsPanelToProjectMenu(context),
-    onOpenSettingsToSessionMenu: () => openSettingsPanelToSessionMenu(context)
+    onOpenSettingsToSessionMenu: () => openSettingsPanelToSessionMenu(context),
+    onOpenSettingsToMcp: () => openSettingsPanelToMcp(context)
   });
   const applyCurrentProjectFilterDescriptions = () => {
     const desc = currentProjectFilter.getDescriptionLabel();
@@ -604,7 +606,10 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     ),
     vscode.commands.registerCommand("agentResume.openSettings", () => openSettingsPanel(context)),
     vscode.commands.registerCommand("agentResume.openAcpSettings", () => openSettingsPanelToAcp(context)),
-    vscode.commands.registerCommand("agentResume.configureMcp", () => configureMcpCommand(context)),
+    vscode.commands.registerCommand("agentResume.configureMcp", async () => {
+      await configureMcpCommand(context);
+      sidebarProvider.scheduleRefresh(50);
+    }),
     vscode.commands.registerCommand("agentResume.openDocumentation", () =>
       vscode.env.openExternal(vscode.Uri.parse(PANEL_DOC_README))
     ),

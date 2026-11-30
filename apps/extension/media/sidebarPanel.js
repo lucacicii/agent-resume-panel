@@ -8,6 +8,7 @@
   const contextMenuEl = document.getElementById("context-menu");
   const contextSubmenuEl = document.getElementById("context-submenu");
   const hoverTooltipEl = document.getElementById("hover-tooltip");
+  const mcpPromoBannerEl = document.getElementById("mcp-promo-banner");
 
   /** @type {Record<string, string>} */
   let uiStrings = {};
@@ -1861,6 +1862,81 @@
     }
   }
 
+  function renderMcpPromoBanner() {
+    if (!mcpPromoBannerEl) {
+      return;
+    }
+    const visible = Boolean(appState && appState.mcpPromo && appState.mcpPromo.visible);
+    if (!visible) {
+      mcpPromoBannerEl.classList.add("hidden");
+      mcpPromoBannerEl.innerHTML = "";
+      return;
+    }
+
+    mcpPromoBannerEl.classList.remove("hidden");
+    mcpPromoBannerEl.innerHTML = "";
+
+    const header = document.createElement("div");
+    header.className = "mcp-promo-header";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "mcp-promo-title-wrap";
+    titleWrap.appendChild(svgIcon("sparkle"));
+    const titleText = document.createElement("span");
+    titleText.className = "mcp-promo-title-text";
+    titleText.textContent = uiStrings.mcpPromoTitle || "Local MCP Ready";
+    titleWrap.appendChild(titleText);
+
+    const dismissLabel = uiStrings.mcpPromoDismiss || "Dismiss Local MCP notice";
+    const dismissBtn = document.createElement("button");
+    dismissBtn.type = "button";
+    dismissBtn.className = "mcp-promo-dismiss";
+    dismissBtn.textContent = "×";
+    dismissBtn.setAttribute("aria-label", dismissLabel);
+    dismissBtn.dataset.tooltip = dismissLabel;
+    dismissBtn.addEventListener("mouseenter", () => scheduleTooltipFor(dismissBtn, dismissLabel));
+    dismissBtn.addEventListener("mouseleave", hideTooltip);
+    dismissBtn.addEventListener("click", () => {
+      hideTooltip();
+      vscode.postMessage({ type: "dismissMcpPromo" });
+    });
+
+    header.appendChild(titleWrap);
+    header.appendChild(dismissBtn);
+
+    const body = document.createElement("p");
+    body.className = "mcp-promo-body";
+    body.textContent =
+      uiStrings.mcpPromoBody ||
+      "Let Claude Code, Codex, Cursor & more search your local sessions, GTD & notes — works offline even when VS Code is closed.";
+
+    const actions = document.createElement("div");
+    actions.className = "mcp-promo-actions";
+
+    const setupBtn = document.createElement("button");
+    setupBtn.type = "button";
+    setupBtn.className = "mcp-promo-btn mcp-promo-btn-primary";
+    setupBtn.textContent = uiStrings.mcpPromoConfigure || "Set Up MCP…";
+    setupBtn.addEventListener("click", () => {
+      vscode.postMessage({ type: "configureMcp" });
+    });
+
+    const learnBtn = document.createElement("button");
+    learnBtn.type = "button";
+    learnBtn.className = "mcp-promo-btn mcp-promo-btn-secondary";
+    learnBtn.textContent = uiStrings.mcpPromoLearnMore || "Details";
+    learnBtn.addEventListener("click", () => {
+      vscode.postMessage({ type: "openMcpSettings" });
+    });
+
+    actions.appendChild(setupBtn);
+    actions.appendChild(learnBtn);
+
+    mcpPromoBannerEl.appendChild(header);
+    mcpPromoBannerEl.appendChild(body);
+    mcpPromoBannerEl.appendChild(actions);
+  }
+
   function renderAll() {
     if (!appState) {
       return;
@@ -1869,6 +1945,7 @@
     renderToolbar();
     renderFilterBanner();
     renderTree();
+    renderMcpPromoBanner();
   }
 
   window.addEventListener("message", (event) => {

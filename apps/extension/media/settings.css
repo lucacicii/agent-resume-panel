@@ -367,6 +367,19 @@ body {
   word-break: break-all;
 }
 
+.settings-mcp-example-prompt {
+  word-break: normal;
+  overflow-wrap: anywhere;
+  color: var(--vscode-foreground);
+  opacity: 0.88;
+}
+
+.settings-mcp-copy-btn {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
 .settings-mcp-badge {
   flex-shrink: 0;
   padding: 2px 8px;

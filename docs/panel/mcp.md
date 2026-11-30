@@ -8,6 +8,16 @@ Expose your local **Agent Resume Panel** notes, GTD tasks, indexed coding sessio
 
 ## English
 
+### Why Use Local MCP? (Example Prompts)
+
+Once enabled, any MCP-compatible coding agent on your machine can query your local **Agent Resume Panel** workspace directly — without copying and pasting transcripts or notes manually:
+
+- **Recall past fixes across tools**: *"Search my Agent Resume sessions for how I fixed the SQLite migration lock in Codex or Claude."*
+- **Pick up GTD work immediately**: *"List my `@next` GTD tasks and read any linked notes for this project."*
+- **Onboard an agent to project context**: *"Read the project notes and latest conversation transcript for `my-repo` before drafting the implementation plan."*
+
+All 6 exposed tools are **local-first and read-only**, and continue working even when VS Code is closed.
+
 ### Supported Clients
 
 One-click registration from **Agent Resume Settings → Local MCP** or the Command Palette (`Agent Resume: Configure Local MCP Server…`) covers all coding agents supported by Agent Resume Panel plus VS Code / Gemini CLI:
@@ -21,6 +31,7 @@ One-click registration from **Agent Resume Settings → Local MCP** or the Comma
 - **Pi** (`~/.pi/agent/mcp.json`)
 - **Prime Agent** (`~/.prime/agent/settings.json`)
 - **OMP** (`~/.omp/agent/mcp.json`)
+- **Alma** (`~/.config/alma/mcp.json`)
 - **VS Code** (User `mcp.json`)
 - **Gemini CLI** (`~/.gemini/settings.json`)
 
@@ -60,6 +71,16 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 
 通过本地 **stdio MCP**，把你本机 **Agent Resume Panel** 中的笔记、GTD 任务、各工具历史会话与对话内容开放给支持 MCP 的 AI 客户端使用——**纯本地运行、不经云端**，且 **关闭 VS Code 后依然可用**。
 
+### 为什么启用本地 MCP？（典型提问示例）
+
+启用后，本机任意支持 MCP 的编码 Agent 都能直接检索你在 **Agent Resume Panel** 中积累的上下文，无需反复手动复制对话记录或笔记：
+
+- **跨工具召回历史解法**：*“去 Agent Resume 里搜一下我之前在 Codex 或 Claude 里是怎么解决 SQLite 锁问题的。”*
+- **直接承接 GTD 待办**：*“列出我当前项目的 `@next` GTD 任务，并读取关联笔记。”*
+- **快速对齐项目背景**：*“先读取这个项目的笔记和最近一次对话内容，再帮我制定改动方案。”*
+
+提供的 6 个工具均为**纯本地只读**，且不依赖 VS Code 处于打开状态。
+
 ### 支持的客户端
 
 在 **Agent Resume 设置 → 本地 MCP** 或命令面板运行 **`Agent Resume: Configure Local MCP Server…`**，支持一键写入或移除 Agent Resume Panel 适配的全部 Agent 及编辑器配置：
@@ -73,6 +94,7 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 - **Pi**（`~/.pi/agent/mcp.json`）
 - **Prime Agent**（`~/.prime/agent/settings.json`）
 - **OMP**（`~/.omp/agent/mcp.json`）
+- **Alma**（`~/.config/alma/mcp.json`）
 - **VS Code**（User `mcp.json`）
 - **Gemini CLI**（`~/.gemini/settings.json`）
 

@@ -29,13 +29,26 @@ Extension version: **2.24.0** · [Changelog](https://github.com/lucacicii/agent-
 | **Notes** | Multiple Markdown notes per session or project |
 | **Search / Manager** | Filter, bulk browse, Export backup |
 | **LLM Assist** | Summarize, Auto Rename, Handoff Brief (optional API) |
-| **Local MCP** | One-click stdio MCP setup for Claude Code, Codex, Cursor, VS Code, and Antigravity ([MCP guide](https://github.com/lucacicii/agent-resume-panel/blob/develop/docs/panel/mcp.md)) |
+| **Local MCP** | One-click stdio MCP setup for 12 clients including Claude Code, Codex, Cursor, Alma, VS Code, and Antigravity ([MCP guide](https://github.com/lucacicii/agent-resume-panel/blob/develop/docs/panel/mcp.md)) |
 | **Resume targets** | Terminal, Claude/Codex panels, Ghostty, Codex App, Herdr (`Herdr Core Bridge`) |
 | **Prime Agent** | Prime Agent CLI sync, preview, `prime-agent --resume` terminal resume, and ACP Chat via `prime-agent --mode acp` |
 | **OMP** | OMP CLI sync (`~/.omp/agent/sessions`), preview, `omp -r` terminal resume, and ACP Chat via `omp acp` |
 | **Antigravity** | Antigravity CLI sync, preview, terminal resume, and compliant thin-client ACP Chat via unmodified `agy acp` (see [ACP Chat docs](https://github.com/lucacicii/agent-resume-panel/blob/develop/docs/panel/acp-chat.md#antigravity-acp-policy--compliance)) |
 | **Cursor** | Cursor CLI sync, preview, terminal resume, and copied `cursor-agent` command; Cursor IDE composer headers open the recorded project (command resume is not available) |
 | **Alma** | Alma SQLite sync (`chat_threads.db`), full-text search, preview (with reasoning), native rename, REST API thread open & Handoff, and `~/.config/alma/mcp.json` MCP setup |
+
+### Local MCP Server — Shared Memory Across Coding Agents
+
+Give Claude Code, Codex CLI, Cursor, Antigravity, OpenCode, Alma, and other MCP clients instant read-only access to your local **Agent Resume Panel** knowledge base — **100% local, zero cloud, works even when VS Code is closed**:
+
+- **Cross-agent session recall**: Ask one agent to search what you solved in another CLI yesterday (`search_agent_resume`, `list_sessions`, `get_session`).
+- **Live GTD & note context**: Let your agent read your `@next` tasks and project architecture Markdown notes before coding (`list_notes`, `read_note`, `list_projects`).
+- **1-minute setup**: Open **Agent Resume Settings → Local MCP** (or run `Agent Resume: Configure Local MCP Server…`) to register clients in one click, or click **Copy Agent Install Prompt** so your agent configures itself.
+
+Example prompts you can try right after enabling Local MCP:
+- *"Search my Agent Resume history for how we fixed the auth token refresh bug last week."*
+- *"List my `@next` GTD tasks and related project notes for the current repository."*
+- *"Read the latest session transcript and linked notes for this project before proposing changes."*
 
 ### Quick start
 
@@ -80,13 +93,26 @@ Do not paste API keys, full transcripts, or sensitive paths in issues.
 | **Notes** | 多条 Markdown 笔记，支持图片附件 |
 | **搜索 / Manager** | 筛选、批量浏览、Export 备份 |
 | **LLM Assist** | 摘要、自动重命名、Handoff Brief |
-| **本地 MCP** | 一键为 Claude Code、Codex、Cursor、VS Code、Antigravity 配置本地 stdio MCP（[使用说明](https://github.com/lucacicii/agent-resume-panel/blob/develop/docs/panel/mcp.md)） |
+| **本地 MCP** | 一键为 Claude Code、Codex、Cursor、Alma、VS Code、Antigravity 等 12 款客户端配置本地 stdio MCP（[使用说明](https://github.com/lucacicii/agent-resume-panel/blob/develop/docs/panel/mcp.md)） |
 | **恢复目标** | 终端、Claude/Codex 面板、Ghostty、Codex App、Herdr（`Herdr Core Bridge`） |
 | **Prime Agent** | Prime Agent CLI 同步、预览、`prime-agent --resume` 终端恢复，以及 `prime-agent --mode acp` ACP 聊天 |
 | **OMP** | OMP CLI 同步（`~/.omp/agent/sessions`）、预览、`omp -r` 终端恢复，以及 `omp acp` ACP 聊天 |
 | **Antigravity** | Antigravity CLI 同步、预览、终端恢复，以及基于未修改官方 `agy acp` 的合规薄客户端 ACP 聊天（详见 [ACP Chat 文档](https://github.com/lucacicii/agent-resume-panel/blob/develop/docs/panel/acp-chat.md#antigravity-acp-政策与合规说明)） |
 | **Cursor** | Cursor CLI 支持同步、预览、终端恢复与复制 `cursor-agent` 命令；Cursor IDE Composer 仅打开记录的项目，不支持命令恢复 |
 | **Alma** | Alma SQLite 同步（`chat_threads.db`）、全文搜索、预览（含思考过程）、原生重命名、REST API 线程直跳与 Handoff，以及 `~/.config/alma/mcp.json` 一键 MCP 配置 |
+
+### 本地 MCP 服务——让所有 Coding Agent 共享你的本地记忆与任务
+
+通过内置本地 **stdio MCP**，直接把你在 **Agent Resume Panel** 中沉淀的历史对话、GTD 任务和 Markdown 笔记开放给 Claude Code、Codex CLI、Cursor、Antigravity、OpenCode、Alma 等客户端——**纯本地、零云端、关闭 VS Code 后依然可用**：
+
+- **跨工具记忆召回**：让当前 Agent 直接检索你在其他 CLI 里踩过的坑和历史解决方案（`search_agent_resume`、`list_sessions`、`get_session`）。
+- **直连 GTD 与项目笔记**：编码前直接读取你的 `@next` 待办和项目设计笔记，减少重复粘贴上下文（`list_notes`、`read_note`、`list_projects`）。
+- **一分钟快速启用**：打开 **Agent Resume 设置 → 本地 MCP**（或运行 `Agent Resume: Configure Local MCP Server…`）一键写入配置，也可点击 **「复制 Agent 安装提示词」** 让 Agent 自行配置。
+
+启用后可以直接这样问你的 Agent：
+- *“在 Agent Resume 里搜索一下我上周修 auth token 刷新问题的历史会话。”*
+- *“列出当前项目下所有 `@next` 的 GTD 任务以及关联的架构笔记。”*
+- *“先读取这个项目最近一次会话记录和关联笔记，再给我改代码方案。”*
 
 ### 快速开始
 

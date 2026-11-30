@@ -73,6 +73,11 @@ Core library: [`packages/core/`](packages/core/) (`@agent-resume/core`).
    - **Auto Rename**: Automatically generate clean, human-readable session titles from transcript contents.
    - **Handoff Brief**: Generate structured handover summaries to easily transfer context to another agent or teammate.
 
+7. **Local MCP Server ([docs/panel/mcp.md](docs/panel/mcp.md))**:
+   - **Cross-Agent Local Memory**: Expose your indexed coding sessions, GTD tasks, and Markdown notes over local stdio MCP (`agent-resume-mcp`) to **12 clients** (Claude Code, Codex CLI, Antigravity, Cursor, OpenCode, Grok Build, Pi, Prime Agent, OMP, Alma, VS Code, and Gemini CLI).
+   - **Zero Cloud & Works Offline**: Runs 100% locally against `~/.agent-resume-panel` — continues serving queries even when VS Code is closed.
+   - **One-Click or Self-Install**: Register clients directly from **Agent Resume Settings → Local MCP**, or copy a **Self-Install Prompt** so your coding agent configures itself automatically.
+
 ---
 
 ### Antigravity ACP Policy & Compliance
@@ -209,6 +214,11 @@ pnpm run install:local # Build VSIX & install to local VS Code/Cursor
    - **Auto Summary (自动摘要)**：一键将冗长复杂的会话总结为精炼的要点。
    - **Auto Rename (智能重命名)**：根据对话正文自动生成简短易读的会话标题。
    - **Handoff Brief (交接简报)**：生成结构化的交接 Brief，方便快速将上下文传递给其他 Agent 或同事。
+
+7. **本地 MCP 服务 ([docs/panel/mcp.md](docs/panel/mcp.md))**:
+   - **跨 Agent 共享本地记忆**：通过纯本地 stdio MCP（`agent-resume-mcp`），让 **12 款客户端**（Claude Code、Codex CLI、Antigravity、Cursor、OpenCode、Grok Build、Pi、Prime Agent、OMP、Alma、VS Code、Gemini CLI）直接检索你的历史会话、GTD 任务与 Markdown 笔记。
+   - **零云端 · 关掉 VS Code 也能用**：直接读取本机 `~/.agent-resume-panel` 数据目录，不依赖云端中转，也不要求编辑器保持打开。
+   - **一键写入或 Agent 自主安装**：可在 **Agent Resume 设置 → 本地 MCP** 中一键注册，或复制 **Agent 安装提示词**，让你的编码 Agent 自动完成配置。
 
 ---
 

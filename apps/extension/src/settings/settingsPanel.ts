@@ -12,7 +12,6 @@ import {
 } from "../upgrade/contributionSync";
 import { PANEL_DOC_ISSUES, PANEL_DOC_MCP, PANEL_DOC_README } from "../constants/docLinks";
 import {
-  configureMcpCommand,
   copyAgentInstallPrompt,
   getMcpStatusSummary,
   getMcpToolsCatalog,
@@ -31,6 +30,7 @@ interface WebviewMessage {
   draft?: Record<string, unknown>;
   silent?: boolean;
   href?: string;
+  text?: string;
 }
 
 export async function openSettingsPanel(context: vscode.ExtensionContext): Promise<void> {
@@ -54,6 +54,11 @@ export async function openSettingsPanelToAcp(context: vscode.ExtensionContext): 
 
 export async function openSettingsPanelToLlm(context: vscode.ExtensionContext): Promise<void> {
   pendingActiveSection = "llm";
+  await revealSettingsPanel(context);
+}
+
+export async function openSettingsPanelToMcp(context: vscode.ExtensionContext): Promise<void> {
+  pendingActiveSection = "mcp";
   await revealSettingsPanel(context);
 }
 
@@ -144,7 +149,7 @@ async function attachSettingsPanel(
     }
 
     if (message.type === "configureMcp") {
-      await configureMcpCommand(ctx);
+      await vscode.commands.executeCommand("agentResume.configureMcp");
       if (settingsPanel) {
         await sendInit(settingsPanel.webview, ctx);
       }
@@ -169,6 +174,11 @@ async function attachSettingsPanel(
 
     if (message.type === "openMcpDocs") {
       await openMcpDocumentation();
+      return;
+    }
+
+    if (message.type === "copyText" && typeof message.text === "string" && message.text) {
+      await vscode.env.clipboard.writeText(message.text);
       return;
     }
 

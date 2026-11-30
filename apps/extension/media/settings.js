@@ -69,6 +69,7 @@
   const copyMcpPromptBtn = document.getElementById("copy-mcp-prompt-btn");
   const openMcpGuideBtn = document.getElementById("open-mcp-guide-btn");
   const mcpVerifyResult = document.getElementById("mcp-verify-result");
+  const mcpExamplesList = document.getElementById("mcp-examples-list");
   const mcpToolsList = document.getElementById("mcp-tools-list");
   const mcpClientsList = document.getElementById("mcp-clients-list");
   const resetProjectMenuBtn = document.getElementById("reset-project-menu");
@@ -393,6 +394,62 @@
         : uiStrings.mcpClientsNone || "None";
     clientsLine.textContent = `${clientsLabel}: ${clientsState}`;
     mcpStatusCard.appendChild(clientsLine);
+
+    if (mcpExamplesList) {
+      mcpExamplesList.innerHTML = "";
+      const examples = [
+        {
+          title: uiStrings.mcpExample1Title || "Recall past solutions across CLIs",
+          prompt:
+            uiStrings.mcpExample1Prompt ||
+            "Search my Agent Resume history for how we fixed the auth token refresh issue last week."
+        },
+        {
+          title: uiStrings.mcpExample2Title || "Pick up @next GTD tasks",
+          prompt:
+            uiStrings.mcpExample2Prompt ||
+            "List my @next GTD tasks and read any linked notes for this project."
+        },
+        {
+          title: uiStrings.mcpExample3Title || "Load project notes & latest context",
+          prompt:
+            uiStrings.mcpExample3Prompt ||
+            "Read the project notes and latest session transcript for this repo before proposing changes."
+        }
+      ];
+      for (const example of examples) {
+        const row = document.createElement("div");
+        row.className = "settings-mcp-row";
+        const main = document.createElement("div");
+        main.className = "settings-mcp-row-main";
+        const title = document.createElement("div");
+        title.className = "settings-mcp-row-title";
+        title.textContent = example.title;
+        const sub = document.createElement("div");
+        sub.className = "settings-mcp-row-sub settings-mcp-example-prompt";
+        sub.textContent = `“${example.prompt}”`;
+        main.appendChild(title);
+        main.appendChild(sub);
+
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "settings-btn settings-mcp-copy-btn";
+        const defaultLabel = uiStrings.mcpCopyExample || "Copy";
+        const copiedLabel = uiStrings.mcpCopiedExample || "Copied";
+        copyBtn.textContent = defaultLabel;
+        copyBtn.addEventListener("click", () => {
+          vscode.postMessage({ type: "copyText", text: example.prompt });
+          copyBtn.textContent = copiedLabel;
+          window.setTimeout(() => {
+            copyBtn.textContent = defaultLabel;
+          }, 1500);
+        });
+
+        row.appendChild(main);
+        row.appendChild(copyBtn);
+        mcpExamplesList.appendChild(row);
+      }
+    }
 
     if (mcpToolsList) {
       mcpToolsList.innerHTML = "";
@@ -1158,6 +1215,14 @@
     }
     if (openMcpGuideBtn) {
       openMcpGuideBtn.textContent = uiStrings.mcpButtonGuide || "MCP Guide";
+    }
+    const mcpExamplesTitle = document.getElementById("mcp-examples-title");
+    if (mcpExamplesTitle) {
+      mcpExamplesTitle.textContent = uiStrings.mcpExamplesSectionTitle || "What You Can Ask Your Agent";
+    }
+    const mcpExamplesDesc = document.getElementById("mcp-examples-desc");
+    if (mcpExamplesDesc) {
+      mcpExamplesDesc.textContent = uiStrings.mcpExamplesSectionDescription || "";
     }
     const mcpToolsTitle = document.getElementById("mcp-tools-title");
     if (mcpToolsTitle) {

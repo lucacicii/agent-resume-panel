@@ -36,6 +36,16 @@ export function getSettingsUiStrings(): Record<string, string> {
     mcpClientsSectionTitle: t("webview.settings.mcpClientsSectionTitle"),
     mcpToolsSectionTitle: t("webview.settings.mcpToolsSectionTitle"),
     mcpToolsSectionDescription: t("webview.settings.mcpToolsSectionDescription"),
+    mcpExamplesSectionTitle: t("webview.settings.mcpExamplesSectionTitle"),
+    mcpExamplesSectionDescription: t("webview.settings.mcpExamplesSectionDescription"),
+    mcpExample1Title: t("webview.settings.mcpExample1Title"),
+    mcpExample1Prompt: t("webview.settings.mcpExample1Prompt"),
+    mcpExample2Title: t("webview.settings.mcpExample2Title"),
+    mcpExample2Prompt: t("webview.settings.mcpExample2Prompt"),
+    mcpExample3Title: t("webview.settings.mcpExample3Title"),
+    mcpExample3Prompt: t("webview.settings.mcpExample3Prompt"),
+    mcpCopyExample: t("webview.settings.mcpCopyExample"),
+    mcpCopiedExample: t("webview.settings.mcpCopiedExample"),
     mcpBadgeRegistered: t("webview.settings.mcpBadgeRegistered"),
     mcpBadgeDetected: t("webview.settings.mcpBadgeDetected"),
     mcpBadgeNotDetected: t("webview.settings.mcpBadgeNotDetected"),
@@ -286,6 +296,11 @@ export function getSidebarPanelUiStrings(): Record<string, string> {
     deleteNote: t("menu.notes.delete"),
     revealNoteInOS: t("menu.notes.revealInOS"),
     copyNotePath: t("menu.notes.copyPath"),
-    sendNoteToHerdr: t("menu.notes.sendToHerdr")
+    sendNoteToHerdr: t("menu.notes.sendToHerdr"),
+    mcpPromoTitle: t("webview.sidebar.mcpPromoTitle"),
+    mcpPromoBody: t("webview.sidebar.mcpPromoBody"),
+    mcpPromoConfigure: t("webview.sidebar.mcpPromoConfigure"),
+    mcpPromoLearnMore: t("webview.sidebar.mcpPromoLearnMore"),
+    mcpPromoDismiss: t("webview.sidebar.mcpPromoDismiss")
   };
 }

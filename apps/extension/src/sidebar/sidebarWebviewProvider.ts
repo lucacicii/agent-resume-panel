@@ -27,6 +27,7 @@ import {
   loadSessionItemOrder,
   SessionMenuAction
 } from "../menu/sessionContextMenu";
+import { getMcpStatusSummary } from "../mcp/configureMcpCommand";
 import { NotesStore } from "../notes/notesStore";
 import { NotesTreeNode, NotesTreeProvider } from "../notes/notesTree";
 import { isCodexIdePanelResumeAvailable } from "../terminal/codexIdePanel";
@@ -46,7 +47,8 @@ export type SidebarTabId = "sessions" | "acp" | "gtd" | "notes";
 const ACTIVE_TAB_STORAGE_KEY = "agentResume.sidebar.activeTab";
 const EXPANDED_PROJECTS_KEY = "agentResume.sidebar.expandedProjects";
 const EXPANDED_GTD_KEY = "agentResume.sidebar.expandedGtd";
-const WEBVIEW_ASSET_VERSION = "5";
+const MCP_PROMO_DISMISSED_KEY = "agentResume.sidebar.mcpPromoDismissed";
+const WEBVIEW_ASSET_VERSION = "6";
 
 const HANDOFF_SOURCE_PROVIDERS = new Set([
   "codex",
@@ -73,6 +75,7 @@ export interface SidebarDeps {
   onRefreshNotes: () => Promise<void>;
   onOpenSettingsToProjectMenu: () => Promise<void>;
   onOpenSettingsToSessionMenu: () => Promise<void>;
+  onOpenSettingsToMcp: () => Promise<void>;
 }
 
 interface SidebarSessionDto {
@@ -355,6 +358,19 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
 
       case "noteAction":
         await this.handleNoteAction(message);
+        return;
+
+      case "openMcpSettings":
+        await this.deps.onOpenSettingsToMcp();
+        return;
+
+      case "configureMcp":
+        await vscode.commands.executeCommand("agentResume.configureMcp");
+        return;
+
+      case "dismissMcpPromo":
+        await this.deps.context.globalState.update(MCP_PROMO_DISMISSED_KEY, true);
+        await this.postState();
         return;
     }
   }
@@ -978,6 +994,8 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     const notesTab = this.buildNotesTab();
 
     const tracker = getHerdrSessionTracker();
+    const mcpPromoDismissed = this.deps.context.globalState.get<boolean>(MCP_PROMO_DISMISSED_KEY, false);
+    const showMcpPromo = !mcpPromoDismissed && getMcpStatusSummary().registeredClients.length === 0;
     await this.view.webview.postMessage({
       type: "state",
       activeTab: this.activeTab,
@@ -991,6 +1009,9 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       capabilities: {
         herdrAvailable: Boolean(tracker?.isDaemonAvailable()),
         codexIdePanelEnabled: isCodexIdePanelResumeAvailable()
+      },
+      mcpPromo: {
+        visible: showMcpPromo
       },
       menuConfig: this.buildMenuConfig(),
       sessionsTab,
