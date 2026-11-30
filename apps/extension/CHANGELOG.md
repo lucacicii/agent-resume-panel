@@ -8,6 +8,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.24.0]
+
+#### 新增
+
+- **统一侧边栏 Webview 面板（`agentResume.panel`）**：新增集成 **Sessions / ACP 对话 / GTD / 笔记 Notes** 四合一标签页的侧边栏 Webview 视图，默认启用并支持通过设置项 `agentResume.sidebarViewMode`（`webview` / `tree` / `both`）与旧版原生 TreeView 平滑切换或并存对比。
+- **动态上下文菜单与即时悬停操作**：复用现有 `projectMenu.*` / `sessionMenu.*` 配置动态渲染行内悬停快捷按钮与 `⋯` / 右键浮层菜单（支持官方 Agent 图标、Handoff 与排序子菜单、即时 Tooltip 提示及分区上下移动），无需等待静态菜单模板重载，同时保留原生 `InputBox` / `QuickPick` / `Modal` 二次交互。
+
 ### [2.23.0]
 
 #### 新增
@@ -655,6 +662,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.24.0]
+
+#### Added
+
+- **Unified Sidebar Webview Panel (`agentResume.panel`)**: Added a unified tabbed WebviewView covering **Sessions / ACP Chats / GTD / Notes** at the top of the Agent Resume sidebar, enabled by default with `agentResume.sidebarViewMode` (`webview` / `tree` / `both`) to switch between or compare alongside legacy TreeViews.
+- **Dynamic Context Menus & Instant Hover Actions**: Replaced static menu-slot expansion inside the Webview with dynamic inline hover buttons and custom `⋯` / right-click popover menus driven by existing `projectMenu.*` / `sessionMenu.*` settings—featuring official provider icons, Handoff and Sort submenus, instant hover tooltips, and section reordering while retaining native `InputBox` / `QuickPick` / `Modal` prompts.
 
 ### [2.23.0]
 
