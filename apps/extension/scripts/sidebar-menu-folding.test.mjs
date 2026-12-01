@@ -1,0 +1,623 @@
+#!/usr/bin/env node
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+
+const scriptPath = path.join(import.meta.dirname, "..", "media", "sidebarPanel.js");
+const source = fs.readFileSync(scriptPath, "utf8");
+
+function createClassList(el) {
+  const set = new Set();
+  return {
+    add(...tokens) {
+      for (const t of tokens) {
+        if (t) set.add(t);
+      }
+      el._className = [...set].join(" ");
+    },
+    remove(...tokens) {
+      for (const t of tokens) set.delete(t);
+      el._className = [...set].join(" ");
+    },
+    toggle(token, force) {
+      const next = force === undefined ? !set.has(token) : Boolean(force);
+      if (next) set.add(token);
+      else set.delete(token);
+      el._className = [...set].join(" ");
+      return next;
+    },
+    contains(token) {
+      return set.has(token);
+    },
+    _syncFrom(value) {
+      set.clear();
+      for (const part of String(value || "").split(/\s+/).filter(Boolean)) {
+        set.add(part);
+      }
+    }
+  };
+}
+
+function createFakeElement(tagName, id = "") {
+  const listeners = new Map();
+  const el = {
+    tagName: tagName.toUpperCase(),
+    id,
+    _className: "",
+    children: [],
+    childNodes: [],
+    dataset: {},
+    style: {},
+    attributes: {},
+    textContent: "",
+    _innerHTML: "",
+    title: "",
+    type: "",
+    isConnected: true,
+    set className(val) {
+      this._className = String(val || "");
+      this.classList._syncFrom(this._className);
+    },
+    get className() {
+      return this._className;
+    },
+    set innerHTML(val) {
+      this._innerHTML = String(val || "");
+      if (this._innerHTML === "") {
+        this.children = [];
+        this.childNodes = [];
+      }
+    },
+    get innerHTML() {
+      return this._innerHTML;
+    },
+    appendChild(child) {
+      this.children.push(child);
+      this.childNodes.push(child);
+      child.parentNode = this;
+      return child;
+    },
+    setAttribute(name, val) {
+      this.attributes[name] = String(val);
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    dispatchEvent(type, event = {}) {
+      const ev = {
+        type,
+        target: this,
+        clientX: 40,
+        clientY: 40,
+        preventDefault() {},
+        stopPropagation() {},
+        ...event
+      };
+      for (const fn of listeners.get(type) || []) {
+        fn(ev);
+      }
+    },
+    getBoundingClientRect() {
+      return { left: 20, top: 20, right: 200, bottom: 44, width: 180, height: 24 };
+    },
+    contains(node) {
+      if (node === this) return true;
+      return this.children.some((c) => c.contains && c.contains(node));
+    },
+    querySelectorAll(selector) {
+      const classes = selector
+        .split(".")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const matches = [];
+      const visit = (node) => {
+        for (const child of node.children || []) {
+          if (classes.every((c) => child.classList && child.classList.contains(c))) {
+            matches.push(child);
+          }
+          visit(child);
+        }
+      };
+      visit(this);
+      return matches;
+    }
+  };
+  el.classList = createClassList(el);
+  return el;
+}
+
+function createSidebarHarness() {
+  const elements = new Map([
+    ["tab-bar", createFakeElement("nav", "tab-bar")],
+    ["toolbar-row", createFakeElement("div", "toolbar-row")],
+    ["filter-banner", createFakeElement("div", "filter-banner")],
+    ["tree-root", createFakeElement("main", "tree-root")],
+    ["context-menu", createFakeElement("div", "context-menu")],
+    ["context-submenu", createFakeElement("div", "context-submenu")],
+    ["hover-tooltip", createFakeElement("div", "hover-tooltip")],
+    ["mcp-promo-banner", createFakeElement("aside", "mcp-promo-banner")]
+  ]);
+  elements.get("context-menu").classList.add("hidden");
+  elements.get("context-submenu").classList.add("hidden");
+  elements.get("hover-tooltip").classList.add("hidden");
+
+  const postedMessages = [];
+  const docListeners = new Map();
+  const winListeners = new Map();
+  let webState = {};
+
+  const document = {
+    getElementById(id) {
+      return elements.get(id) || null;
+    },
+    createElement(tag) {
+      return createFakeElement(tag);
+    },
+    createElementNS(_ns, tag) {
+      return createFakeElement(tag);
+    },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    }
+  };
+
+  const windowObj = {
+    innerWidth: 300,
+    innerHeight: 800,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    dispatchMessage(data) {
+      for (const fn of winListeners.get("message") || []) {
+        fn({ data });
+      }
+    }
+  };
+
+  const context = {
+    window: windowObj,
+    document,
+    acquireVsCodeApi() {
+      return {
+        getState: () => webState,
+        setState: (next) => {
+          webState = next;
+        },
+        postMessage: (msg) => {
+          postedMessages.push(msg);
+        }
+      };
+    },
+    setTimeout,
+    clearTimeout,
+    Date,
+    Set,
+    Array,
+    Object,
+    String,
+    Boolean,
+    Number
+  };
+
+  vm.runInNewContext(source, context, { filename: "sidebarPanel.js" });
+
+  return {
+    elements,
+    postedMessages,
+    sendState(state) {
+      windowObj.dispatchMessage({ type: "state", ...state });
+    }
+  };
+}
+
+function baseUiStrings() {
+  return {
+    resumeSession: "Resume Session",
+    openAcpChat: "Open ACP Chat",
+    openFolder: "Open Folder",
+    unarchiveSession: "Unarchive Session",
+    unarchiveProject: "Unarchive Project",
+    addFavorite: "Add to Favorites",
+    removeFavorite: "Remove from Favorites",
+    handoffTo: "Hand Off to Another Agent",
+    newSessionSubmenu: "New Session",
+    openExternalSubmenu: "Open in / Herdr",
+    showMore: "Show More",
+    sortProjectSessions: "Sort Project Sessions",
+    sortSessions: "Sort Sessions",
+    configureSessionMenu: "Customize Session Menu",
+    configureProjectMenu: "Customize Project Menu",
+    resumeInHerdr: "Resume in Herdr",
+    resumeInCodexApp: "Resume in ChatGPT",
+    resumeInCodexIdePanel: "Resume in Codex IDE Panel",
+    resumeInClaudeCodePanel: "Resume in Claude Code Panel",
+    revealInHerdr: "Reveal in Herdr",
+    linkHerdr: "Link Herdr Terminal…",
+    unlinkHerdr: "Unlink Herdr Terminal"
+  };
+}
+
+const SESSION_ITEM_ORDER = [
+  "copyResumeCommand",
+  "openProject",
+  "openInGhostty",
+  "previewSession",
+  "renameSession",
+  "archiveSession",
+  "autoRenameSession",
+  "setGtdStatus",
+  "openSessionNote",
+  "deleteSessionNote"
+];
+
+const SESSION_LABELS = {
+  copyResumeCommand: "Copy Resume Command",
+  openProject: "Open Folder and Resume",
+  openInGhostty: "Open in Ghostty",
+  previewSession: "Preview Session",
+  renameSession: "Rename Session",
+  archiveSession: "Archive Session",
+  autoRenameSession: "Auto Rename Session",
+  setGtdStatus: "Set GTD Status…",
+  openSessionNote: "Open Note…",
+  deleteSessionNote: "Delete Notes"
+};
+
+const PROJECT_ITEM_ORDER = [
+  "favorite",
+  "setProjectAlias",
+  "openProject",
+  "openInGhostty",
+  "newChatSession",
+  "newCodexSession",
+  "newClaudeSession",
+  "newAgySession",
+  "newGrokSession",
+  "newOpenCodeSession",
+  "newPiSession",
+  "newPrimeSession",
+  "newOmpSession",
+  "newAlmaSession",
+  "newCodexAppSession",
+  "openProjectNote",
+  "deleteProjectNote",
+  "archiveProject"
+];
+
+const PROJECT_LABELS = {
+  favorite: "Add to / Remove from Favorites",
+  setProjectAlias: "Set Project Alias…",
+  openProject: "Open Folder and Resume",
+  openInGhostty: "Open in Ghostty",
+  newChatSession: "New Chat Session",
+  newCodexSession: "New Codex Session",
+  newClaudeSession: "New Claude Session",
+  newAgySession: "New Antigravity Session",
+  newGrokSession: "New Grok Session",
+  newOpenCodeSession: "New OpenCode Session",
+  newPiSession: "New Pi Session",
+  newPrimeSession: "New Prime Agent Session",
+  newOmpSession: "New OMP Session",
+  newAlmaSession: "New Alma Session",
+  newCodexAppSession: "New ChatGPT Session",
+  openProjectNote: "Open Project Note…",
+  deleteProjectNote: "Delete Project Notes",
+  archiveProject: "Archive Project"
+};
+
+function makeState({
+  sessionMainActions = ["copyResumeCommand", "openProject", "previewSession", "renameSession"],
+  projectMainActions = ["newCodexSession", "newClaudeSession"],
+  capabilities = { herdrAvailable: false, codexIdePanelEnabled: false },
+  recentSessions = [],
+  projects = []
+} = {}) {
+  return {
+    activeTab: "sessions",
+    uiStrings: baseUiStrings(),
+    providerIcons: {},
+    currentProjectFilter: { enabled: false, description: "" },
+    capabilities,
+    mcpPromo: { visible: false },
+    menuConfig: {
+      session: {
+        mainActions: sessionMainActions,
+        itemOrder: SESSION_ITEM_ORDER,
+        labels: SESSION_LABELS
+      },
+      project: {
+        mainActions: projectMainActions,
+        itemOrder: PROJECT_ITEM_ORDER,
+        labels: PROJECT_LABELS
+      },
+      handoffCliTargets: [
+        { provider: "codex", label: "Codex" },
+        { provider: "claude", label: "Claude Code" }
+      ],
+      handoffAcpTargets: [],
+      sortModes: [
+        { mode: "updatedDesc", label: "Updated (Newest First)" },
+        { mode: "updatedAsc", label: "Updated (Oldest First)" }
+      ]
+    },
+    sessionsTab: {
+      warnings: [],
+      sectionOrder: ["recentRoot", "projectsRoot"],
+      recent: { items: recentSessions, remaining: 0 },
+      favorites: [],
+      projects: { items: projects, remaining: 0 },
+      archived: { projects: [], sessions: [], remaining: 0, totalCount: 0 }
+    },
+    acpTab: { warnings: [], recent: [], projects: [] },
+    gtdTab: { warnings: [], buckets: [] },
+    notesTab: { filterText: "", hasLibraryRoot: false, libraryNotes: [], projectGroups: [], sessionGroups: [] }
+  };
+}
+
+function menuButtonLabels(menuEl) {
+  return menuEl.children
+    .filter((child) => child.classList.contains("menu-item"))
+    .map((child) => {
+      const labelEl = child.children.find((c) => c.classList.contains("menu-item-label"));
+      const hasArrow = child.children.some((c) => c.classList.contains("menu-item-arrow"));
+      return { el: child, label: labelEl ? labelEl.textContent : "", hasArrow };
+    });
+}
+
+// 1. Default session menu folds unchecked actions and Herdr/external items
+{
+  const h = createSidebarHarness();
+  h.sendState(
+    makeState({
+      recentSessions: [
+        {
+          provider: "agy",
+          id: "s1",
+          projectPath: "/tmp/p",
+          label: "Session 1",
+          description: "1m",
+          tooltip: "",
+          hasNote: false,
+          canHandoff: true
+        }
+      ]
+    })
+  );
+  const tree = h.elements.get("tree-root");
+  const sessionRow = tree.querySelectorAll(".session-row")[0];
+  assert.ok(sessionRow, "session row should render");
+  sessionRow.dispatchEvent("contextmenu");
+
+  const menu = h.elements.get("context-menu");
+  const submenu = h.elements.get("context-submenu");
+  const items = menuButtonLabels(menu);
+  assert.deepEqual(
+    items.map((i) => i.label),
+    [
+      "Resume Session",
+      "Open Folder",
+      "Copy Resume Command",
+      "Open Folder and Resume",
+      "Preview Session",
+      "Rename Session",
+      "Hand Off to Another Agent",
+      "Open in / Herdr",
+      "Show More",
+      "Sort Project Sessions",
+      "Customize Session Menu"
+    ]
+  );
+
+  const showMoreEntry = items.find((i) => i.label === "Show More");
+  assert.ok(showMoreEntry.hasArrow);
+  showMoreEntry.el.dispatchEvent("mouseenter");
+  assert.ok(showMoreEntry.el.classList.contains("active"), "active parent gets .active");
+  assert.equal(submenu.classList.contains("hidden"), false);
+  assert.deepEqual(
+    menuButtonLabels(submenu).map((i) => i.label),
+    [
+      "Open in Ghostty",
+      "Archive Session",
+      "Auto Rename Session",
+      "Set GTD Status…",
+      "Open Note…",
+      "Delete Notes"
+    ]
+  );
+}
+
+// 2. Codex session with Herdr + Codex IDE panel folds all 6 external items into Open in / Herdr
+{
+  const h = createSidebarHarness();
+  h.sendState(
+    makeState({
+      capabilities: { herdrAvailable: true, codexIdePanelEnabled: true },
+      recentSessions: [
+        {
+          provider: "codex",
+          id: "s-codex",
+          projectPath: "/tmp/p",
+          label: "Codex Session",
+          description: "1m",
+          tooltip: "",
+          hasNote: false,
+          canHandoff: true
+        }
+      ]
+    })
+  );
+  const sessionRow = h.elements.get("tree-root").querySelectorAll(".session-row")[0];
+  sessionRow.dispatchEvent("contextmenu");
+  const menu = h.elements.get("context-menu");
+  const submenu = h.elements.get("context-submenu");
+  const items = menuButtonLabels(menu);
+  assert.equal(items.length, 11, "top-level stays compact even with herdr + codex capabilities");
+
+  const extEntry = items.find((i) => i.label === "Open in / Herdr");
+  extEntry.el.dispatchEvent("mouseenter");
+  const subItems = menuButtonLabels(submenu);
+  assert.deepEqual(
+    subItems.map((i) => i.label),
+    [
+      "Resume in Herdr",
+      "Resume in ChatGPT",
+      "Resume in Codex IDE Panel",
+      "Reveal in Herdr",
+      "Link Herdr Terminal…",
+      "Unlink Herdr Terminal"
+    ]
+  );
+
+  subItems.find((i) => i.label === "Link Herdr Terminal…").el.dispatchEvent("click");
+  const linkMsg = h.postedMessages.find((m) => m.action === "linkHerdrTerminal");
+  assert.deepEqual(
+    { ...linkMsg },
+    {
+      type: "sessionAction",
+      action: "linkHerdrTerminal",
+      provider: "codex",
+      id: "s-codex"
+    }
+  );
+}
+
+// 3. Archived session promotes Unarchive Session to top-level even if archiveSession is unchecked
+{
+  const h = createSidebarHarness();
+  h.sendState(
+    makeState({
+      sessionMainActions: ["previewSession"],
+      recentSessions: [
+        {
+          provider: "claude",
+          id: "s-arch",
+          projectPath: "/tmp/p",
+          label: "Archived",
+          description: "2d",
+          tooltip: "",
+          hasNote: false,
+          canHandoff: false,
+          panelArchived: true
+        }
+      ]
+    })
+  );
+  const sessionRow = h.elements.get("tree-root").querySelectorAll(".session-row")[0];
+  sessionRow.dispatchEvent("contextmenu");
+  const items = menuButtonLabels(h.elements.get("context-menu"));
+  assert.ok(items.some((i) => i.label === "Unarchive Session"), "Unarchive Session stays accessible at top-level");
+
+  const showMoreEntry = items.find((i) => i.label === "Show More");
+  showMoreEntry.el.dispatchEvent("mouseenter");
+  const subLabels = menuButtonLabels(h.elements.get("context-submenu")).map((i) => i.label);
+  assert.ok(!subLabels.includes("Unarchive Session") && !subLabels.includes("Archive Session"));
+}
+
+// 4. Default project menu folds 11 New Session actions and 7 secondary project actions
+{
+  const h = createSidebarHarness();
+  h.sendState(
+    makeState({
+      projects: [
+        {
+          key: "p1",
+          projectPath: "/tmp/p1",
+          displayName: "p1",
+          sessionCount: 3,
+          favorited: false,
+          hasNote: false,
+          tooltip: "",
+          sortMode: "updatedDesc",
+          expanded: false,
+          sessions: [],
+          remaining: 0
+        }
+      ]
+    })
+  );
+  const projectRow = h.elements.get("tree-root").querySelectorAll(".project-row")[0];
+  projectRow.dispatchEvent("contextmenu");
+  const menu = h.elements.get("context-menu");
+  const submenu = h.elements.get("context-submenu");
+  const items = menuButtonLabels(menu);
+  assert.deepEqual(
+    items.map((i) => i.label),
+    ["Open Folder", "New Session", "Show More", "Sort Sessions", "Customize Project Menu"]
+  );
+
+  items.find((i) => i.label === "New Session").el.dispatchEvent("mouseenter");
+  assert.equal(menuButtonLabels(submenu).length, 11, "New Session submenu holds all 11 new session targets");
+
+  items.find((i) => i.label === "Show More").el.dispatchEvent("mouseenter");
+  assert.deepEqual(
+    menuButtonLabels(submenu).map((i) => i.label),
+    [
+      "Add to Favorites",
+      "Set Project Alias…",
+      "Open Folder and Resume",
+      "Open in Ghostty",
+      "Open Project Note…",
+      "Delete Project Notes",
+      "Archive Project"
+    ]
+  );
+}
+
+// 5. Custom project mainActions promotes non-new-session checked actions to top level
+{
+  const h = createSidebarHarness();
+  h.sendState(
+    makeState({
+      projectMainActions: ["newCodexSession", "favorite", "openProjectNote"],
+      projects: [
+        {
+          key: "p2",
+          projectPath: "/tmp/p2",
+          displayName: "p2",
+          sessionCount: 1,
+          favorited: true,
+          hasNote: true,
+          tooltip: "",
+          sortMode: "updatedDesc",
+          expanded: false,
+          sessions: [],
+          remaining: 0
+        }
+      ]
+    })
+  );
+  const projectRow = h.elements.get("tree-root").querySelectorAll(".project-row")[0];
+  projectRow.dispatchEvent("contextmenu");
+  const items = menuButtonLabels(h.elements.get("context-menu"));
+  assert.deepEqual(
+    items.map((i) => i.label),
+    [
+      "Open Folder",
+      "New Session",
+      "Remove from Favorites",
+      "Open Project Note…",
+      "Show More",
+      "Sort Sessions",
+      "Customize Project Menu"
+    ]
+  );
+
+  items.find((i) => i.label === "Show More").el.dispatchEvent("mouseenter");
+  assert.deepEqual(
+    menuButtonLabels(h.elements.get("context-submenu")).map((i) => i.label),
+    [
+      "Set Project Alias…",
+      "Open Folder and Resume",
+      "Open in Ghostty",
+      "Delete Project Notes",
+      "Archive Project"
+    ]
+  );
+}
+
+console.log("sidebar-menu-folding.test.mjs: all assertions passed");

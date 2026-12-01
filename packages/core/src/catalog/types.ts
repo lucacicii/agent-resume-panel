@@ -37,6 +37,10 @@ export interface AgentSession {
    */
   acpProvider?: CatalogAcpProvider;
   archived?: boolean;
+  /** Panel-level archive state (does not mutate native provider storage). */
+  panelArchived?: boolean;
+  /** Timestamp (ms) when archived in the panel catalog. */
+  panelArchivedAtMs?: number;
   messageCount?: number;
   sessionSummary?: string;
   /** Catalog session_summary_at_ms when known. */
@@ -65,6 +69,7 @@ export interface CatalogSessionRow {
   project_id?: string | null;
   native_project_path?: string | null;
   last_exit_waiting?: number | null;
+  panel_archived_at_ms?: number | null;
 }
 
 export function toAgentSession(row: CatalogSessionRow): AgentSession {
@@ -85,6 +90,12 @@ export function toAgentSession(row: CatalogSessionRow): AgentSession {
 
   if (row.archived) {
     session.archived = true;
+  }
+  if (row.hidden) {
+    session.panelArchived = true;
+  }
+  if (row.panel_archived_at_ms != null && Number.isFinite(row.panel_archived_at_ms)) {
+    session.panelArchivedAtMs = Number(row.panel_archived_at_ms);
   }
   if (row.message_count != null) {
     session.messageCount = row.message_count;

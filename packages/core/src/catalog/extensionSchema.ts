@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   project_id TEXT,
   native_project_path TEXT,
   last_exit_waiting INTEGER NOT NULL DEFAULT 0,
+  panel_archived_at_ms INTEGER,
   PRIMARY KEY (provider, agent_session_id)
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at_ms DESC);
@@ -74,7 +75,8 @@ CREATE TABLE IF NOT EXISTS projects (
   pinned INTEGER NOT NULL DEFAULT 0,
   last_seen_at_ms INTEGER,
   updated_at_ms INTEGER NOT NULL,
-  absorbed_keys TEXT
+  absorbed_keys TEXT,
+  archived_at_ms INTEGER
 );
 CREATE TABLE IF NOT EXISTS project_local_paths (
   project_id TEXT NOT NULL,
@@ -170,6 +172,8 @@ ALTER TABLE sessions ADD COLUMN session_summary_at_ms INTEGER;
 ALTER TABLE sessions ADD COLUMN project_id TEXT;
 ALTER TABLE sessions ADD COLUMN native_project_path TEXT;
 ALTER TABLE sessions ADD COLUMN last_exit_waiting INTEGER DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN panel_archived_at_ms INTEGER;
+ALTER TABLE projects ADD COLUMN archived_at_ms INTEGER;
 CREATE INDEX IF NOT EXISTS idx_sessions_project_id ON sessions(project_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_visible_project_id ON sessions(hidden, project_id);
 CREATE TABLE IF NOT EXISTS project_local_paths (

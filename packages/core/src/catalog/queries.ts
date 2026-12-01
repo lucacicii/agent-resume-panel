@@ -70,6 +70,7 @@ function buildSessionWhereClauses(options: CatalogSessionQueryOptions): string[]
 
   if (!options.includeHidden) {
     clauses.push("s.hidden = 0");
+    clauses.push("COALESCE(p.hidden, 0) = 0");
   }
   if (options.includeArchived === false) {
     clauses.push("s.archived = 0");
@@ -147,6 +148,8 @@ export async function queryCatalogSessions(
     dbPath,
     `SELECT COUNT(*) AS total
      FROM sessions s
+     LEFT JOIN projects p
+       ON p.project_id = s.project_id
      LEFT JOIN session_gtd g
        ON g.provider = s.provider AND g.agent_session_id = s.agent_session_id
      ${whereSql};`
@@ -160,10 +163,13 @@ export async function queryCatalogSessions(
     dbPath,
     `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
             s.message_count, s.model, s.branch, s.source, s.acp_provider, s.user_title, s.hidden,
+            s.panel_archived_at_ms,
             s.last_synced_at_ms, s.session_summary, s.session_summary_language,
             s.session_summary_at_ms, s.project_id, s.native_project_path, s.last_exit_waiting,
             g.status AS gtd_status
      FROM sessions s
+     LEFT JOIN projects p
+       ON p.project_id = s.project_id
      LEFT JOIN session_gtd g
        ON g.provider = s.provider AND g.agent_session_id = s.agent_session_id
      ${whereSql}
@@ -188,6 +194,7 @@ export async function getCatalogSessionDetail(
     dbPath,
     `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
             s.message_count, s.model, s.branch, s.source, s.acp_provider, s.user_title, s.hidden,
+            s.panel_archived_at_ms,
             s.last_synced_at_ms, s.session_summary, s.session_summary_language,
             s.session_summary_at_ms, s.project_id, s.native_project_path, s.last_exit_waiting,
             s.transcript_kind, s.transcript_refs,

@@ -25,6 +25,14 @@ body {
   border: 0;
 }
 
+.hidden {
+  display: none !important;
+}
+
+.archived-badge {
+  opacity: 0.8;
+}
+
 .panel {
   display: flex;
   flex-direction: column;

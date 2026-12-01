@@ -18,7 +18,8 @@ export type ProjectMenuAction =
   | "newAlmaSession"
   | "newCodexAppSession"
   | "openProjectNote"
-  | "deleteProjectNote";
+  | "deleteProjectNote"
+  | "archiveProject";
 
 export const ALL_PROJECT_MENU_ACTIONS: ProjectMenuAction[] = [
   "favorite",
@@ -37,7 +38,8 @@ export const ALL_PROJECT_MENU_ACTIONS: ProjectMenuAction[] = [
   "newAlmaSession",
   "newCodexAppSession",
   "openProjectNote",
-  "deleteProjectNote"
+  "deleteProjectNote",
+  "archiveProject"
 ];
 
 const DEFAULT_MAIN_ACTIONS: ProjectMenuAction[] = ["newCodexSession", "newClaudeSession"];
@@ -63,7 +65,8 @@ export function getProjectMenuActionLabels(): Record<ProjectMenuAction, string> 
     newAlmaSession: t("menu.project.newAlmaSession"),
     newCodexAppSession: t("menu.project.newCodexAppSession"),
     openProjectNote: t("menu.project.openNote"),
-    deleteProjectNote: t("menu.project.deleteNote")
+    deleteProjectNote: t("menu.project.deleteNote"),
+    archiveProject: t("menu.project.archiveProject")
   };
 }
 

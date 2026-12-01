@@ -92,9 +92,10 @@ export type { AutoRenameCandidateQueryOptions } from "./catalog/autoRenameState"
 export {
   setUserTitleInCatalog,
   setSessionSummaryInCatalog,
-  hideSessionsInCatalog,
-  unhideAllSessionsInCatalog,
-  unhideSessionInCatalog
+  archiveSessionsInCatalog,
+  unarchiveSessionsInCatalog,
+  unarchiveAllSessionsInCatalog,
+  unarchiveSessionInCatalog
 } from "./catalog/mutations";
 export {
   upsertAcpSessionInCatalog,
@@ -133,10 +134,11 @@ export {
   resolveProjectCwdForPath,
   setProjectLocalPath,
   setProjectPinnedInCatalog,
-  hideProjectInCatalog,
-  unhideProjectInCatalog,
+  archiveProjectInCatalog,
+  unarchiveProjectInCatalog,
+  unarchiveProjectForPathIfArchived,
   setProjectKeptVisibleInCatalog,
-  unhideAllProjectsInCatalog,
+  unarchiveAllProjectsInCatalog,
   getProjectById,
   listProjectPathVariants,
   mergeProjectsInCatalog,

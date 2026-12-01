@@ -19,7 +19,7 @@
 
   const savedWebState = vscode.getState() || {};
   /** @type {Record<string, boolean>} */
-  const collapsedSections = Object.assign({}, savedWebState.collapsedSections || {});
+  const collapsedSections = Object.assign({ "sessions:archived": true }, savedWebState.collapsedSections || {});
   /** @type {Record<string, boolean>} */
   const expandedAcpProjects = Object.assign({}, savedWebState.expandedAcpProjects || {});
   /** @type {Record<string, boolean>} */
@@ -117,7 +117,8 @@
       handoff: '<path d="M3 6h9M9 3l3 3-3 3M13 10H4M7 7l-3 3 3 3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
       sort: '<path d="M5 3v10M2.5 10.5L5 13l2.5-2.5M11 13V3M8.5 5.5L11 3l2.5 2.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
       check: '<path d="M3.5 8.2l3 3 6-6.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
-      chat: '<path d="M3 3.5h10v7H6.5L3.5 13v-2.5H3z" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linejoin="round"/>'
+      chat: '<path d="M3 3.5h10v7H6.5L3.5 13v-2.5H3z" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linejoin="round"/>',
+      archive: '<rect x="2" y="2.5" width="12" height="3" rx="0.8" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M3 5.5v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7M6 8.5h4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>'
     };
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 16 16");
@@ -197,7 +198,9 @@
       newAlmaSession: "plus",
       newCodexAppSession: "plus",
       openProjectNote: "note",
-      deleteProjectNote: "trash"
+      deleteProjectNote: "trash",
+      archiveProject: "archive",
+      unarchiveProject: "archive"
     };
     return map[action] || "more";
   }
@@ -209,7 +212,8 @@
       openInGhostty: "terminal",
       previewSession: "eye",
       renameSession: "edit",
-      removeSessionFromPanel: "trash",
+      archiveSession: "archive",
+      unarchiveSession: "archive",
       autoRenameSession: "sparkle",
       setGtdStatus: "tag",
       openSessionNote: "note",
@@ -307,6 +311,10 @@
         btn.appendChild(arrow);
         const openSub = () => {
           openSubmenuParentId = entry.id || entry.label;
+          if (!isSubmenu) {
+            container.querySelectorAll(".menu-item.active").forEach((el) => el.classList.remove("active"));
+            btn.classList.add("active");
+          }
           renderMenuItems(contextSubmenuEl, entry.children, true);
           const itemRect = btn.getBoundingClientRect();
           contextSubmenuEl.classList.remove("hidden");
@@ -330,6 +338,7 @@
       } else {
         if (!isSubmenu) {
           btn.addEventListener("mouseenter", () => {
+            container.querySelectorAll(".menu-item.active").forEach((el) => el.classList.remove("active"));
             if (openSubmenuParentId) {
               contextSubmenuEl.classList.add("hidden");
               openSubmenuParentId = null;
@@ -585,10 +594,65 @@
     return row;
   }
 
+  function isProjectNewSessionAction(action) {
+    return action === "newChatSession" || Boolean(providerForProjectAction(action));
+  }
+
+  function makeSessionActionMenuItem(session, action, labels) {
+    const resolvedAction = session.panelArchived && action === "archiveSession" ? "unarchiveSession" : action;
+    const label =
+      resolvedAction === "unarchiveSession"
+        ? uiStrings.unarchiveSession || "Unarchive Session"
+        : labels[resolvedAction] || resolvedAction;
+    return {
+      id: resolvedAction,
+      icon: iconNameForSessionAction(resolvedAction),
+      label,
+      onSelect: () =>
+        vscode.postMessage({
+          type: "sessionAction",
+          action: resolvedAction,
+          provider: session.provider,
+          id: session.id
+        })
+    };
+  }
+
+  function makeProjectActionMenuItem(project, action, labels) {
+    if (action === "favorite") {
+      return {
+        id: project.favorited ? "unfavorite" : "favorite",
+        icon: project.favorited ? "starOutline" : "star",
+        label: project.favorited ? uiStrings.removeFavorite || "Remove from Favorites" : uiStrings.addFavorite || "Add to Favorites",
+        onSelect: () =>
+          vscode.postMessage({
+            type: "projectAction",
+            action: project.favorited ? "unfavorite" : "favorite",
+            projectKey: project.key,
+            projectPath: project.projectPath
+          })
+      };
+    }
+    const actionProvider = providerForProjectAction(action);
+    return {
+      id: action,
+      ...(actionProvider ? { providerIcon: actionProvider } : { icon: iconNameForProjectAction(action) }),
+      label: labels[action] || action,
+      onSelect: () =>
+        vscode.postMessage({
+          type: "projectAction",
+          action,
+          projectKey: project.key,
+          projectPath: project.projectPath
+        })
+    };
+  }
+
   function buildSessionMenuItems(session) {
-    const cfg = appState.menuConfig.session;
+    const cfg = appState.menuConfig.session || {};
     const labels = cfg.labels || {};
     const caps = appState.capabilities || {};
+    const mainSet = new Set(cfg.mainActions || []);
     const items = [];
 
     items.push({
@@ -617,31 +681,30 @@
         })
     });
 
-    items.push({ separator: true });
-
     const ordered = cfg.itemOrder || [];
+    const mainItems = [];
+    const moreItems = [];
     for (const action of ordered) {
-      items.push({
-        id: action,
-        icon: iconNameForSessionAction(action),
-        label: labels[action] || action,
-        onSelect: () =>
-          vscode.postMessage({
-            type: "sessionAction",
-            action,
-            provider: session.provider,
-            id: session.id
-          })
-      });
+      const entry = makeSessionActionMenuItem(session, action, labels);
+      if (mainSet.has(action) || (session.panelArchived && action === "archiveSession")) {
+        mainItems.push(entry);
+      } else {
+        moreItems.push(entry);
+      }
     }
 
+    if (mainItems.length > 0) {
+      items.push({ separator: true });
+      items.push(...mainItems);
+    }
+
+    const submenuItems = [];
     if (session.canHandoff) {
       const targets = (appState.menuConfig.handoffCliTargets || []).filter(
         (target) => target.provider !== session.provider
       );
       if (targets.length > 0) {
-        items.push({ separator: true });
-        items.push({
+        submenuItems.push({
           id: "handoffTo",
           icon: "handoff",
           label: uiStrings.handoffTo || "Hand Off to Another Agent",
@@ -662,16 +725,17 @@
       }
     }
 
-    items.push({ separator: true });
-    items.push({
-      id: "openInHerdr",
-      icon: "terminal",
-      label: uiStrings.resumeInHerdr || "Resume in Herdr",
-      onSelect: () =>
-        vscode.postMessage({ type: "sessionAction", action: "openInHerdr", provider: session.provider, id: session.id })
-    });
+    const externalItems = [
+      {
+        id: "openInHerdr",
+        icon: "terminal",
+        label: uiStrings.resumeInHerdr || "Resume in Herdr",
+        onSelect: () =>
+          vscode.postMessage({ type: "sessionAction", action: "openInHerdr", provider: session.provider, id: session.id })
+      }
+    ];
     if (session.provider === "codex") {
-      items.push({
+      externalItems.push({
         id: "openInCodexApp",
         providerIcon: "codex",
         label: uiStrings.resumeInCodexApp || "Resume in ChatGPT",
@@ -679,7 +743,7 @@
           vscode.postMessage({ type: "sessionAction", action: "openInCodexApp", provider: session.provider, id: session.id })
       });
       if (caps.codexIdePanelEnabled) {
-        items.push({
+        externalItems.push({
           id: "openInCodexIdePanel",
           providerIcon: "codex",
           label: uiStrings.resumeInCodexIdePanel || "Resume in Codex IDE Panel",
@@ -689,7 +753,7 @@
       }
     }
     if (session.provider === "claude") {
-      items.push({
+      externalItems.push({
         id: "openInClaudeCodePanel",
         providerIcon: "claude",
         label: uiStrings.resumeInClaudeCodePanel || "Resume in Claude Code Panel",
@@ -698,27 +762,51 @@
       });
     }
     if (caps.herdrAvailable) {
-      items.push({
-        id: "revealInHerdrTerminal",
-        icon: "eye",
-        label: uiStrings.revealInHerdr || "Reveal in Herdr",
-        onSelect: () =>
-          vscode.postMessage({ type: "sessionAction", action: "revealInHerdrTerminal", provider: session.provider, id: session.id })
+      externalItems.push(
+        { separator: true },
+        {
+          id: "revealInHerdrTerminal",
+          icon: "eye",
+          label: uiStrings.revealInHerdr || "Reveal in Herdr",
+          onSelect: () =>
+            vscode.postMessage({ type: "sessionAction", action: "revealInHerdrTerminal", provider: session.provider, id: session.id })
+        },
+        {
+          id: "linkHerdrTerminal",
+          icon: "terminal",
+          label: uiStrings.linkHerdr || "Link Herdr Terminal…",
+          onSelect: () =>
+            vscode.postMessage({ type: "sessionAction", action: "linkHerdrTerminal", provider: session.provider, id: session.id })
+        },
+        {
+          id: "unlinkHerdrTerminal",
+          icon: "trash",
+          label: uiStrings.unlinkHerdr || "Unlink Herdr Terminal",
+          onSelect: () =>
+            vscode.postMessage({ type: "sessionAction", action: "unlinkHerdrTerminal", provider: session.provider, id: session.id })
+        }
+      );
+    }
+
+    submenuItems.push({
+      id: "openExternal",
+      icon: "terminal",
+      label: uiStrings.openExternalSubmenu || "Open in / Herdr",
+      children: externalItems
+    });
+
+    if (moreItems.length > 0) {
+      submenuItems.push({
+        id: "sessionMore",
+        icon: "more",
+        label: uiStrings.showMore || "Show More",
+        children: moreItems
       });
-      items.push({
-        id: "linkHerdrTerminal",
-        icon: "terminal",
-        label: uiStrings.linkHerdr || "Link Herdr Terminal…",
-        onSelect: () =>
-          vscode.postMessage({ type: "sessionAction", action: "linkHerdrTerminal", provider: session.provider, id: session.id })
-      });
-      items.push({
-        id: "unlinkHerdrTerminal",
-        icon: "trash",
-        label: uiStrings.unlinkHerdr || "Unlink Herdr Terminal",
-        onSelect: () =>
-          vscode.postMessage({ type: "sessionAction", action: "unlinkHerdrTerminal", provider: session.provider, id: session.id })
-      });
+    }
+
+    if (submenuItems.length > 0) {
+      items.push({ separator: true });
+      items.push(...submenuItems);
     }
 
     items.push({ separator: true });
@@ -752,8 +840,9 @@
   }
 
   function buildProjectMenuItems(project) {
-    const cfg = appState.menuConfig.project;
+    const cfg = appState.menuConfig.project || {};
     const labels = cfg.labels || {};
+    const mainSet = new Set(cfg.mainActions || []);
     const items = [];
 
     items.push({
@@ -771,35 +860,66 @@
 
     items.push({ separator: true });
 
-    for (const action of cfg.itemOrder || []) {
-      if (action === "favorite") {
-        items.push({
-          id: project.favorited ? "unfavorite" : "favorite",
-          icon: project.favorited ? "starOutline" : "star",
-          label: project.favorited ? uiStrings.removeFavorite || "Remove from Favorites" : uiStrings.addFavorite || "Add to Favorites",
-          onSelect: () =>
-            vscode.postMessage({
-              type: "projectAction",
-              action: project.favorited ? "unfavorite" : "favorite",
-              projectKey: project.key,
-              projectPath: project.projectPath
-            })
-        });
-        continue;
-      }
-      const actionProvider = providerForProjectAction(action);
+    if (project.archived) {
       items.push({
-        id: action,
-        ...(actionProvider ? { providerIcon: actionProvider } : { icon: iconNameForProjectAction(action) }),
-        label: labels[action] || action,
+        id: "unarchiveProject",
+        icon: "archive",
+        label: uiStrings.unarchiveProject || "Unarchive Project",
         onSelect: () =>
           vscode.postMessage({
             type: "projectAction",
-            action,
+            action: "unarchiveProject",
             projectKey: project.key,
             projectPath: project.projectPath
           })
       });
+      items.push({
+        id: "openProjectNote",
+        icon: "note",
+        label: labels.openProjectNote || uiStrings.openProjectNote || "Open Project Note…",
+        onSelect: () =>
+          vscode.postMessage({
+            type: "projectAction",
+            action: "openProjectNote",
+            projectKey: project.key,
+            projectPath: project.projectPath
+          })
+      });
+    } else {
+      const newSessionItems = [];
+      const mainProjectItems = [];
+      const moreProjectItems = [];
+
+      for (const action of cfg.itemOrder || []) {
+        const entry = makeProjectActionMenuItem(project, action, labels);
+        if (isProjectNewSessionAction(action)) {
+          newSessionItems.push(entry);
+        } else if (mainSet.has(action)) {
+          mainProjectItems.push(entry);
+        } else {
+          moreProjectItems.push(entry);
+        }
+      }
+
+      if (newSessionItems.length > 0) {
+        items.push({
+          id: "newSessionSubmenu",
+          icon: "plus",
+          label: uiStrings.newSessionSubmenu || "New Session",
+          children: newSessionItems
+        });
+      }
+      if (mainProjectItems.length > 0) {
+        items.push(...mainProjectItems);
+      }
+      if (moreProjectItems.length > 0) {
+        items.push({
+          id: "projectMore",
+          icon: "more",
+          label: uiStrings.showMore || "Show More",
+          children: moreProjectItems
+        });
+      }
     }
 
     items.push({ separator: true });
@@ -836,7 +956,7 @@
     const row = createRowShell(level, {
       collapsible: false,
       tooltip: session.tooltip,
-      extraClass: "session-row"
+      extraClass: session.panelArchived ? "session-row archived-row" : "session-row"
     });
     appendProviderIcon(row, session.provider, session.acpProvider);
 
@@ -877,14 +997,19 @@
     const sessionMainActions = appState.menuConfig.session.mainActions || [];
     const sessionLabels = appState.menuConfig.session.labels || {};
     for (const action of sessionMainActions) {
+      const resolvedAction = session.panelArchived && action === "archiveSession" ? "unarchiveSession" : action;
+      const actionTitle =
+        resolvedAction === "unarchiveSession"
+          ? uiStrings.unarchiveSession || "Unarchive Session"
+          : sessionLabels[resolvedAction] || resolvedAction;
       actionsWrap.appendChild(
         createIconBtn(
-          iconNameForSessionAction(action),
-          sessionLabels[action] || action,
+          iconNameForSessionAction(resolvedAction),
+          actionTitle,
           () =>
             vscode.postMessage({
               type: "sessionAction",
-              action,
+              action: resolvedAction,
               provider: session.provider,
               id: session.id
             }),
@@ -924,11 +1049,11 @@
       collapsible: true,
       expanded: project.expanded,
       tooltip: project.tooltip,
-      extraClass: "project-row"
+      extraClass: project.archived ? "project-row archived-row" : "project-row"
     });
     const icon = document.createElement("span");
     icon.className = `row-codicon${project.favorited ? " favorited" : ""}`;
-    icon.appendChild(svgIcon(project.favorited ? "star" : "folder"));
+    icon.appendChild(svgIcon(project.archived ? "archive" : project.favorited ? "star" : "folder"));
     row.appendChild(icon);
 
     const main = document.createElement("div");
@@ -957,37 +1082,54 @@
     actionsWrap.className = "row-actions";
     const projectMainActions = appState.menuConfig.project.mainActions || [];
     const projectLabels = appState.menuConfig.project.labels || {};
-    for (const action of projectMainActions) {
-      const actionProvider = providerForProjectAction(action);
-      const resolvedAction = action === "favorite" && project.favorited ? "unfavorite" : action;
-      const title =
-        action === "favorite"
-          ? project.favorited
-            ? uiStrings.removeFavorite || "Remove from Favorites"
-            : uiStrings.addFavorite || "Add to Favorites"
-          : projectLabels[action] || action;
-      const iconSpec =
-        action === "favorite"
-          ? project.favorited
-            ? "starOutline"
-            : "star"
-          : actionProvider
-            ? { providerIcon: actionProvider }
-            : iconNameForProjectAction(action);
+    if (project.archived) {
       actionsWrap.appendChild(
         createIconBtn(
-          iconSpec,
-          title,
+          "archive",
+          uiStrings.unarchiveProject || "Unarchive Project",
           () =>
             vscode.postMessage({
               type: "projectAction",
-              action: resolvedAction,
+              action: "unarchiveProject",
               projectKey: project.key,
               projectPath: project.projectPath
             }),
           "row-action-btn"
         )
       );
+    } else {
+      for (const action of projectMainActions) {
+        const actionProvider = providerForProjectAction(action);
+        const resolvedAction = action === "favorite" && project.favorited ? "unfavorite" : action;
+        const title =
+          action === "favorite"
+            ? project.favorited
+              ? uiStrings.removeFavorite || "Remove from Favorites"
+              : uiStrings.addFavorite || "Add to Favorites"
+            : projectLabels[action] || action;
+        const iconSpec =
+          action === "favorite"
+            ? project.favorited
+              ? "starOutline"
+              : "star"
+            : actionProvider
+              ? { providerIcon: actionProvider }
+              : iconNameForProjectAction(action);
+        actionsWrap.appendChild(
+          createIconBtn(
+            iconSpec,
+            title,
+            () =>
+              vscode.postMessage({
+                type: "projectAction",
+                action: resolvedAction,
+                projectKey: project.key,
+                projectPath: project.projectPath
+              }),
+            "row-action-btn"
+          )
+        );
+      }
     }
     actionsWrap.appendChild(
       createIconBtn(
@@ -1129,11 +1271,13 @@
   function renderSessionsTab() {
     const data = appState.sessionsTab;
     renderWarnings(data.warnings);
-    const order = data.sectionOrder || ["recentRoot", "favoritesRoot", "projectsRoot"];
+    const order = data.sectionOrder || ["recentRoot", "favoritesRoot", "projectsRoot", "archivedRoot"];
+    const archivedCount = data.archived ? data.archived.totalCount : 0;
     if (
       data.recent.items.length === 0 &&
       data.favorites.length === 0 &&
       data.projects.items.length === 0 &&
+      archivedCount === 0 &&
       !data.recent.emptyMessage
     ) {
       renderEmptyState(uiStrings.noSessions || "No sessions found", uiStrings.noSessionsHint);
@@ -1229,6 +1373,50 @@
                 vscode.postMessage({ type: "showMore", target: "projects" })
               )
             );
+          }
+        }
+      } else if (sectionKind === "archivedRoot") {
+        const archived = data.archived || { projects: [], sessions: [], remaining: 0, totalCount: 0 };
+        const { row, expanded } = renderSectionHeader(
+          "sessions:archived",
+          uiStrings.sectionArchived || "Archived",
+          "archive",
+          archived.totalCount ? String(archived.totalCount) : "",
+          moveMeta
+        );
+        treeRootEl.appendChild(row);
+        if (expanded) {
+          if (archived.projects.length === 0 && archived.sessions.length === 0) {
+            renderEmptyState(
+              archived.emptyMessage || uiStrings.noArchivedItems || "No archived items",
+              uiStrings.noArchivedItemsHint
+            );
+          } else {
+            for (const proj of archived.projects) {
+              treeRootEl.appendChild(renderProjectRow(proj, 1));
+              if (proj.expanded) {
+                for (const s of proj.sessions) {
+                  treeRootEl.appendChild(renderSessionRow(s, 2));
+                }
+                if (proj.remaining > 0) {
+                  treeRootEl.appendChild(
+                    renderShowMoreRow(2, proj.remaining, () =>
+                      vscode.postMessage({ type: "showMore", target: "projectSessions", projectKey: proj.key })
+                    )
+                  );
+                }
+              }
+            }
+            for (const s of archived.sessions) {
+              treeRootEl.appendChild(renderSessionRow(s, 1));
+            }
+            if (archived.remaining > 0) {
+              treeRootEl.appendChild(
+                renderShowMoreRow(1, archived.remaining, () =>
+                  vscode.postMessage({ type: "showMore", target: "archived" })
+                )
+              );
+            }
           }
         }
       }

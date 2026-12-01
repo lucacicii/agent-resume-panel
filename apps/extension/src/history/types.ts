@@ -18,6 +18,8 @@ export interface AgentSession {
   branch?: string;
   source?: string;
   archived?: boolean;
+  panelArchived?: boolean;
+  panelArchivedAtMs?: number;
   messageCount?: number;
   acpProvider?: AcpAgentProvider;
   sessionSummary?: string;

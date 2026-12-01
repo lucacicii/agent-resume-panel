@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
-const PROJECT_VIEW_WHEN = "view == agentResume.sessions && viewItem =~ /agentResume\\.project/";
+const PROJECT_VIEW_WHEN =
+  "view == agentResume.sessions && viewItem =~ /agentResume\\.project/ && viewItem != agentResume.project.archived";
 
 const ACTIONS = [
   "favorite",
@@ -19,7 +20,8 @@ const ACTIONS = [
   "newAlmaSession",
   "newCodexAppSession",
   "openProjectNote",
-  "deleteProjectNote"
+  "deleteProjectNote",
+  "archiveProject"
 ];
 
 const COMMANDS = {
@@ -48,7 +50,8 @@ const COMMANDS = {
   newAlmaSession: [{ command: "agentResume.newAlmaSession" }],
   newCodexAppSession: [{ command: "agentResume.newCodexAppSession" }],
   openProjectNote: [{ command: "agentResume.openProjectNote" }],
-  deleteProjectNote: [{ command: "agentResume.deleteProjectNote" }]
+  deleteProjectNote: [{ command: "agentResume.deleteProjectNote" }],
+  archiveProject: [{ command: "agentResume.archiveProject" }]
 };
 
 const MAIN_SLOT_START = 1;

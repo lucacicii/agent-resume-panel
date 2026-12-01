@@ -76,7 +76,7 @@ function patchManifest() {
 
   const projectMoreTrigger = {
     submenu: "agentResume.projectMore",
-    when: "view == agentResume.sessions && viewItem =~ /agentResume\\.project/",
+    when: "view == agentResume.sessions && viewItem =~ /agentResume\\.project/ && viewItem != agentResume.project.archived",
     group: "navigation@50"
   };
 
@@ -85,6 +85,19 @@ function patchManifest() {
     when: "view == agentResume.sessions && viewItem =~ /agentResume\\.project/",
     group: "navigation@0"
   };
+
+  const archivedProjectEntries = [
+    {
+      command: "agentResume.unarchiveProject",
+      when: "view == agentResume.sessions && viewItem == agentResume.project.archived",
+      group: "navigation@1"
+    },
+    {
+      command: "agentResume.openProjectNote",
+      when: "view == agentResume.sessions && viewItem == agentResume.project.archived",
+      group: "navigation@2"
+    }
+  ];
 
   const notesContextEntries = [
     {
@@ -155,6 +168,7 @@ function patchManifest() {
     ...handoffBlocks.acpContextEntries,
     ...handoffBlocks.acpHandoffTrigger,
     ...expandBlock([openFolderProjectEntry]),
+    ...expandBlock(archivedProjectEntries),
     ...expandBlock(projectBlocks.mainProjectMenu),
     ...expandBlock(sessionBlocks.projectSortExtras),
     ...expandBlock([projectMoreTrigger])
@@ -267,7 +281,7 @@ function ensureSessionConfiguration(pkg) {
           "openInGhostty",
           "previewSession",
           "renameSession",
-          "removeSessionFromPanel",
+          "archiveSession",
           "autoRenameSession"
         ]
       },
@@ -288,7 +302,7 @@ function ensureSessionConfiguration(pkg) {
           "openInGhostty",
           "previewSession",
           "renameSession",
-          "removeSessionFromPanel",
+          "archiveSession",
           "autoRenameSession"
         ]
       },
@@ -298,7 +312,7 @@ function ensureSessionConfiguration(pkg) {
         "openInGhostty",
         "previewSession",
         "renameSession",
-        "removeSessionFromPanel",
+        "archiveSession",
         "autoRenameSession"
       ],
       description: "Preferred display order for all configurable session context menu actions."

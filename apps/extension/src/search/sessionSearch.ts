@@ -5,12 +5,12 @@ import type { SearchDocType } from "@agent-resume/core/extension";
 import { AcpChatManager } from "../acp/acpChatManager";
 import { getAcpRecord } from "../acp/store";
 import {
+  archiveSessionsInCatalog,
   CatalogProjectGroupSummary,
   loadCatalogSettings,
   queryGtdCountsFromCatalog,
   queryProjectGroupSummaries,
   queryVisibleSessionCount,
-  removeSessionsFromPanel,
   resolveSessionById
 } from "../catalog";
 import { t } from "../i18n";
@@ -40,7 +40,7 @@ import {
   UNIFIED_SEARCH_PAGE_SIZE
 } from "./unifiedSearch";
 
-const WEBVIEW_ASSET_VERSION = "11";
+const WEBVIEW_ASSET_VERSION = "12";
 
 interface SearchProjectPayload {
   projectPath: string;
@@ -183,8 +183,8 @@ function attachSearchPanel(
       return;
     }
 
-    if (message.type === "remove" && message.provider && message.id) {
-      await handleRemoveMessage(tree, searchPanel!.webview, refreshTree, message.provider, message.id);
+    if ((message.type === "archive" || message.type === "remove") && message.provider && message.id) {
+      await handleArchiveMessage(tree, searchPanel!.webview, refreshTree, message.provider, message.id);
       return;
     }
 
@@ -389,7 +389,7 @@ async function handlePreviewMessage(
   }
 }
 
-async function handleRemoveMessage(
+async function handleArchiveMessage(
   tree: SessionTreeProvider,
   webview: vscode.Webview,
   refreshTree: () => Promise<void>,
@@ -397,29 +397,19 @@ async function handleRemoveMessage(
   id: string
 ): Promise<void> {
   const session = await findSession(tree, provider, id);
-  if (!session || session.provider === "chat") {
-    return;
-  }
-
-  const removeButton = t("dialog.buttonRemove");
-  const confirm = await vscode.window.showWarningMessage(
-    t("dialog.removeFromPanelConfirm", truncateText(session.title, 48), session.provider),
-    { modal: true },
-    removeButton
-  );
-  if (confirm !== removeButton) {
+  if (!session) {
     return;
   }
 
   try {
     const catalog = loadCatalogSettings();
-    await removeSessionsFromPanel(catalog.dbPath, [session]);
+    await archiveSessionsInCatalog(catalog.dbPath, [session]);
     await refreshTree();
     await syncUnifiedSearchIndexNow().catch(() => undefined);
     await postInitMessage(webview, tree);
-    vscode.window.showInformationMessage(t("notification.sessionRemovedFromPanel"));
+    vscode.window.showInformationMessage(t("notification.sessionArchived"));
   } catch (error) {
-    vscode.window.showErrorMessage(t("notification.removeFailed", formatError(error)));
+    vscode.window.showErrorMessage(t("notification.archiveFailed", formatError(error)));
   }
 }
 

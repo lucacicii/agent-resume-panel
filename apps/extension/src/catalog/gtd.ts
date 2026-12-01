@@ -90,12 +90,13 @@ export async function querySessionsByGtdStatus(
   const rows = await runSqliteJson<CatalogSessionRow>(
     dbPath,
     `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
-      s.message_count, s.model, s.branch, s.source, s.acp_provider, s.user_title, s.hidden, s.last_synced_at_ms,
+      s.message_count, s.model, s.branch, s.source, s.acp_provider, s.user_title, s.hidden, s.panel_archived_at_ms, s.last_synced_at_ms,
       s.session_summary, s.session_summary_language, s.session_summary_at_ms, s.project_id
      FROM sessions s
+     LEFT JOIN projects p ON p.project_id = s.project_id
      INNER JOIN session_gtd g
        ON g.provider = s.provider AND g.agent_session_id = s.agent_session_id
-     WHERE s.hidden = 0 AND g.status = '${escapeSqlLiteral(status)}'
+     WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0 AND g.status = '${escapeSqlLiteral(status)}'
      ORDER BY s.updated_at_ms DESC
      LIMIT ${safeLimit};`
   );

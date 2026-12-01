@@ -6,13 +6,17 @@ import test from "node:test";
 import {
   ensureExtensionCatalogSchema,
   ensureProjectForPath,
-  hideProjectInCatalog,
-  unhideProjectInCatalog,
+  archiveProjectInCatalog,
+  unarchiveProjectInCatalog,
+  archiveSessionsInCatalog,
+  unarchiveSessionInCatalog,
+  queryCatalogSessions,
   setProjectKeptVisibleInCatalog,
   listProjects,
   loadProjectAliasesMap,
   reconcileProjectsFromSessions,
   runSqlite,
+  runSqliteJson,
   setProjectAliasInCatalog,
   setProjectLocalPath,
   setProjectPinnedInCatalog,
@@ -66,8 +70,8 @@ test("projects reconcile merges paths by portable key and hide cascades sessions
     assert.ok(stillThere.some((p) => p.projectId === merged[0].projectId));
 
     await setProjectAliasInCatalog(dbPath, pathB, "Demo");
-    const hide = await hideProjectInCatalog(dbPath, merged[0].projectId);
-    assert.ok(hide.hiddenSessions >= 2);
+    const hide = await archiveProjectInCatalog(dbPath, merged[0].projectId);
+    assert.ok(hide.archivedSessions >= 2);
 
     const afterHide = await listProjects(dbPath);
     assert.ok(!afterHide.some((p) => p.projectId === merged[0].projectId));
@@ -103,12 +107,12 @@ test("project visibility marker and unhide restore an empty or hidden project", 
       `INSERT INTO sessions (provider, agent_session_id, title, project_path, updated_at_ms, archived, hidden, project_id)
        VALUES ('codex', 'restore-1', 'Restore', '${projectPath.replaceAll("'", "''")}', ${Date.now()}, 0, 0, '${projectId}');`
     );
-    await hideProjectInCatalog(dbPath, projectId);
+    await archiveProjectInCatalog(dbPath, projectId);
     assert.ok(!(await listProjects(dbPath)).some((project) => project.projectId === projectId));
 
-    const restored = await unhideProjectInCatalog(dbPath, projectId);
+    const restored = await unarchiveProjectInCatalog(dbPath, projectId);
     assert.equal(restored.projectId, projectId);
-    assert.ok(restored.unhiddenSessions >= 1);
+    assert.ok(restored.unarchivedSessions >= 1);
     const visible = (await listProjects(dbPath)).find((project) => project.projectId === projectId);
     assert.equal(visible?.keptVisible, true);
     assert.equal(visible?.sessionCount, 1);
@@ -497,5 +501,73 @@ test("moveSessionToProjectInCatalog reassigns path and keeps native path", async
     assert.equal(rows[0].native_project_path, path.resolve(source));
   } finally {
     await fs.rm(panelHome, { recursive: true, force: true });
+  }
+});
+
+test("archived project auto-unarchives on new session in same directory while keeping old sessions archived", async () => {
+  const panelHome = await fs.mkdtemp(path.join(os.tmpdir(), "agent-resume-auto-unarchive-"));
+  const dbPath = path.join(panelHome, "catalog.db");
+  const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), "agent-resume-arch-dir-"));
+  try {
+    await ensureExtensionCatalogSchema(dbPath);
+    const now = Date.now();
+    await runSqlite(
+      dbPath,
+      `INSERT INTO sessions (provider, agent_session_id, title, project_path, updated_at_ms, archived, hidden)
+       VALUES ('codex', 'old-1', 'Old Session', '${projectDir.replaceAll("'", "''")}', ${now - 10_000}, 0, 0);`
+    );
+    await reconcileProjectsFromSessions(dbPath);
+
+    const archived = await archiveProjectInCatalog(dbPath, projectDir);
+    assert.equal(archived.archivedSessions, 1);
+    assert.equal((await listProjects(dbPath)).some((p) => p.projectId === archived.projectId), false);
+    assert.equal((await queryCatalogSessions(dbPath)).total, 0);
+
+    // Updating an existing archived session must NOT unarchive the project
+    await runSqlite(
+      dbPath,
+      `UPDATE sessions SET updated_at_ms = ${now - 5_000} WHERE provider = 'codex' AND agent_session_id = 'old-1';`
+    );
+    await reconcileProjectsFromSessions(dbPath);
+    assert.equal((await listProjects(dbPath)).some((p) => p.projectId === archived.projectId), false);
+
+    // Creating a brand-new session in the same directory auto-unarchives the project
+    await runSqlite(
+      dbPath,
+      `INSERT INTO sessions (provider, agent_session_id, title, project_path, updated_at_ms, archived, hidden)
+       VALUES ('claude', 'new-1', 'New Session', '${projectDir.replaceAll("'", "''")}', ${now}, 0, 0);`
+    );
+    await reconcileProjectsFromSessions(dbPath);
+
+    const activeProjects = await listProjects(dbPath);
+    const restoredProject = activeProjects.find((p) => p.projectId === archived.projectId);
+    assert.ok(restoredProject, "project should auto-unarchive when a new session appears");
+    assert.equal(restoredProject.archivedAtMs, null);
+    assert.equal(restoredProject.sessionCount, 1, "only the new session should be active");
+
+    const recent = await queryCatalogSessions(dbPath);
+    assert.equal(recent.total, 1);
+    assert.equal(recent.sessions[0].id, "new-1");
+
+    const allIncludingArchived = await queryCatalogSessions(dbPath, { includeHidden: true });
+    assert.equal(allIncludingArchived.total, 2, "old session must still exist and stay archived");
+    const oldRow = allIncludingArchived.sessions.find((s) => s.id === "old-1");
+    assert.equal(oldRow?.panelArchived, true);
+    assert.ok(oldRow?.panelArchivedAtMs);
+
+    // Unarchiving a single archived session restores it without touching unrelated archived sessions
+    const restoredSingle = await unarchiveSessionInCatalog(dbPath, "codex", "old-1");
+    assert.equal(restoredSingle, true);
+    assert.equal((await queryCatalogSessions(dbPath)).total, 2);
+
+    // Archiving a session sets panelArchivedAtMs and hides it from recent queries
+    const archivedCount = await archiveSessionsInCatalog(dbPath, [{ provider: "claude", id: "new-1" }]);
+    assert.equal(archivedCount, 1);
+    const afterArchive = await queryCatalogSessions(dbPath);
+    assert.equal(afterArchive.total, 1);
+    assert.equal(afterArchive.sessions[0].id, "old-1");
+  } finally {
+    await fs.rm(panelHome, { recursive: true, force: true });
+    await fs.rm(projectDir, { recursive: true, force: true });
   }
 });

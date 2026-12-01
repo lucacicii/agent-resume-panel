@@ -31,9 +31,12 @@ export {
   setProjectAliasById,
   upsertProjectAliasesBatch,
   ensureProjectsCatalogSchema,
+  ensureProjectForPath,
   listProjects,
-  hideProjectInCatalog,
-  unhideAllProjectsInCatalog,
+  archiveProjectInCatalog,
+  unarchiveProjectInCatalog,
+  unarchiveProjectForPathIfArchived,
+  unarchiveAllProjectsInCatalog,
   setProjectPinnedInCatalog,
   setProjectLocalPath,
   reconcileProjectsFromSessions,
@@ -41,6 +44,11 @@ export {
   mergeProjectsInCatalog,
   splitProjectPathInCatalog
 } from "./catalog/projects";
+export {
+  archiveSessionsInCatalog,
+  unarchiveSessionsInCatalog,
+  unarchiveSessionInCatalog
+} from "./catalog/mutations";
 export type { ProjectRow } from "./catalog/projects";
 export { isForeignUserPath, toPortableKey, expandPortableKey } from "./pathUtils";
 export {

@@ -48,7 +48,7 @@ const ACTIVE_TAB_STORAGE_KEY = "agentResume.sidebar.activeTab";
 const EXPANDED_PROJECTS_KEY = "agentResume.sidebar.expandedProjects";
 const EXPANDED_GTD_KEY = "agentResume.sidebar.expandedGtd";
 const MCP_PROMO_DISMISSED_KEY = "agentResume.sidebar.mcpPromoDismissed";
-const WEBVIEW_ASSET_VERSION = "6";
+const WEBVIEW_ASSET_VERSION = "8";
 
 const HANDOFF_SOURCE_PROVIDERS = new Set([
   "codex",
@@ -90,6 +90,7 @@ interface SidebarSessionDto {
   hasNote: boolean;
   herdrKind?: "live" | "working" | "needsYou" | "done" | "idle" | "recorded" | "unlinked";
   canHandoff: boolean;
+  panelArchived?: boolean;
 }
 
 interface SidebarProjectDto {
@@ -98,6 +99,7 @@ interface SidebarProjectDto {
   displayName: string;
   sessionCount: number;
   favorited: boolean;
+  archived?: boolean;
   hasNote: boolean;
   tooltip: string;
   sortMode: ProjectSessionSortMode;
@@ -329,6 +331,8 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
           this.deps.tree.showMoreRecent();
         } else if (message.target === "projects") {
           this.deps.tree.showMoreProjects();
+        } else if (message.target === "archived") {
+          this.deps.tree.showMoreArchived();
         } else if (message.target === "projectSessions" && typeof message.projectKey === "string") {
           this.deps.tree.showMoreProjectSessions(message.projectKey);
         } else if (message.target === "gtdStatus" && isGtdStatus(message.status)) {
@@ -491,7 +495,8 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       openInGhostty: "agentResume.openInGhostty",
       previewSession: "agentResume.previewSession",
       renameSession: "agentResume.renameSession",
-      removeSessionFromPanel: "agentResume.removeSessionFromPanel",
+      archiveSession: "agentResume.archiveSession",
+      unarchiveSession: "agentResume.unarchiveSession",
       autoRenameSession: "agentResume.autoRenameSession",
       setGtdStatus: "agentResume.setSessionGtdStatus",
       openSessionNote: "agentResume.openSessionNote",
@@ -555,7 +560,9 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       newCodexAppSession: "agentResume.newCodexAppSession",
       openProjectNote: "agentResume.openProjectNote",
       newProjectNote: "agentResume.newProjectNote",
-      deleteProjectNote: "agentResume.deleteProjectNote"
+      deleteProjectNote: "agentResume.deleteProjectNote",
+      archiveProject: "agentResume.archiveProject",
+      unarchiveProject: "agentResume.unarchiveProject"
     };
     const cmd = commandMap[action];
     if (cmd) {
@@ -686,7 +693,8 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       gtdStatusLabel: details.gtdStatusLabel,
       hasNote: details.hasNote,
       herdrKind: classifyHerdrMatch(details.herdrMatch),
-      canHandoff: HANDOFF_SOURCE_PROVIDERS.has(session.provider)
+      canHandoff: HANDOFF_SOURCE_PROVIDERS.has(session.provider),
+      ...(session.panelArchived ? { panelArchived: true } : {})
     };
   }
 
@@ -697,7 +705,12 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     for (const root of roots) {
       if (root.kind === "warning") {
         warnings.push(root.message);
-      } else if (root.kind === "recentRoot" || root.kind === "favoritesRoot" || root.kind === "projectsRoot") {
+      } else if (
+        root.kind === "recentRoot" ||
+        root.kind === "favoritesRoot" ||
+        root.kind === "projectsRoot" ||
+        root.kind === "archivedRoot"
+      ) {
         sectionOrder.push(root.kind);
       }
     }
@@ -760,9 +773,70 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       return { items, remaining };
     };
 
-    const [favorites, projects] = await Promise.all([
+    const buildArchived = async () => {
+      const children = await this.deps.tree.getChildren({ kind: "archivedRoot" });
+      const projects: SidebarProjectDto[] = [];
+      const sessions: SidebarSessionDto[] = [];
+      let remaining = 0;
+      let emptyMessage: string | undefined;
+      for (const child of children) {
+        if (child.kind === "empty") {
+          emptyMessage = child.message;
+          continue;
+        }
+        if (child.kind === "showMoreArchived") {
+          remaining = child.remaining;
+          continue;
+        }
+        if (child.kind === "project") {
+          const key = child.groupKey ?? `archived:${projectTreeItemId(child.projectPath)}`;
+          this.projectCache.set(key, child);
+          const expanded = this.expandedProjects.has(key);
+          const projectSessions: SidebarSessionDto[] = [];
+          let projectRemaining = 0;
+          if (expanded) {
+            const projectChildren = await this.deps.tree.getChildren(child);
+            for (const pc of projectChildren) {
+              if (pc.kind === "session") {
+                projectSessions.push(this.serializeSession(pc.session, false));
+              } else if (pc.kind === "showMoreProjectSessions") {
+                projectRemaining = pc.remaining;
+              }
+            }
+          }
+          projects.push({
+            key,
+            projectPath: child.projectPath,
+            displayName: this.deps.tree.getProjectDisplayName(child.projectPath),
+            sessionCount: child.sessionCount ?? child.sessions.length,
+            favorited: false,
+            archived: true,
+            hasNote: this.deps.tree.hasProjectNote(child.projectPath),
+            tooltip: this.deps.tree.getProjectTooltipText(child.projectPath),
+            sortMode: getProjectSessionSortMode(this.deps.context, child.projectPath),
+            expanded,
+            sessions: projectSessions,
+            remaining: projectRemaining
+          });
+          continue;
+        }
+        if (child.kind === "session") {
+          sessions.push(this.serializeSession(child.session, Boolean(child.showProjectName)));
+        }
+      }
+      return {
+        projects,
+        sessions,
+        remaining,
+        emptyMessage,
+        totalCount: projects.length + sessions.length + remaining
+      };
+    };
+
+    const [favorites, projects, archived] = await Promise.all([
       buildProjects("favoritesRoot"),
-      buildProjects("projectsRoot")
+      buildProjects("projectsRoot"),
+      buildArchived()
     ]);
 
     return {
@@ -774,7 +848,8 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         emptyMessage: recentEmptyMessage
       },
       favorites: favorites.items,
-      projects
+      projects,
+      archived
     };
   }
 
@@ -1068,7 +1143,12 @@ function isSidebarTabId(value: unknown): value is SidebarTabId {
 }
 
 function isSectionKind(value: unknown): value is SectionKind {
-  return value === "recentRoot" || value === "favoritesRoot" || value === "projectsRoot";
+  return (
+    value === "recentRoot" ||
+    value === "favoritesRoot" ||
+    value === "projectsRoot" ||
+    value === "archivedRoot"
+  );
 }
 
 function isGtdStatus(value: unknown): value is GtdStatus {

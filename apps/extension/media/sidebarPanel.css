@@ -316,6 +316,12 @@ body.vscode-high-contrast-light .provider-icon-dark {
   padding: 0 4px;
 }
 
+.archived-row .row-label,
+.archived-row .row-codicon,
+.archived-row .provider-icon {
+  opacity: 0.78;
+}
+
 .herdr-dot {
   width: 7px;
   height: 7px;
@@ -450,6 +456,7 @@ body.vscode-high-contrast-light .provider-icon-dark {
 .context-submenu {
   z-index: 1010;
   min-width: 170px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
 }
 
 .menu-item {

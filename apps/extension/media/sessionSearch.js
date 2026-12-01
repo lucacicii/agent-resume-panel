@@ -694,19 +694,19 @@
       }
     );
 
-    const removeBtn = makeActionButton(
-      uiStrings.actionRemove || "Remove",
-      uiStrings.actionRemoveTooltip || "Remove from panel",
-      true,
+    const archiveBtn = makeActionButton(
+      uiStrings.actionArchive || "Archive",
+      uiStrings.actionArchiveTooltip || "Archive session",
+      false,
       () => {
-        vscode.postMessage({ type: "remove", provider: item.provider, id: item.id });
+        vscode.postMessage({ type: "archive", provider: item.provider, id: item.id });
       }
     );
-    removeBtn.setAttribute("aria-label", uiStrings.actionRemoveAria || "Remove from panel");
+    archiveBtn.setAttribute("aria-label", uiStrings.actionArchiveAria || "Archive session");
 
     actions.appendChild(previewBtn);
     actions.appendChild(renameBtn);
-    actions.appendChild(removeBtn);
+    actions.appendChild(archiveBtn);
 
     bottomRow.appendChild(metaEl);
     bottomRow.appendChild(actions);

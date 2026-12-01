@@ -13,11 +13,13 @@
   const enabledProviders = new Set();
   let query = "";
   let ageDays = "all";
+  let archiveScope = "active";
   /** @type {null | "untagged" | string} */
   let selectedGtdFilter = null;
   let searchDebounceTimer = null;
   let loadingMore = false;
   const searchInput = document.getElementById("search");
+  const archiveFilter = document.getElementById("archive-filter");
   const ageFilter = document.getElementById("age-filter");
   const statsEl = document.getElementById("stats");
   const providerFiltersEl = document.getElementById("provider-filters");
@@ -28,7 +30,8 @@
   const selectAllEl = document.getElementById("select-all");
   const refreshBtn = document.getElementById("refresh");
   const exportBtn = document.getElementById("export-selected");
-  const removeBtn = document.getElementById("hide-selected");
+  const archiveBtn = document.getElementById("archive-selected");
+  const unarchiveBtn = document.getElementById("unarchive-selected");
   const selectFilteredLabel = document.querySelector(".select-all span");
   const colProvider = document.querySelector(".list-header .col-provider");
   const colTitle = document.querySelector(".list-header .col-title");
@@ -61,15 +64,33 @@
         }
       }
     }
+    if (archiveFilter) {
+      archiveFilter.setAttribute("aria-label", uiStrings.archiveFilterLabel || "Archive filter");
+      const scopeOptions = {
+        active: uiStrings.archiveFilterActive || "Active",
+        archived: uiStrings.archiveFilterArchived || "Archived",
+        all: uiStrings.archiveFilterAll || "All"
+      };
+      for (const option of archiveFilter.options) {
+        if (scopeOptions[option.value]) {
+          option.textContent = scopeOptions[option.value];
+        }
+      }
+      archiveFilter.value = archiveScope;
+    }
     if (refreshBtn) {
       refreshBtn.textContent = uiStrings.buttonResync || "Resync";
     }
     if (exportBtn) {
       exportBtn.textContent = uiStrings.buttonExport || "Export";
     }
-    if (removeBtn) {
-      removeBtn.textContent = uiStrings.buttonRemoveFromPanel || "Remove from panel";
-      removeBtn.title = uiStrings.removeAction || removeBtn.title;
+    if (archiveBtn) {
+      archiveBtn.textContent = uiStrings.buttonArchive || "Archive";
+      archiveBtn.title = uiStrings.archiveAction || archiveBtn.title;
+    }
+    if (unarchiveBtn) {
+      unarchiveBtn.textContent = uiStrings.buttonUnarchive || "Unarchive";
+      unarchiveBtn.title = uiStrings.unarchiveAction || unarchiveBtn.title;
     }
     if (selectFilteredLabel) {
       selectFilteredLabel.textContent = uiStrings.selectFiltered || "Select filtered";
@@ -96,6 +117,13 @@
     }, 150);
   });
 
+  if (archiveFilter) {
+    archiveFilter.addEventListener("change", () => {
+      archiveScope = archiveFilter.value || "active";
+      vscode.postMessage({ type: "setArchiveScope", archiveScope });
+    });
+  }
+
   ageFilter.addEventListener("change", () => {
     ageDays = ageFilter.value;
     requestPage(0);
@@ -105,9 +133,17 @@
     vscode.postMessage({ type: "resync" });
   });
 
-  document.getElementById("hide-selected").addEventListener("click", () => {
-    postRemove();
-  });
+  if (archiveBtn) {
+    archiveBtn.addEventListener("click", () => {
+      postArchive();
+    });
+  }
+
+  if (unarchiveBtn) {
+    unarchiveBtn.addEventListener("click", () => {
+      postUnarchive();
+    });
+  }
 
   document.getElementById("export-selected").addEventListener("click", () => {
     postExport();
@@ -147,6 +183,7 @@
       limit: PAGE_SIZE,
       search: query,
       ageDays,
+      archiveScope,
       providers: Array.from(enabledProviders),
       gtdFilter: selectedGtdFilter
     });
@@ -157,6 +194,9 @@
     if (message.type === "init") {
       uiStrings = message.uiStrings || {};
       providerIcons = message.providerIcons || {};
+      if (message.archiveScope) {
+        archiveScope = message.archiveScope;
+      }
       applyStaticUi();
       const incoming = message.sessions || [];
       const stats = message.stats || { total: 0, withSummary: 0, byProvider: {} };
@@ -195,7 +235,7 @@
       return;
     }
 
-    if (message.type === "removeDone") {
+    if (message.type === "archiveDone" || message.type === "removeDone") {
       if (message.sessions) {
         state.sessions = message.sessions;
         state.stats = message.stats || state.stats;
@@ -209,13 +249,24 @@
 
   vscode.postMessage({ type: "ready" });
 
-  function postRemove() {
-    const items = getSelectedSessions();
+  function postArchive() {
+    const items = getSelectedSessions().filter((session) => !session.archived);
     if (!items.length) {
       return;
     }
     vscode.postMessage({
-      type: "remove",
+      type: "archive",
+      items: items.map((session) => ({ provider: session.provider, id: session.id }))
+    });
+  }
+
+  function postUnarchive() {
+    const items = getSelectedSessions().filter((session) => Boolean(session.archived));
+    if (!items.length) {
+      return;
+    }
+    vscode.postMessage({
+      type: "unarchive",
       items: items.map((session) => ({ provider: session.provider, id: session.id }))
     });
   }
@@ -241,8 +292,17 @@
   }
 
   function updateBulkActionState() {
-    if (removeBtn) {
-      removeBtn.disabled = selected.size === 0;
+    const selectedItems = getSelectedSessions();
+    const hasActiveSelected = selectedItems.some((session) => !session.archived);
+    const hasArchivedSelected = selectedItems.some((session) => Boolean(session.archived));
+
+    if (archiveBtn) {
+      archiveBtn.classList.toggle("hidden", archiveScope === "archived");
+      archiveBtn.disabled = !hasActiveSelected;
+    }
+    if (unarchiveBtn) {
+      unarchiveBtn.classList.toggle("hidden", archiveScope === "active");
+      unarchiveBtn.disabled = !hasArchivedSelected;
     }
     if (selectAllEl) {
       selectAllEl.checked =
@@ -446,6 +506,14 @@
         gtdBadge.textContent = session.gtdStatusLabel;
         gtdBadge.title = session.gtdStatusLabel;
         badgeCol.appendChild(gtdBadge);
+      }
+
+      if (session.archived) {
+        const archivedBadge = document.createElement("span");
+        archivedBadge.className = "gtd-badge archived-badge";
+        archivedBadge.textContent = uiStrings.archivedBadge || "Archived";
+        archivedBadge.title = uiStrings.archivedBadge || "Archived";
+        badgeCol.appendChild(archivedBadge);
       }
 
       const titleCol = document.createElement("div");

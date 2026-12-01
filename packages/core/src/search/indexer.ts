@@ -365,8 +365,9 @@ async function loadCatalogSessionsForIndex(catalogDbPath: string): Promise<Catal
               s.updated_at_ms, s.archived, s.branch, s.acp_provider, s.transcript_kind,
               s.transcript_refs, s.session_summary, s.message_count, g.status AS gtd_status
        FROM sessions s
+       LEFT JOIN projects p ON p.project_id = s.project_id
        LEFT JOIN session_gtd g ON g.provider = s.provider AND g.agent_session_id = s.agent_session_id
-       WHERE s.hidden = 0;`
+       WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0;`
     );
   } catch {
     return [];

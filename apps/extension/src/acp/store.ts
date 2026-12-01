@@ -14,6 +14,8 @@ import {
   insertAcpSessionRecord,
   loadAcpSessionRecords,
   loadAcpThreadMessages,
+  reconcileProjectsFromSessions,
+  unarchiveProjectForPathIfArchived,
   updateAcpSessionRecord,
   upsertAcpSessionInCatalog
 } from "@agent-resume/core";
@@ -72,7 +74,7 @@ export async function createAcpRecord(
     ...(options?.source ? { source: options.source } : {})
   };
   await insertAcpSessionRecord(panelHome, record);
-  await mirrorAcpRecordToCatalog(panelHome, record);
+  await mirrorAcpRecordToCatalog(panelHome, record, { unarchiveProject: true });
   return record;
 }
 
@@ -86,7 +88,11 @@ export async function updateAcpRecord(panelHome: string, record: AcpSessionRecor
   await mirrorAcpRecordToCatalog(panelHome, record);
 }
 
-async function mirrorAcpRecordToCatalog(panelHome: string, record: AcpSessionRecord): Promise<void> {
+async function mirrorAcpRecordToCatalog(
+  panelHome: string,
+  record: AcpSessionRecord,
+  options?: { unarchiveProject?: boolean }
+): Promise<void> {
   try {
     const dbPath = catalogDbPath(panelHome);
     await ensureExtensionCatalogSchema(dbPath);
@@ -100,6 +106,10 @@ async function mirrorAcpRecordToCatalog(panelHome: string, record: AcpSessionRec
       model: record.provider,
       source: record.source || "acp"
     });
+    if (options?.unarchiveProject) {
+      await unarchiveProjectForPathIfArchived(dbPath, record.projectPath);
+      await reconcileProjectsFromSessions(dbPath);
+    }
   } catch {
     // Dual-write must not break ACP chat; session sync backfills catalog.
   }

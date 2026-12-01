@@ -26,6 +26,11 @@
               spellcheck="false"
             />
           </div>
+          <select id="archive-filter" class="select" aria-label="Archive filter">
+            <option value="active">Active</option>
+            <option value="archived">Archived</option>
+            <option value="all">All</option>
+          </select>
           <select id="age-filter" class="select" aria-label="Age filter">
             <option value="all">All ages</option>
             <option value="7">Older than 7 days</option>
@@ -48,7 +53,8 @@
           </div>
           <div class="bulk-actions">
             <button id="export-selected" type="button" class="btn">Export</button>
-            <button id="hide-selected" type="button" class="btn btn-warn">Remove from panel</button>
+            <button id="unarchive-selected" type="button" class="btn hidden">Unarchive</button>
+            <button id="archive-selected" type="button" class="btn btn-warn">Archive</button>
           </div>
         </div>
       </section>

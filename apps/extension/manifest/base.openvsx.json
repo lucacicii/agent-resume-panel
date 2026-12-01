@@ -655,7 +655,8 @@
               "newAlmaSession",
               "newCodexAppSession",
               "openProjectNote",
-              "deleteProjectNote"
+              "deleteProjectNote",
+              "archiveProject"
             ]
           },
           "default": [
@@ -684,7 +685,8 @@
               "newAlmaSession",
               "newCodexAppSession",
               "openProjectNote",
-              "deleteProjectNote"
+              "deleteProjectNote",
+              "archiveProject"
             ]
           },
           "default": [
@@ -703,7 +705,8 @@
             "newAlmaSession",
             "newCodexAppSession",
             "openProjectNote",
-            "deleteProjectNote"
+            "deleteProjectNote",
+            "archiveProject"
           ],
           "description": "Preferred display order for all configurable project context menu actions."
         },
@@ -717,7 +720,7 @@
               "openInGhostty",
               "previewSession",
               "renameSession",
-              "removeSessionFromPanel",
+              "archiveSession",
               "autoRenameSession",
               "setGtdStatus",
               "collapseParentProject",
@@ -743,7 +746,7 @@
               "openInGhostty",
               "previewSession",
               "renameSession",
-              "removeSessionFromPanel",
+              "archiveSession",
               "autoRenameSession",
               "setGtdStatus",
               "collapseParentProject",
@@ -757,7 +760,7 @@
             "openInGhostty",
             "previewSession",
             "renameSession",
-            "removeSessionFromPanel",
+            "archiveSession",
             "autoRenameSession",
             "setGtdStatus",
             "collapseParentProject",
@@ -2694,8 +2697,13 @@
         "category": "Agent Resume"
       },
       {
-        "command": "agentResume.removeSessionFromPanel",
-        "title": "Remove from Panel",
+        "command": "agentResume.archiveSession",
+        "title": "Archive Session",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.unarchiveSession",
+        "title": "Unarchive Session",
         "category": "Agent Resume"
       },
       {
@@ -2884,6 +2892,16 @@
       {
         "command": "agentResume.unfavoriteProject",
         "title": "Remove from Favorites",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.archiveProject",
+        "title": "Archive Project",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.unarchiveProject",
+        "title": "Unarchive Project",
         "category": "Agent Resume"
       },
       {

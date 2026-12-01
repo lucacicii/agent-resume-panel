@@ -7,7 +7,7 @@ export type SessionMenuAction =
   | "openInGhostty"
   | "previewSession"
   | "renameSession"
-  | "removeSessionFromPanel"
+  | "archiveSession"
   | "autoRenameSession"
   | "setGtdStatus"
   | "openSessionNote"
@@ -19,7 +19,7 @@ export const ALL_SESSION_MENU_ACTIONS: SessionMenuAction[] = [
   "openInGhostty",
   "previewSession",
   "renameSession",
-  "removeSessionFromPanel",
+  "archiveSession",
   "autoRenameSession",
   "setGtdStatus",
   "openSessionNote",
@@ -43,7 +43,7 @@ export function getSessionMenuActionLabels(): Record<SessionMenuAction, string> 
     openInGhostty: t("menu.session.openInGhostty"),
     previewSession: t("menu.session.previewSession"),
     renameSession: t("menu.session.renameSession"),
-    removeSessionFromPanel: t("menu.session.removeSessionFromPanel"),
+    archiveSession: t("menu.session.archiveSession"),
     autoRenameSession: t("menu.session.autoRenameSession"),
     setGtdStatus: t("menu.session.setGtdStatus"),
     openSessionNote: t("menu.session.openNote"),
@@ -163,11 +163,16 @@ export function mainSessionActionsFromEditorState(order: string[], checkedIds: s
   return output;
 }
 
+function normalizeSessionActionId(value: string): string {
+  return value === "removeSessionFromPanel" ? "archiveSession" : value;
+}
+
 function normalizeMainSessionActions(actions: string[]): SessionMenuAction[] {
   const seen = new Set<SessionMenuAction>();
   const output: SessionMenuAction[] = [];
 
-  for (const entry of actions) {
+  for (const raw of actions) {
+    const entry = normalizeSessionActionId(raw);
     if (!isSessionMenuAction(entry) || seen.has(entry)) {
       continue;
     }
@@ -186,7 +191,8 @@ function normalizeSessionItemOrder(order: string[]): SessionMenuAction[] {
   const seen = new Set<SessionMenuAction>();
   const output: SessionMenuAction[] = [];
 
-  for (const entry of order) {
+  for (const raw of order) {
+    const entry = normalizeSessionActionId(raw);
     if (!isSessionMenuAction(entry) || seen.has(entry)) {
       continue;
     }

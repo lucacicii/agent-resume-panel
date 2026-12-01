@@ -146,6 +146,7 @@ export function syncAgentSessions(options: AgentSessionSyncOptions): Promise<Age
 }
 
 async function performSync(options: AgentSessionSyncOptions): Promise<AgentSessionSyncResult> {
+  listCache.clear();
   await ensureExtensionCatalogSchema(options.dbPath);
   const { result, excludedCodexAcpSessionIds } = await loadAllAgentSessionDetails(options);
   const loaded = result.sessions as LoadedSession[];

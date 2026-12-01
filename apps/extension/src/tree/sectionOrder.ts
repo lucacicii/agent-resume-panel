@@ -1,10 +1,10 @@
 import * as vscode from "vscode";
 
-export type SectionKind = "recentRoot" | "favoritesRoot" | "projectsRoot";
+export type SectionKind = "recentRoot" | "favoritesRoot" | "projectsRoot" | "archivedRoot";
 
 const STORAGE_KEY = "agentResume.sectionOrder";
 
-const ALL_SECTIONS: SectionKind[] = ["recentRoot", "favoritesRoot", "projectsRoot"];
+const ALL_SECTIONS: SectionKind[] = ["recentRoot", "favoritesRoot", "projectsRoot", "archivedRoot"];
 
 export const DEFAULT_SECTION_ORDER: SectionKind[] = [...ALL_SECTIONS];
 
@@ -58,5 +58,10 @@ function normalizeSectionOrder(order: string[]): SectionKind[] {
 }
 
 function isSectionKind(value: string): value is SectionKind {
-  return value === "recentRoot" || value === "favoritesRoot" || value === "projectsRoot";
+  return (
+    value === "recentRoot" ||
+    value === "favoritesRoot" ||
+    value === "projectsRoot" ||
+    value === "archivedRoot"
+  );
 }

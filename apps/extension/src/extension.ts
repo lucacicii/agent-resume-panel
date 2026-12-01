@@ -9,14 +9,17 @@ import { createAcpChatSession, panelHomeFromConfig, pickAcpAgentProvider } from 
 import { getAcpRecord, loadAcpRecords } from "./acp/store";
 import { AcpAgentProvider, AcpSessionRecord } from "./acp/types";
 import {
+  archiveProjectInCatalog,
+  archiveSessionsInCatalog,
   loadCatalogSettings,
   queryRecentSessionsPage,
   querySessionsByKeys,
   queryVisibleSessionCount,
-  removeSessionsFromPanel,
   renameSessionWithCatalog,
   resolveSessionById,
-  syncCatalog
+  syncCatalog,
+  unarchiveProjectInCatalog,
+  unarchiveSessionsInCatalog
 } from "./catalog";
 
 import { AgentProvider, AgentSession, HistoryLoadOptions } from "./history";
@@ -495,8 +498,11 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     ...menuCommand("agentResume.renameSession", (nodeOrSession?: unknown) =>
       renameSessionCommand(tree, nodeOrSession, context)
     ),
-    ...menuCommand("agentResume.removeSessionFromPanel", (nodeOrSession?: unknown) =>
-      void removeSessionFromPanelCommand(tree, nodeOrSession)
+    ...menuCommand("agentResume.archiveSession", (nodeOrSession?: unknown) =>
+      void archiveSessionCommand(tree, nodeOrSession)
+    ),
+    ...menuCommand("agentResume.unarchiveSession", (nodeOrSession?: unknown) =>
+      void unarchiveSessionCommand(tree, nodeOrSession)
     ),
     ...menuCommand("agentResume.previewSession", (nodeOrSession?: unknown) => {
       const session = resolveSession(tree, nodeOrSession);
@@ -509,6 +515,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     vscode.commands.registerCommand("agentResume.showMoreProjectSessions", (projectKey?: string) =>
       tree.showMoreProjectSessions(projectKey)
     ),
+    vscode.commands.registerCommand("agentResume.showMoreArchived", () => tree.showMoreArchived()),
     vscode.commands.registerCommand("agentResume.showMoreGtdStatus", (status?: GtdStatus) =>
       gtdTree?.showMoreStatus(status)
     ),
@@ -587,6 +594,8 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     ...menuCommand("agentResume.newCodexAppSession", (node?: unknown) => openNewCodexAppSession(tree, node)),
     ...menuCommand("agentResume.favoriteProject", (node?: unknown) => favoriteProject(context, tree, node)),
     ...menuCommand("agentResume.unfavoriteProject", (node?: unknown) => unfavoriteProject(context, tree, node)),
+    ...menuCommand("agentResume.archiveProject", (node?: unknown) => void archiveProjectCommand(tree, node)),
+    ...menuCommand("agentResume.unarchiveProject", (node?: unknown) => void unarchiveProjectCommand(tree, node)),
     ...menuCommand("agentResume.setProjectAlias", (node?: unknown) =>
       setProjectAliasCommand(tree, acpTree, node)
     ),
@@ -1184,35 +1193,41 @@ async function renameSessionCommand(
   }
 }
 
-async function removeSessionFromPanelCommand(tree: SessionTreeProvider, nodeOrSession: unknown): Promise<void> {
+async function archiveSessionCommand(tree: SessionTreeProvider, nodeOrSession: unknown): Promise<void> {
   const session =
     resolveSession(tree, nodeOrSession) ??
     (await resolveSessionFromArgument(tree, nodeOrSession));
-  if (!session || session.provider === "chat") {
-    return;
-  }
-
-  const removeButton = t("dialog.buttonRemove");
-  const confirm = await vscode.window.showWarningMessage(
-    t(
-      "dialog.removeFromPanelConfirm",
-      truncateText(session.title, 48),
-      session.provider
-    ),
-    { modal: true },
-    removeButton
-  );
-  if (confirm !== removeButton) {
+  if (!session) {
     return;
   }
 
   try {
     const catalog = loadCatalogSettings();
-    await removeSessionsFromPanel(catalog.dbPath, [session]);
+    await archiveSessionsInCatalog(catalog.dbPath, [session]);
     await refresh(tree, false);
-    vscode.window.showInformationMessage(t("notification.sessionRemovedFromPanel"));
+    await Promise.all([refreshSessionSearchPanel(), refreshSessionManagerPanel()]);
+    vscode.window.showInformationMessage(t("notification.sessionArchived"));
   } catch (error) {
-    vscode.window.showErrorMessage(t("notification.removeFailed", formatError(error)));
+    vscode.window.showErrorMessage(t("notification.archiveFailed", formatError(error)));
+  }
+}
+
+async function unarchiveSessionCommand(tree: SessionTreeProvider, nodeOrSession: unknown): Promise<void> {
+  const session =
+    resolveSession(tree, nodeOrSession) ??
+    (await resolveSessionFromArgument(tree, nodeOrSession));
+  if (!session) {
+    return;
+  }
+
+  try {
+    const catalog = loadCatalogSettings();
+    await unarchiveSessionsInCatalog(catalog.dbPath, [session]);
+    await refresh(tree, false);
+    await Promise.all([refreshSessionSearchPanel(), refreshSessionManagerPanel()]);
+    vscode.window.showInformationMessage(t("notification.sessionUnarchived"));
+  } catch (error) {
+    vscode.window.showErrorMessage(t("notification.unarchiveFailed", formatError(error)));
   }
 }
 
@@ -1754,6 +1769,9 @@ function resolveSession(tree: SessionTreeProvider, nodeOrSession: unknown): Agen
       tree
         .getSessions()
         .find((s) => s.provider === nodeOrSession.provider && s.id === nodeOrSession.id) ??
+      tree
+        .getArchivedSessions()
+        .find((s) => s.provider === nodeOrSession.provider && s.id === nodeOrSession.id) ??
       recentApiSessions.find((s) => s.provider === nodeOrSession.provider && s.id === nodeOrSession.id);
     return matched ?? nodeOrSession;
   }
@@ -1779,6 +1797,64 @@ function isAgentSession(value: unknown): value is AgentSession {
         value.provider === "chat") &&
       "id" in value
   );
+}
+
+async function archiveProjectCommand(tree: SessionTreeProvider, node: unknown): Promise<void> {
+  const target = resolveProjectArchiveTarget(tree, node);
+  if (!target) {
+    return;
+  }
+
+  const archiveButton = t("dialog.buttonArchive");
+  const confirm = await vscode.window.showWarningMessage(
+    t("dialog.archiveProjectConfirm", tree.getProjectDisplayName(target.projectPath)),
+    { modal: true },
+    archiveButton
+  );
+  if (confirm !== archiveButton) {
+    return;
+  }
+
+  try {
+    const catalog = loadCatalogSettings();
+    await archiveProjectInCatalog(catalog.dbPath, target.projectId ?? target.projectPath);
+    await refresh(tree, false);
+    await Promise.all([refreshSessionSearchPanel(), refreshSessionManagerPanel()]);
+    vscode.window.showInformationMessage(t("notification.projectArchived"));
+  } catch (error) {
+    vscode.window.showErrorMessage(t("notification.archiveFailed", formatError(error)));
+  }
+}
+
+async function unarchiveProjectCommand(tree: SessionTreeProvider, node: unknown): Promise<void> {
+  const target = resolveProjectArchiveTarget(tree, node);
+  if (!target) {
+    return;
+  }
+
+  try {
+    const catalog = loadCatalogSettings();
+    await unarchiveProjectInCatalog(catalog.dbPath, target.projectId ?? target.projectPath);
+    await refresh(tree, false);
+    await Promise.all([refreshSessionSearchPanel(), refreshSessionManagerPanel()]);
+    vscode.window.showInformationMessage(t("notification.projectUnarchived"));
+  } catch (error) {
+    vscode.window.showErrorMessage(t("notification.unarchiveFailed", formatError(error)));
+  }
+}
+
+function resolveProjectArchiveTarget(
+  tree: SessionTreeProvider,
+  node: unknown
+): { projectPath: string; projectId?: string } | undefined {
+  if (node && typeof node === "object" && "kind" in node && (node as { kind?: unknown }).kind === "project") {
+    const projectNode = node as { projectPath?: string; projectId?: string };
+    if (projectNode.projectPath) {
+      return { projectPath: projectNode.projectPath, projectId: projectNode.projectId };
+    }
+  }
+  const projectPath = tree.getProjectFromNode(node);
+  return projectPath ? { projectPath } : undefined;
 }
 
 async function favoriteProject(

@@ -36,6 +36,7 @@ Sessions are organized roughly as:
 - **Recent** — latest activity across providers  
 - **Favorites** — projects you marked as favorites  
 - **Projects** — sessions grouped by project / working directory  
+- **Archived** — collapsed section holding archived projects and sessions (viewable and restorable anytime)
 
 Use the view title bar **Refresh** when lists look out of date after heavy CLI use outside the IDE.
 
@@ -50,7 +51,8 @@ Use the view title bar **Refresh** when lists look out of date after heavy CLI u
 | **Search** | Command **Agent Resume: Search** / title-bar search entry |
 | **Session Manager** | Bulk browse and **Export** conversation backups |
 | **Favorite project** | Context menu on a project node |
-| **Hide session** | Remove from the panel catalog only — does **not** delete native history |
+| **Archive session / project** | Context menu / Search / Session Manager — hides from Recent Sessions & active lists without deleting native history. Archived projects automatically unarchive when a new session is created in the same directory. |
+| **Unarchive** | Sidebar **Archived** section or **Session Manager** (`Archived` / `All` filter) |
 
 ### Search & Session Manager
 
@@ -61,7 +63,7 @@ Use the view title bar **Refresh** when lists look out of date after heavy CLI u
 
 1. Configure custom agent home directories in [Settings](settings-and-data.md) if tools are not installed in the default paths.  
 2. Sidebar density and max items are configurable (`sidebarMode`, `maxItems`, catalog sync limits).  
-3. Hiding a session only affects the panel. Native provider history is left alone unless a specific provider action explicitly removes it.  
+3. Archiving a session or project only affects the panel catalog. Native provider history is never deleted, and archived items can be restored from **Archived** or **Session Manager**.  
 4. Native rename support varies by provider; the catalog title still updates when rename is partial.
 
 ### Related
@@ -102,6 +104,7 @@ Use the view title bar **Refresh** when lists look out of date after heavy CLI u
 - **Recent** — 跨 Provider 的最近活动  
 - **Favorites** — 已收藏的项目  
 - **Projects** — 按项目 / 工作目录分组  
+- **Archived** — 默认折叠的已归档分组，存放已归档的项目和会话（可随时查看并取消归档）
 
 在 IDE 外大量使用 CLI 后，若列表过期，点视图标题栏 **Refresh**。
 
@@ -116,7 +119,8 @@ Use the view title bar **Refresh** when lists look out of date after heavy CLI u
 | **搜索** | 命令 **Agent Resume: Search** 等 |
 | **Session Manager** | 批量浏览与 **Export** 备份 |
 | **收藏项目** | 在项目节点上操作 |
-| **隐藏会话** | 仅从面板目录移除，**不会**删除原生存储 |
+| **归档会话 / 项目** | 右键菜单 / Search / Session Manager — 从最近会话和默认列表中隐藏，**不会**删除原生历史；已归档项目在同一目录新建出新会话时自动取消归档 |
+| **取消归档** | 侧边栏 **已归档** 分组或 **Session Manager**（切换「已归档 / 全部」） |
 
 ### 搜索与 Session Manager
 
@@ -127,7 +131,7 @@ Use the view title bar **Refresh** when lists look out of date after heavy CLI u
 
 1. 若工具不在默认路径，请在 [设置](settings-and-data.md) 中配置各 Agent Home。  
 2. 侧边栏密度、最大条数与同步上限可在设置中调整。  
-3. 隐藏只影响面板；原生历史默认保留。  
+3. 归档仅影响面板目录；原生历史默认始终保留，可随时在「已归档」或 Session Manager 中取消归档恢复。  
 4. 各 Provider 对原生重命名支持不同；目录标题仍会尽量更新。
 
 ### 相关文档

@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 
 const SESSION_VIEW_WHEN =
-  "(view == agentResume.sessions || view == agentResume.gtd) && viewItem =~ /agentResume\\.session\\.(codex|claude|agy|grok|opencode|pi|prime|omp|cursor|alma|chat)/";
+  "(view == agentResume.sessions || view == agentResume.gtd) && viewItem =~ /^agentResume\\.session\\.(codex|claude|agy|grok|opencode|pi|prime|omp|cursor|alma|chat)$/";
+
+const ARCHIVED_SESSION_VIEW_WHEN =
+  "view == agentResume.sessions && viewItem =~ /^agentResume\\.session\\.archived\\.(codex|claude|agy|grok|opencode|pi|prime|omp|cursor|alma|chat)$/";
 
 const ACTIONS = [
   "copyResumeCommand",
@@ -9,7 +12,7 @@ const ACTIONS = [
   "openInGhostty",
   "previewSession",
   "renameSession",
-  "removeSessionFromPanel",
+  "archiveSession",
   "autoRenameSession",
   "setGtdStatus",
   "openSessionNote",
@@ -22,7 +25,7 @@ const COMMANDS = {
   openInGhostty: [{ command: "agentResume.openInGhostty" }],
   previewSession: [{ command: "agentResume.previewSession" }],
   renameSession: [{ command: "agentResume.renameSession" }],
-  removeSessionFromPanel: [{ command: "agentResume.removeSessionFromPanel" }],
+  archiveSession: [{ command: "agentResume.archiveSession" }],
   autoRenameSession: [{ command: "agentResume.autoRenameSession" }],
   setGtdStatus: [{ command: "agentResume.setSessionGtdStatus" }],
   openSessionNote: [{ command: "agentResume.openSessionNote" }],
@@ -102,6 +105,31 @@ export function buildSessionMenuContributionBlocks() {
         command: "agentResume.openFolder",
         when: SESSION_VIEW_WHEN,
         group: "navigation@0"
+      },
+      {
+        command: "agentResume.openSession",
+        when: ARCHIVED_SESSION_VIEW_WHEN,
+        group: "inline@1"
+      },
+      {
+        command: "agentResume.unarchiveSession",
+        when: ARCHIVED_SESSION_VIEW_WHEN,
+        group: "navigation@1"
+      },
+      {
+        command: "agentResume.previewSession",
+        when: ARCHIVED_SESSION_VIEW_WHEN,
+        group: "navigation@2"
+      },
+      {
+        command: "agentResume.openFolder",
+        when: ARCHIVED_SESSION_VIEW_WHEN,
+        group: "navigation@3"
+      },
+      {
+        command: "agentResume.copyResumeCommand",
+        when: ARCHIVED_SESSION_VIEW_WHEN,
+        group: "navigation@4"
       }
     ],
     mainSessionMenu: buildMainSessionMenuEntries(),
