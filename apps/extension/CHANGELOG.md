@@ -8,6 +8,19 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.25.0]
+
+#### 新增
+
+- **会话与项目归档（Archived 分区）**：将「从面板移除」升级为可逆的归档机制，新增侧边栏 **已归档** 分区与项目/会话归档、取消归档操作（原生历史记录始终保留；同一目录下产生新会话时已归档项目会自动取消归档），并在 **Session Manager** 与 **Search** 中补充归档状态筛选与批量归档/恢复支持。
+
+#### 改进
+
+- **Webview 右键 Popover 菜单折叠收纳**：
+  - **Session 右键菜单**：结合 `sessionMenu.mainActions` 与 `sessionMenu.itemOrder` 将未勾选项归入 **`显示更多 ▸`** 子菜单（已归档会话保留「取消归档会话」在一级菜单），并将 Herdr 与 ChatGPT / Codex IDE / Claude Code 面板等外部入口统一收拢至 **`外部打开与 Herdr ▸`** 子菜单。
+  - **Project 右键菜单**：将 11 个新建会话动作统一折叠至 **`新建会话 ▸`** 子菜单，其余项目操作依据 `projectMenu.mainActions` 收纳进 **`显示更多 ▸`** 子菜单。
+  - **子菜单高亮与视觉优化**：展开子菜单时高亮当前激活的父级菜单项并增强子菜单层叠阴影。
+
 ### [2.24.1]
 
 #### 新增
@@ -671,6 +684,19 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.25.0]
+
+#### Added
+
+- **Session & Project Archiving (`Archived` Section)**: Replaced panel removal with reversible archiving for both sessions and projects, adding an **Archived** sidebar section and unarchive actions (native history is preserved, and archived projects automatically unarchive when a new session starts in the same directory), along with archive filtering and bulk archive/unarchive in **Session Manager** and **Search**.
+
+#### Improved
+
+- **Webview Context Popover Menu Folding**:
+  - **Session context menu**: Respects `sessionMenu.mainActions` and `sessionMenu.itemOrder` by folding unchecked items into a **`Show More ▸`** submenu (while keeping **Unarchive Session** at top level for archived sessions), and groups Herdr / ChatGPT / Codex IDE / Claude Code panel entries into an **`Open in / Herdr ▸`** submenu.
+  - **Project context menu**: Groups all 11 `new*Session` actions under a **`New Session ▸`** submenu and folds unchecked project actions into **`Show More ▸`** based on `projectMenu.mainActions`.
+  - **Submenu polish**: Highlights the active parent menu item while its submenu is open and strengthens submenu shadow separation.
 
 ### [2.24.1]
 
