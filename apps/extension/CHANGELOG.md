@@ -8,6 +8,18 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.27.0]
+
+#### 新增
+
+- **笔记自定义嵌套子目录**：支持在 **笔记库 / 项目 / 会话** 视图下新建、重命名、删除自定义嵌套子目录，并支持跨目录移动笔记，按层级分类整理 Markdown 笔记。
+- **笔记与目录非破坏性归档**：支持对单篇笔记、项目/会话目录及自定义子目录执行归档与取消归档（不删除磁盘上的 Markdown 文件）；向已归档目录中新建或恢复笔记时会自动恢复该目录，同时保留原有已归档条目。
+- **本地 MCP 笔记目录与归档工具**：新增 `list_note_directories`、`create_note_directory`、`archive_note`、`unarchive_note`、`archive_note_directory`、`unarchive_note_directory` 6 个工具，并为 `list_notes` 增加 `relDir` 与 `archiveScope` 筛选参数。
+
+#### 改进
+
+- **ACP 与 Notes 侧边栏一键全部折叠**：为 **ACP Chats** 与 **Notes** 视图工具栏补充「全部折叠」按钮，折叠所有展开的项目与自定义子目录分组。
+
 ### [2.26.2]
 
 #### 文档
@@ -708,6 +720,18 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.27.0]
+
+#### Added
+
+- **Custom Nested Note Subdirectories**: Create, rename, and delete custom nested subdirectories under **Library**, **Projects**, and **Sessions**, and move notes across folders for hierarchical Markdown note organization.
+- **Non-Destructive Note & Directory Archiving**: Archive and unarchive individual notes, project/session folders, and custom subdirectories without deleting Markdown files on disk; creating or restoring a note inside an archived directory automatically unarchives the folder while keeping older archived items archived.
+- **Local MCP Note Directory & Archive Tools**: Added `list_note_directories`, `create_note_directory`, `archive_note`, `unarchive_note`, `archive_note_directory`, and `unarchive_note_directory`, plus `relDir` and `archiveScope` filtering on `list_notes`.
+
+#### Improved
+
+- **Collapse All in ACP & Notes Sidebar Tabs**: Added a **Collapse All** toolbar button to the **ACP Chats** and **Notes** tabs to collapse expanded project groups and nested note subdirectories in one click.
 
 ### [2.26.2]
 
