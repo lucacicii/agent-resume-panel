@@ -112,7 +112,7 @@ The extension stores its local data under **`~/.agent-resume-panel`**:
 ### Installation & Downloads
 
 - **VS Code Marketplace**: [Install Extension](https://marketplace.visualstudio.com/items?itemName=lucacicii.agent-resume-panel-v2)
-- **Open VSX Registry**: Search for `agent-resume-panel-v2` in VSCodium or Open VSX compatible editors.
+- **Open VSX Registry**: [Install from Open VSX](https://open-vsx.org/extension/wuzhengzhe/agent-resume-panel) (or search for `agent-resume-panel` in VSCodium or Open VSX compatible editors).
 
 ---
 
@@ -254,7 +254,7 @@ Google 的 **Antigravity 服务条款** 对“交互式薄客户端”与“外�
 ### 安装与快速上手
 
 - **VS Code Marketplace**: [前往 Marketplace 安装](https://marketplace.visualstudio.com/items?itemName=lucacicii.agent-resume-panel-v2)
-- **Open VSX 市场**: 在 VSCodium 或支持 Open VSX 的编辑器中搜索 `agent-resume-panel-v2`。
+- **Open VSX 市场**: [前往 Open VSX 安装](https://open-vsx.org/extension/wuzhengzhe/agent-resume-panel)（或在 VSCodium / 支持 Open VSX 的编辑器中搜索 `agent-resume-panel`）。
 
 ---
 
