@@ -8,6 +8,15 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.28.0]
+
+#### 改进
+
+- **「会话」Tab 一站式整合 ACP 与 CLI 对话**：将统一侧边栏收口为 **`会话 | GTD | 笔记`** 3 个 Tab，在「会话」Tab 内新增 **`全部 / CLI / ACP`** 快速筛选胶囊（自动记忆上次筛选并平滑迁移旧 `ACP 对话` Tab 状态），无需切换 Tab 即可筛选查看、创建或管理 ACP 对话。
+- **当前工作区置顶与父子目录嵌套**：在「收藏项目」上方直接置顶当前打开的工作区项目（附 **`当前`** 徽标），按路径包含关系自动嵌套展示子仓库，并在 `ACP` / `CLI` 筛选下保留全部已知子目录（无该类会话时显示 `0`），方便就地直接新建首条对话。
+- **项目行 hover 随筛选动态切换 & 精简工具栏**：移除工具栏冗余的全局新建按钮，统一由项目行 hover / 右键直接按筛选发起会话——`全部` 模式额外附带「新建 ACP 对话」入口，`CLI` 模式仅保留 CLI 创建项，`ACP` 模式将支持 ACP 的代理一键映射为对应 ACP 对话直达。
+- **ACP 实时同步与右键菜单闭环**：新建、更新或重命名 ACP 对话时即时同步刷新「会话」列表；支持在「会话」Tab 内直接重命名 ACP 对话并隐藏仅限 CLI 的菜单项。
+
 ### [2.27.0]
 
 #### 新增
@@ -720,6 +729,15 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.28.0]
+
+#### Improved
+
+- **Unified ACP & CLI Workflow in Sessions Tab**: Streamlined the unified sidebar to **Sessions | GTD | Notes** and added a persisted **All / CLI / ACP** filter bar inside **Sessions** (automatically migrating saved legacy ACP tab state), so you can browse, create, and manage ACP chats without switching tabs.
+- **Pinned Current Workspace & Nested Sub-Repositories**: Pinned open workspace project(s) directly above **Favorite Projects** with a **Current** badge, nesting child repositories under their parent folder and keeping known workspace sub-directories visible with `0` count under **CLI / ACP** filters for instant session creation.
+- **Filter-Aware Project Hover Actions & Cleaner Toolbar**: Removed redundant global New Session / New ACP toolbar buttons in favor of direct project-row hover and context-menu actions — showing a **New ACP Chat** shortcut alongside CLI actions in **All** mode, CLI-only actions in **CLI** mode, and one-click agent-specific ACP chat launch buttons in **ACP** mode.
+- **Live ACP Sync & Context-Menu Cleanup**: ACP chat creation, updates, and renames now immediately refresh the **Sessions** tree; ACP rows in **Sessions** support inline rename and hide CLI-only menu actions.
 
 ### [2.27.0]
 
