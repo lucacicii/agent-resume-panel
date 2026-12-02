@@ -8,6 +8,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.26.2]
+
+#### 文档
+
+- **修正 Open VSX 商店名称与安装链接**：将仓库根 [README.md](../../README.md) 中的 Open VSX 扩展标识从错误的 `agent-resume-panel-v2` 修正为 `agent-resume-panel`（`wuzhengzhe.agent-resume-panel`），并补充 Open VSX 直达链接（VS Code Marketplace 仍为 `lucacicii.agent-resume-panel-v2`）。
+
 ### [2.26.1]
 
 #### 改进
@@ -702,6 +708,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.26.2]
+
+#### Documentation
+
+- **Fix Open VSX Extension ID & Install Link**: Corrected the Open VSX Registry instructions in the root [README.md](../../README.md) from `agent-resume-panel-v2` to `agent-resume-panel` (`wuzhengzhe.agent-resume-panel`) with a direct Open VSX link, matching the actual registry identifiers (VS Code Marketplace remains `lucacicii.agent-resume-panel-v2`).
 
 ### [2.26.1]
 
