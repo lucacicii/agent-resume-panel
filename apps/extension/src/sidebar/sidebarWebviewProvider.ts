@@ -1,12 +1,12 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { AcpChatTreeNode, AcpChatTreeProvider } from "../acp/acpChatTree";
+import { AcpChatTreeNode } from "../acp/acpChatTree";
 import { getAcpRecord } from "../acp/store";
 import { panelHomeFromConfig } from "../acp/config";
-import { AcpSessionRecord } from "../acp/types";
 import { GTD_STATUSES, GtdStatus } from "../catalog/gtd";
 import { NoteDirectoryRecord, NoteRecord } from "../catalog/notes";
+import { SessionKindFilter } from "../catalog/query";
 import { resolveSessionById } from "../catalog/resolve";
 import { CurrentProjectFilterController } from "../filter/currentProjectFilter";
 import { GtdTreeNode, GtdTreeProvider, gtdStatusLabel } from "../gtd/gtdTree";
@@ -42,13 +42,15 @@ import { ProjectNode, SessionNode, SessionTreeProvider } from "../tree/sessionTr
 import { relativeTime } from "../util/relativeTime";
 import { getSidebarPanelUiStrings } from "../webview/uiStrings";
 
-export type SidebarTabId = "sessions" | "acp" | "gtd" | "notes";
+export type SidebarTabId = "sessions" | "gtd" | "notes";
 
 const ACTIVE_TAB_STORAGE_KEY = "agentResume.sidebar.activeTab";
+const SESSION_KIND_FILTER_KEY = "agentResume.sidebar.sessionKindFilter";
 const EXPANDED_PROJECTS_KEY = "agentResume.sidebar.expandedProjects";
+const COLLAPSED_CURRENT_PARENTS_KEY = "agentResume.sidebar.collapsedCurrentParents";
 const EXPANDED_GTD_KEY = "agentResume.sidebar.expandedGtd";
 const MCP_PROMO_DISMISSED_KEY = "agentResume.sidebar.mcpPromoDismissed";
-const WEBVIEW_ASSET_VERSION = "8";
+const WEBVIEW_ASSET_VERSION = "14";
 
 const HANDOFF_SOURCE_PROVIDERS = new Set([
   "codex",
@@ -65,13 +67,11 @@ const HANDOFF_SOURCE_PROVIDERS = new Set([
 export interface SidebarDeps {
   context: vscode.ExtensionContext;
   tree: SessionTreeProvider;
-  acpTree: AcpChatTreeProvider;
   gtdTree: GtdTreeProvider;
   notesTree: NotesTreeProvider;
   notesStore: NotesStore;
   currentProjectFilter: CurrentProjectFilterController;
   onRefreshSessions: () => Promise<void>;
-  onRefreshAcpChats: () => Promise<void>;
   onRefreshNotes: () => Promise<void>;
   onOpenSettingsToProjectMenu: () => Promise<void>;
   onOpenSettingsToSessionMenu: () => Promise<void>;
@@ -105,25 +105,8 @@ interface SidebarProjectDto {
   sortMode: ProjectSessionSortMode;
   expanded: boolean;
   sessions: SidebarSessionDto[];
+  childProjects?: SidebarProjectDto[];
   remaining: number;
-}
-
-interface SidebarAcpItemDto {
-  id: string;
-  provider: string;
-  title: string;
-  projectPath: string;
-  projectName: string;
-  description: string;
-  tooltip: string;
-}
-
-interface SidebarAcpProjectDto {
-  projectPath: string;
-  displayName: string;
-  tooltip: string;
-  count: number;
-  items: SidebarAcpItemDto[];
 }
 
 interface SidebarGtdBucketDto {
@@ -161,6 +144,7 @@ interface SidebarNoteFolderDto {
 interface WebviewIncomingMessage {
   type?: string;
   tab?: string;
+  kind?: string;
   projectKey?: string;
   projectPath?: string;
   expanded?: boolean;
@@ -170,6 +154,7 @@ interface WebviewIncomingMessage {
   direction?: string;
   action?: string;
   provider?: string;
+  acpProvider?: string;
   id?: string;
   sortMode?: string;
   handoffTarget?: string;
@@ -185,21 +170,33 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
   private view?: vscode.WebviewView;
   private activeTab: SidebarTabId;
   private expandedProjects: Set<string>;
+  private collapsedCurrentParents: Set<string>;
   private expandedGtdStatuses: Set<GtdStatus>;
   private pendingPostTimer: ReturnType<typeof setTimeout> | undefined;
   private descriptionText: string | undefined;
 
   private sessionCache = new Map<string, AgentSession>();
   private projectCache = new Map<string, ProjectNode>();
-  private acpCache = new Map<string, AcpSessionRecord>();
   private noteCache = new Map<string, NoteRecord>();
   private noteFolderCache = new Map<string, NotesTreeNode>();
 
   constructor(private readonly deps: SidebarDeps) {
     const savedTab = deps.context.workspaceState.get<string>(ACTIVE_TAB_STORAGE_KEY, "sessions");
-    this.activeTab = isSidebarTabId(savedTab) ? savedTab : "sessions";
+    const savedKind = deps.context.workspaceState.get<string>(SESSION_KIND_FILTER_KEY, "all");
+    if (savedTab === "acp") {
+      this.activeTab = "sessions";
+      deps.tree.setSessionKindFilter("acp");
+      void deps.context.workspaceState.update(ACTIVE_TAB_STORAGE_KEY, "sessions");
+      void deps.context.workspaceState.update(SESSION_KIND_FILTER_KEY, "acp");
+    } else {
+      this.activeTab = isSidebarTabId(savedTab) ? savedTab : "sessions";
+      deps.tree.setSessionKindFilter(isSessionKindFilter(savedKind) ? savedKind : "all");
+    }
     this.expandedProjects = new Set(
       deps.context.workspaceState.get<string[]>(EXPANDED_PROJECTS_KEY, [])
+    );
+    this.collapsedCurrentParents = new Set(
+      deps.context.workspaceState.get<string[]>(COLLAPSED_CURRENT_PARENTS_KEY, [])
     );
     const savedGtd = deps.context.workspaceState.get<string[]>(EXPANDED_GTD_KEY, []);
     this.expandedGtdStatuses = new Set(savedGtd.filter(isGtdStatus));
@@ -301,17 +298,39 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         }
         return;
 
+      case "setSessionKindFilter":
+        if (isSessionKindFilter(message.kind)) {
+          this.deps.tree.setSessionKindFilter(message.kind);
+          await this.deps.context.workspaceState.update(SESSION_KIND_FILTER_KEY, message.kind);
+          await this.postState();
+        }
+        return;
+
       case "toggleProject": {
         const key = typeof message.projectKey === "string" ? message.projectKey : "";
         if (!key) {
           return;
         }
-        if (message.expanded) {
-          this.expandedProjects.add(key);
+        const cached = this.projectCache.get(key);
+        const isCurrentParent = key.startsWith("current:") && Boolean(cached?.childProjects?.length);
+        if (isCurrentParent) {
+          if (message.expanded) {
+            this.collapsedCurrentParents.delete(key);
+          } else {
+            this.collapsedCurrentParents.add(key);
+          }
+          await this.deps.context.workspaceState.update(
+            COLLAPSED_CURRENT_PARENTS_KEY,
+            [...this.collapsedCurrentParents]
+          );
         } else {
-          this.expandedProjects.delete(key);
+          if (message.expanded) {
+            this.expandedProjects.add(key);
+          } else {
+            this.expandedProjects.delete(key);
+          }
+          await this.deps.context.workspaceState.update(EXPANDED_PROJECTS_KEY, [...this.expandedProjects]);
         }
-        await this.deps.context.workspaceState.update(EXPANDED_PROJECTS_KEY, [...this.expandedProjects]);
         await this.postState();
         return;
       }
@@ -332,9 +351,18 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
 
       case "collapseAll":
         this.expandedProjects.clear();
+        for (const [key, node] of this.projectCache.entries()) {
+          if (key.startsWith("current:") && Boolean(node.childProjects?.length)) {
+            this.collapsedCurrentParents.add(key);
+          }
+        }
         this.expandedGtdStatuses.clear();
         await Promise.all([
           this.deps.context.workspaceState.update(EXPANDED_PROJECTS_KEY, []),
+          this.deps.context.workspaceState.update(
+            COLLAPSED_CURRENT_PARENTS_KEY,
+            [...this.collapsedCurrentParents]
+          ),
           this.deps.context.workspaceState.update(EXPANDED_GTD_KEY, [])
         ]);
         await this.postState({ collapseAll: true });
@@ -368,10 +396,6 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
 
       case "projectAction":
         await this.handleProjectAction(message);
-        return;
-
-      case "acpAction":
-        await this.handleAcpAction(message);
         return;
 
       case "noteAction":
@@ -432,9 +456,6 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       case "refresh":
         await this.deps.onRefreshSessions();
         return;
-      case "refreshAcpChats":
-        await this.deps.onRefreshAcpChats();
-        return;
       case "refreshNotes":
         await this.deps.onRefreshNotes();
         return;
@@ -494,6 +515,17 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     const node: SessionNode = { kind: "session", session };
 
     if (action === "handoffTo" && message.handoffTarget) {
+      if (session.provider === "chat") {
+        const record = await getAcpRecord(panelHomeFromConfig(), session.id);
+        if (!record) {
+          return;
+        }
+        await vscode.commands.executeCommand(`agentResume.handoffTo.${message.handoffTarget}`, {
+          kind: "chat",
+          record
+        } satisfies AcpChatTreeNode);
+        return;
+      }
       await vscode.commands.executeCommand(`agentResume.handoffTo.${message.handoffTarget}`, node);
       return;
     }
@@ -557,6 +589,15 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       return;
     }
 
+    if (action === "newChatSession") {
+      await vscode.commands.executeCommand(
+        "agentResume.newChatSession",
+        projectNode,
+        typeof message.acpProvider === "string" ? message.acpProvider : undefined
+      );
+      return;
+    }
+
     const commandMap: Record<string, string> = {
       favorite: "agentResume.favoriteProject",
       unfavorite: "agentResume.unfavoriteProject",
@@ -584,54 +625,6 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     const cmd = commandMap[action];
     if (cmd) {
       await vscode.commands.executeCommand(cmd, projectNode);
-    }
-  }
-
-  private async handleAcpAction(message: WebviewIncomingMessage): Promise<void> {
-    const action = message.action;
-    if (!action) {
-      return;
-    }
-
-    if (action === "newChatSession" || action === "openProjectNote" || action === "deleteProjectNote") {
-      if (!message.projectPath) {
-        return;
-      }
-      const node: AcpChatTreeNode = { kind: "project", projectPath: message.projectPath, records: [] };
-      const cmdMap: Record<string, string> = {
-        newChatSession: "agentResume.newChatSession",
-        openProjectNote: "agentResume.openProjectNote",
-        deleteProjectNote: "agentResume.deleteProjectNote"
-      };
-      await vscode.commands.executeCommand(cmdMap[action], node);
-      return;
-    }
-
-    if (!message.id) {
-      return;
-    }
-    const record =
-      this.acpCache.get(message.id) ?? (await getAcpRecord(panelHomeFromConfig(), message.id));
-    if (!record) {
-      return;
-    }
-    const node: AcpChatTreeNode = { kind: "chat", record };
-
-    if (action === "handoffTo" && message.handoffTarget) {
-      await vscode.commands.executeCommand(`agentResume.handoffTo.${message.handoffTarget}`, node);
-      return;
-    }
-
-    const cmdMap: Record<string, string> = {
-      openAcpChat: "agentResume.openAcpChat",
-      renameAcpChat: "agentResume.renameAcpChat",
-      openSessionNote: "agentResume.openSessionNote",
-      newSessionNote: "agentResume.newSessionNote",
-      deleteSessionNote: "agentResume.deleteSessionNote"
-    };
-    const cmd = cmdMap[action];
-    if (cmd) {
-      await vscode.commands.executeCommand(cmd, node);
     }
   }
 
@@ -797,7 +790,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       gtdStatusLabel: details.gtdStatusLabel,
       hasNote: details.hasNote,
       herdrKind: classifyHerdrMatch(details.herdrMatch),
-      canHandoff: HANDOFF_SOURCE_PROVIDERS.has(session.provider),
+      canHandoff: HANDOFF_SOURCE_PROVIDERS.has(session.provider) || session.provider === "chat",
       ...(session.panelArchived ? { panelArchived: true } : {})
     };
   }
@@ -811,6 +804,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         warnings.push(root.message);
       } else if (
         root.kind === "recentRoot" ||
+        root.kind === "currentProjectRoot" ||
         root.kind === "favoritesRoot" ||
         root.kind === "projectsRoot" ||
         root.kind === "archivedRoot"
@@ -833,47 +827,61 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       }
     }
 
-    const buildProjects = async (rootKind: "favoritesRoot" | "projectsRoot") => {
+    const serializeProjectNode = async (child: ProjectNode): Promise<SidebarProjectDto> => {
+      const key = child.groupKey ?? projectTreeItemId(child.projectPath);
+      this.projectCache.set(key, child);
+      const hasChildProjects = Boolean(child.childProjects && child.childProjects.length > 0);
+      const expanded =
+        key.startsWith("current:") && hasChildProjects
+          ? !this.collapsedCurrentParents.has(key)
+          : this.expandedProjects.has(key);
+      const sessions: SidebarSessionDto[] = [];
+      let projectRemaining = 0;
+      if (expanded) {
+        const projectChildren = await this.deps.tree.getChildren(child);
+        for (const pc of projectChildren) {
+          if (pc.kind === "session") {
+            sessions.push(this.serializeSession(pc.session, false));
+          } else if (pc.kind === "showMoreProjectSessions") {
+            projectRemaining = pc.remaining;
+          }
+        }
+      }
+      const childProjects = hasChildProjects
+        ? await Promise.all(child.childProjects!.map((cp) => serializeProjectNode(cp)))
+        : undefined;
+      return {
+        key,
+        projectPath: child.projectPath,
+        displayName: this.deps.tree.getProjectDisplayName(child.projectPath),
+        sessionCount: child.sessionCount ?? child.sessions.length,
+        favorited: Boolean(child.favorited),
+        hasNote: this.deps.tree.hasProjectNote(child.projectPath),
+        tooltip: this.deps.tree.getProjectTooltipText(child.projectPath),
+        sortMode: getProjectSessionSortMode(this.deps.context, child.projectPath),
+        expanded,
+        sessions,
+        ...(childProjects ? { childProjects } : {}),
+        remaining: projectRemaining
+      };
+    };
+
+    const buildProjects = async (
+      rootKind: "currentProjectRoot" | "favoritesRoot" | "projectsRoot"
+    ) => {
       const children = await this.deps.tree.getChildren({ kind: rootKind });
-      const items: SidebarProjectDto[] = [];
+      const projectNodes: ProjectNode[] = [];
       let remaining = 0;
       for (const child of children) {
         if (child.kind === "showMoreProjects") {
           remaining = child.remaining;
           continue;
         }
-        if (child.kind !== "project") {
-          continue;
+        if (child.kind === "project") {
+          projectNodes.push(child);
         }
-        const key = child.groupKey ?? projectTreeItemId(child.projectPath);
-        this.projectCache.set(key, child);
-        const expanded = this.expandedProjects.has(key);
-        const sessions: SidebarSessionDto[] = [];
-        let projectRemaining = 0;
-        if (expanded) {
-          const projectChildren = await this.deps.tree.getChildren(child);
-          for (const pc of projectChildren) {
-            if (pc.kind === "session") {
-              sessions.push(this.serializeSession(pc.session, false));
-            } else if (pc.kind === "showMoreProjectSessions") {
-              projectRemaining = pc.remaining;
-            }
-          }
-        }
-        items.push({
-          key,
-          projectPath: child.projectPath,
-          displayName: this.deps.tree.getProjectDisplayName(child.projectPath),
-          sessionCount: child.sessionCount ?? child.sessions.length,
-          favorited: Boolean(child.favorited),
-          hasNote: this.deps.tree.hasProjectNote(child.projectPath),
-          tooltip: this.deps.tree.getProjectTooltipText(child.projectPath),
-          sortMode: getProjectSessionSortMode(this.deps.context, child.projectPath),
-          expanded,
-          sessions,
-          remaining: projectRemaining
-        });
       }
+      const items = await Promise.all(projectNodes.map((child) => serializeProjectNode(child)));
       return { items, remaining };
     };
 
@@ -937,7 +945,10 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       };
     };
 
-    const [favorites, projects, archived] = await Promise.all([
+    const [currentProjects, favorites, projects, archived] = await Promise.all([
+      sectionOrder.includes("currentProjectRoot")
+        ? buildProjects("currentProjectRoot")
+        : Promise.resolve({ items: [] as SidebarProjectDto[], remaining: 0 }),
       buildProjects("favoritesRoot"),
       buildProjects("projectsRoot"),
       buildArchived()
@@ -951,65 +962,10 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         remaining: recentRemaining,
         emptyMessage: recentEmptyMessage
       },
+      currentProjects: currentProjects.items,
       favorites: favorites.items,
       projects,
       archived
-    };
-  }
-
-  private buildAcpTab() {
-    const roots = this.deps.acpTree.getChildren();
-    const warnings: string[] = [];
-    let emptyKind: "empty" | "filterEmpty" | undefined;
-    for (const root of roots) {
-      if (root.kind === "warning") {
-        warnings.push(root.message);
-      } else if (root.kind === "empty") {
-        emptyKind = "empty";
-      } else if (root.kind === "filterEmpty") {
-        emptyKind = "filterEmpty";
-      }
-    }
-
-    const toDto = (record: AcpSessionRecord): SidebarAcpItemDto => {
-      this.acpCache.set(record.id, record);
-      return {
-        id: record.id,
-        provider: record.provider,
-        title: record.title || t("tree.acp.defaultTitle"),
-        projectPath: record.projectPath,
-        projectName: this.deps.acpTree.getProjectDisplayName(record.projectPath),
-        description: t("tree.acp.description", record.provider, relativeTime(record.updatedAt)),
-        tooltip: this.deps.acpTree.getChatTooltipText(record)
-      };
-    };
-
-    const recent = this.deps.acpTree
-      .getChildren({ kind: "recentRoot" })
-      .filter((n): n is Extract<AcpChatTreeNode, { kind: "chat" }> => n.kind === "chat")
-      .map((n) => toDto(n.record));
-
-    const projects: SidebarAcpProjectDto[] = this.deps.acpTree
-      .getChildren({ kind: "projectsRoot" })
-      .filter((n): n is Extract<AcpChatTreeNode, { kind: "project" }> => n.kind === "project")
-      .map((n) => ({
-        projectPath: n.projectPath,
-        displayName: this.deps.acpTree.getProjectDisplayName(n.projectPath),
-        tooltip: this.deps.acpTree.getProjectTooltipText(n.projectPath),
-        count: n.records.length,
-        items: n.records.map(toDto)
-      }));
-
-    return {
-      warnings,
-      emptyMessage:
-        emptyKind === "filterEmpty"
-          ? t("tree.currentProjectFilter.emptyAcp")
-          : emptyKind === "empty"
-            ? t("tree.acp.noChatsYet")
-            : undefined,
-      recent,
-      projects
     };
   }
 
@@ -1258,7 +1214,6 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
 
     this.sessionCache.clear();
     this.projectCache.clear();
-    this.acpCache.clear();
     this.noteCache.clear();
     this.noteFolderCache.clear();
 
@@ -1266,7 +1221,6 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       this.buildSessionsTab(),
       this.buildGtdTab()
     ]);
-    const acpTab = this.buildAcpTab();
     const notesTab = this.buildNotesTab();
 
     const tracker = getHerdrSessionTracker();
@@ -1275,6 +1229,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     await this.view.webview.postMessage({
       type: "state",
       activeTab: this.activeTab,
+      sessionKindFilter: this.deps.tree.getSessionKindFilter(),
       collapseAll: Boolean(extra?.collapseAll),
       uiStrings: getSidebarPanelUiStrings(),
       providerIcons: buildWebviewAgentIconMap(this.view.webview, this.deps.context.extensionUri),
@@ -1291,7 +1246,6 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       },
       menuConfig: this.buildMenuConfig(),
       sessionsTab,
-      acpTab,
       gtdTab,
       notesTab
     });
@@ -1340,12 +1294,17 @@ function sortCommandForMode(mode: ProjectSessionSortMode): string {
 }
 
 function isSidebarTabId(value: unknown): value is SidebarTabId {
-  return value === "sessions" || value === "acp" || value === "gtd" || value === "notes";
+  return value === "sessions" || value === "gtd" || value === "notes";
+}
+
+function isSessionKindFilter(value: unknown): value is SessionKindFilter {
+  return value === "all" || value === "cli" || value === "acp";
 }
 
 function isSectionKind(value: unknown): value is SectionKind {
   return (
     value === "recentRoot" ||
+    value === "currentProjectRoot" ||
     value === "favoritesRoot" ||
     value === "projectsRoot" ||
     value === "archivedRoot"

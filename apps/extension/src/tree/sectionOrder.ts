@@ -1,10 +1,21 @@
 import * as vscode from "vscode";
 
-export type SectionKind = "recentRoot" | "favoritesRoot" | "projectsRoot" | "archivedRoot";
+export type SectionKind =
+  | "recentRoot"
+  | "currentProjectRoot"
+  | "favoritesRoot"
+  | "projectsRoot"
+  | "archivedRoot";
 
 const STORAGE_KEY = "agentResume.sectionOrder";
 
-const ALL_SECTIONS: SectionKind[] = ["recentRoot", "favoritesRoot", "projectsRoot", "archivedRoot"];
+const ALL_SECTIONS: SectionKind[] = [
+  "recentRoot",
+  "currentProjectRoot",
+  "favoritesRoot",
+  "projectsRoot",
+  "archivedRoot"
+];
 
 export const DEFAULT_SECTION_ORDER: SectionKind[] = [...ALL_SECTIONS];
 
@@ -50,7 +61,21 @@ function normalizeSectionOrder(order: string[]): SectionKind[] {
 
   for (const kind of ALL_SECTIONS) {
     if (!seen.has(kind)) {
-      output.push(kind);
+      if (kind === "currentProjectRoot") {
+        const favIndex = output.indexOf("favoritesRoot");
+        if (favIndex !== -1) {
+          output.splice(favIndex, 0, kind);
+        } else {
+          const recentIndex = output.indexOf("recentRoot");
+          if (recentIndex !== -1) {
+            output.splice(recentIndex + 1, 0, kind);
+          } else {
+            output.unshift(kind);
+          }
+        }
+      } else {
+        output.push(kind);
+      }
     }
   }
 
@@ -60,6 +85,7 @@ function normalizeSectionOrder(order: string[]): SectionKind[] {
 function isSectionKind(value: string): value is SectionKind {
   return (
     value === "recentRoot" ||
+    value === "currentProjectRoot" ||
     value === "favoritesRoot" ||
     value === "projectsRoot" ||
     value === "archivedRoot"

@@ -133,6 +133,7 @@ function createSidebarHarness() {
   const elements = new Map([
     ["tab-bar", createFakeElement("nav", "tab-bar")],
     ["toolbar-row", createFakeElement("div", "toolbar-row")],
+    ["session-kind-bar", createFakeElement("div", "session-kind-bar")],
     ["filter-banner", createFakeElement("div", "filter-banner")],
     ["tree-root", createFakeElement("main", "tree-root")],
     ["context-menu", createFakeElement("div", "context-menu")],
@@ -217,6 +218,20 @@ function createSidebarHarness() {
 
 function baseUiStrings() {
   return {
+    tabSessions: "Sessions",
+    tabGtd: "GTD",
+    tabNotes: "Notes",
+    filterKindAll: "All",
+    filterKindCli: "CLI",
+    filterKindAcp: "ACP",
+    filterKindAria: "Session type filter",
+    newAcpChat: "New ACP Chat",
+    newAcpChatWithAgent: "New ACP Chat ({0})",
+    currentProjectBadge: "Current",
+    sectionRecent: "Recent Sessions",
+    sectionFavorites: "Favorite Projects",
+    sectionProjects: "Projects",
+    renameAcpChat: "Rename ACP Chat",
     resumeSession: "Resume Session",
     openAcpChat: "Open ACP Chat",
     openFolder: "Open Folder",
@@ -322,6 +337,7 @@ function makeState({
 } = {}) {
   return {
     activeTab: "sessions",
+    sessionKindFilter: "all",
     uiStrings: baseUiStrings(),
     providerIcons: {},
     currentProjectFilter: { enabled: false, description: "" },
@@ -342,7 +358,10 @@ function makeState({
         { provider: "codex", label: "Codex" },
         { provider: "claude", label: "Claude Code" }
       ],
-      handoffAcpTargets: [],
+      handoffAcpTargets: [
+        { provider: "codex", label: "Codex" },
+        { provider: "claude", label: "Claude Code" }
+      ],
       sortModes: [
         { mode: "updatedDesc", label: "Updated (Newest First)" },
         { mode: "updatedAsc", label: "Updated (Oldest First)" }
@@ -352,6 +371,7 @@ function makeState({
       warnings: [],
       sectionOrder: ["recentRoot", "projectsRoot"],
       recent: { items: recentSessions, remaining: 0 },
+      currentProjects: [],
       favorites: [],
       projects: { items: projects, remaining: 0 },
       archived: { projects: [], sessions: [], remaining: 0, totalCount: 0 }
@@ -546,7 +566,7 @@ function menuButtonLabels(menuEl) {
   const projectRow = h.elements.get("tree-root").querySelectorAll(".project-row")[0];
   assert.deepEqual(
     projectRow.querySelectorAll(".row-action-btn").map((btn) => btn.dataset.tooltip),
-    ["Open Folder", "New Codex Session", "New Claude Session", "More actions"]
+    ["Open Folder", "New Codex Session", "New Claude Session", "New ACP Chat", "More actions"]
   );
   projectRow.dispatchEvent("contextmenu");
   const menu = h.elements.get("context-menu");
@@ -601,7 +621,7 @@ function menuButtonLabels(menuEl) {
   const projectRow = h.elements.get("tree-root").querySelectorAll(".project-row")[0];
   assert.deepEqual(
     projectRow.querySelectorAll(".row-action-btn").map((btn) => btn.dataset.tooltip),
-    ["New Codex Session", "Remove from Favorites", "Open Project Note…", "More actions"]
+    ["New Codex Session", "Remove from Favorites", "Open Project Note…", "New ACP Chat", "More actions"]
   );
   projectRow.dispatchEvent("contextmenu");
   const items = menuButtonLabels(h.elements.get("context-menu"));
@@ -658,7 +678,7 @@ function menuButtonLabels(menuEl) {
   const rowButtons = projectRow.querySelectorAll(".row-action-btn");
   assert.deepEqual(
     rowButtons.map((btn) => btn.dataset.tooltip),
-    ["Open Folder", "New Codex Session", "More actions"]
+    ["Open Folder", "New Codex Session", "New ACP Chat", "More actions"]
   );
 
   rowButtons[0].dispatchEvent("click");
@@ -722,61 +742,94 @@ function menuButtonLabels(menuEl) {
   );
 }
 
-// 8. ACP tab renders Collapse All button and collapses expanded ACP projects on collapseAll
+// 8. 3-tab layout, session kind filter bar, + ACP toolbar button, and ACP chat menu filtering in Sessions tab
 {
   const h = createSidebarHarness();
-  const state = makeState();
-  state.activeTab = "acp";
-  state.acpTab = {
-    warnings: [],
-    recent: [],
-    projects: [
+  const state = makeState({
+    recentSessions: [
       {
+        provider: "chat",
+        acpProvider: "codex",
+        id: "acp-1",
         projectPath: "/tmp/acp-proj",
-        displayName: "acp-proj",
-        count: 1,
+        label: "acp-proj · ACP Chat 1",
+        description: "acp · codex · 1m",
         tooltip: "",
-        items: [
-          {
-            id: "acp-1",
-            provider: "codex",
-            title: "ACP Chat 1",
-            projectPath: "/tmp/acp-proj",
-            description: "1m",
-            tooltip: ""
-          }
-        ]
+        hasNote: false,
+        canHandoff: true
       }
     ]
-  };
+  });
   h.sendState(state);
 
-  const toolbarButtons = h.elements.get("toolbar-row").querySelectorAll(".icon-btn");
-  const collapseBtn = toolbarButtons.find((btn) => btn.dataset.tooltip === "Collapse All");
-  assert.ok(collapseBtn, "ACP tab toolbar should include Collapse All button");
+  const tabLabels = h.elements
+    .get("tab-bar")
+    .querySelectorAll(".tab-btn")
+    .map((btn) => btn.textContent);
+  assert.deepEqual(tabLabels, ["Sessions", "GTD", "Notes"], "tab bar should render 3 tabs without ACP tab");
 
-  const findRowByLabel = (text) =>
-    h.elements
-      .get("tree-root")
-      .querySelectorAll(".tree-row")
-      .find((row) => row.querySelectorAll(".row-label")[0]?.textContent === text);
+  const kindPills = h.elements.get("session-kind-bar").querySelectorAll(".kind-pill");
+  assert.deepEqual(
+    kindPills.map((btn) => btn.textContent),
+    ["All", "CLI", "ACP"],
+    "sessions tab should render All / CLI / ACP kind filter pills"
+  );
+  assert.equal(kindPills[0].attributes["aria-checked"], "true");
 
-  const projectRow = findRowByLabel("acp-proj");
-  assert.ok(projectRow, "ACP project row should render");
-  projectRow.dispatchEvent("click");
-  assert.ok(findRowByLabel("ACP Chat 1"), "ACP project expands on click");
-
-  collapseBtn.dispatchEvent("click");
+  kindPills[2].dispatchEvent("click");
   assert.ok(
-    h.postedMessages.some((m) => m.type === "collapseAll"),
-    "clicking Collapse All in ACP tab posts collapseAll message"
+    h.postedMessages.some((m) => m.type === "setSessionKindFilter" && m.kind === "acp"),
+    "clicking ACP kind pill should post setSessionKindFilter message"
   );
 
-  h.sendState({ ...state, collapseAll: true });
+  const toolbarButtons = h.elements.get("toolbar-row").querySelectorAll(".icon-btn");
   assert.equal(
-    findRowByLabel("ACP Chat 1"),
-    undefined,
-    "ACP expanded projects collapse when collapseAll state arrives"
+    toolbarButtons.some((btn) => btn.dataset.tooltip === "New Session" || btn.dataset.tooltip === "New ACP Chat"),
+    false,
+    "Sessions tab toolbar should omit New Session and New ACP Chat buttons"
+  );
+
+  const acpRow = h.elements.get("tree-root").querySelectorAll(".session-row")[0];
+  assert.ok(acpRow, "ACP chat row should render inside Sessions tab");
+  const hoverTitles = acpRow.querySelectorAll(".row-action-btn").map((btn) => btn.dataset.tooltip);
+  assert.deepEqual(
+    hoverTitles,
+    ["Rename ACP Chat", "More actions"],
+    "ACP row hover actions should omit CLI-only actions like Copy Resume Command and Preview"
+  );
+
+  acpRow.dispatchEvent("contextmenu");
+  const menuItems = menuButtonLabels(h.elements.get("context-menu"));
+  assert.deepEqual(
+    menuItems.map((i) => i.label),
+    [
+      "Open ACP Chat",
+      "Open Folder",
+      "Rename ACP Chat",
+      "Hand Off to Another Agent",
+      "Show More",
+      "Sort Project Sessions",
+      "Customize Session Menu"
+    ],
+    "ACP row menu in Sessions tab should omit Open in / Herdr and CLI-only items"
+  );
+
+  const handoffBtn = menuItems.find((i) => i.label === "Hand Off to Another Agent").el;
+  handoffBtn.dispatchEvent("click");
+  const handoffSubItems = menuButtonLabels(h.elements.get("context-submenu"));
+  assert.deepEqual(
+    handoffSubItems.map((i) => i.label),
+    ["Claude Code"],
+    "ACP handoff submenu should filter out the current acpProvider"
+  );
+
+  const moreBtn = menuItems.find((i) => i.label === "Show More").el;
+  moreBtn.dispatchEvent("click");
+  const subLabels = menuButtonLabels(h.elements.get("context-submenu")).map((i) => i.label);
+  assert.deepEqual(
+    subLabels,
+    ["Archive Session", "Open Note…", "Delete Notes"],
+    "ACP Show More submenu should exclude Set GTD Status and Auto Rename"
   );
 }
 
@@ -863,6 +916,220 @@ function menuButtonLabels(menuEl) {
   assert.equal(findRowByLabel("proj.md"), undefined, "Project note group collapses on collapseAll");
   assert.equal(findRowByLabel("sub.md"), undefined, "Project subfolder collapses on collapseAll");
   assert.equal(findRowByLabel("sess.md"), undefined, "Session note group collapses on collapseAll");
+}
+
+// 10. Project row hover and New Session submenu adapt to sessionKindFilter (cli vs acp)
+{
+  const proj = {
+    key: "p-kind",
+    projectPath: "/tmp/p-kind",
+    displayName: "p-kind",
+    sessionCount: 2,
+    favorited: false,
+    hasNote: false,
+    tooltip: "",
+    sortMode: "updatedDesc",
+    expanded: false,
+    sessions: [],
+    remaining: 0
+  };
+
+  // CLI mode: excludes New Chat Session from hover and New Session submenu
+  const hCli = createSidebarHarness();
+  const cliState = makeState({
+    projectMainActions: ["openFolder", "newCodexSession", "newChatSession"],
+    projects: [proj]
+  });
+  cliState.sessionKindFilter = "cli";
+  hCli.sendState(cliState);
+  const cliProjectRow = hCli.elements.get("tree-root").querySelectorAll(".project-row")[0];
+  assert.deepEqual(
+    cliProjectRow.querySelectorAll(".row-action-btn").map((btn) => btn.dataset.tooltip),
+    ["Open Folder", "New Codex Session", "More actions"],
+    "CLI mode hides newChatSession from project hover"
+  );
+  cliProjectRow.dispatchEvent("contextmenu");
+  const cliMenuItems = menuButtonLabels(hCli.elements.get("context-menu"));
+  cliMenuItems.find((i) => i.label === "New Session").el.dispatchEvent("mouseenter");
+  const cliNewSessionLabels = menuButtonLabels(hCli.elements.get("context-submenu")).map((i) => i.label);
+  assert.equal(cliNewSessionLabels.includes("New Chat Session"), false);
+  assert.equal(cliNewSessionLabels.includes("New Codex Session"), true);
+
+  // ACP mode: maps ACP-capable CLI actions to direct New ACP Chat (<Agent>) buttons and omits Alma/ChatGPT
+  const hAcp = createSidebarHarness();
+  const acpState = makeState({
+    projectMainActions: ["openFolder", "newCodexSession", "newClaudeSession", "newAlmaSession"],
+    projects: [proj]
+  });
+  acpState.sessionKindFilter = "acp";
+  hAcp.sendState(acpState);
+  const acpProjectRow = hAcp.elements.get("tree-root").querySelectorAll(".project-row")[0];
+  const acpHoverBtns = acpProjectRow.querySelectorAll(".row-action-btn");
+  assert.deepEqual(
+    acpHoverBtns.map((btn) => btn.dataset.tooltip),
+    ["Open Folder", "New ACP Chat (Codex)", "New ACP Chat (Claude)", "More actions"],
+    "ACP mode maps Codex/Claude hover buttons to direct ACP chat and omits Alma"
+  );
+  acpHoverBtns[1].dispatchEvent("click");
+  assert.deepEqual(
+    { ...hAcp.postedMessages.find((m) => m.action === "newChatSession") },
+    {
+      type: "projectAction",
+      action: "newChatSession",
+      acpProvider: "codex",
+      projectKey: "p-kind",
+      projectPath: "/tmp/p-kind"
+    }
+  );
+
+  acpProjectRow.dispatchEvent("contextmenu");
+  const acpMenuItems = menuButtonLabels(hAcp.elements.get("context-menu"));
+  acpMenuItems.find((i) => i.label === "New Session").el.dispatchEvent("mouseenter");
+  const acpNewSessionLabels = menuButtonLabels(hAcp.elements.get("context-submenu")).map((i) => i.label);
+  assert.deepEqual(
+    acpNewSessionLabels,
+    [
+      "New Chat Session",
+      "New ACP Chat (Codex)",
+      "New ACP Chat (Claude)",
+      "New ACP Chat (Antigravity)",
+      "New ACP Chat (Grok Build)",
+      "New ACP Chat (OpenCode)",
+      "New ACP Chat (Pi)",
+      "New ACP Chat (Prime Agent)",
+      "New ACP Chat (OMP)"
+    ],
+    "ACP mode New Session submenu lists generic New Chat Session plus the 8 ACP-capable agents"
+  );
+
+  // ACP mode fallback: if mainActions has no ACP-capable items, shows fallback New ACP Chat icon
+  const hAcpFallback = createSidebarHarness();
+  const acpFallbackState = makeState({
+    projectMainActions: ["openFolder"],
+    projects: [proj]
+  });
+  acpFallbackState.sessionKindFilter = "acp";
+  hAcpFallback.sendState(acpFallbackState);
+  const fallbackRow = hAcpFallback.elements.get("tree-root").querySelectorAll(".project-row")[0];
+  assert.deepEqual(
+    fallbackRow.querySelectorAll(".row-action-btn").map((btn) => btn.dataset.tooltip),
+    ["Open Folder", "New ACP Chat", "More actions"],
+    "ACP mode appends fallback New ACP Chat button when no ACP-capable agent is in mainActions"
+  );
+  // 11. Current Project section renders above Favorite Projects and supports hover/expanded sessions
+  const hCur = createSidebarHarness();
+  const curState = makeState({
+    projects: [
+      {
+        key: "p-other",
+        projectPath: "/tmp/p-other",
+        displayName: "p-other",
+        sessionCount: 1,
+        favorited: false,
+        hasNote: false,
+        tooltip: "",
+        sortMode: "updatedDesc",
+        expanded: false,
+        sessions: [],
+        remaining: 0
+      }
+    ]
+  });
+  curState.sessionsTab.sectionOrder = ["recentRoot", "currentProjectRoot", "favoritesRoot", "projectsRoot"];
+  curState.sessionsTab.currentProjects = [
+    {
+      key: "current:p-cur",
+      projectPath: "/tmp/p-cur",
+      displayName: "p-cur",
+      sessionCount: 1,
+      favorited: false,
+      hasNote: false,
+      tooltip: "",
+      sortMode: "updatedDesc",
+      expanded: true,
+      childProjects: [
+        {
+          key: "current:p-sub",
+          projectPath: "/tmp/p-cur/sub-repo",
+          displayName: "sub-repo",
+          sessionCount: 1,
+          favorited: false,
+          hasNote: false,
+          tooltip: "",
+          sortMode: "updatedDesc",
+          expanded: true,
+          sessions: [
+            {
+              provider: "codex",
+              id: "sub-s1",
+              projectPath: "/tmp/p-cur/sub-repo",
+              label: "Sub Repo Session",
+              description: "1m",
+              tooltip: "",
+              hasNote: false,
+              canHandoff: true
+            }
+          ],
+          remaining: 0
+        }
+      ],
+      sessions: [
+        {
+          provider: "claude",
+          id: "root-s1",
+          projectPath: "/tmp/p-cur",
+          label: "Root Session",
+          description: "2m",
+          tooltip: "",
+          hasNote: false,
+          canHandoff: true
+        }
+      ],
+      remaining: 0
+    }
+  ];
+  hCur.sendState(curState);
+  const treeRows = hCur.elements.get("tree-root").querySelectorAll(".tree-row");
+  const sectionRows = hCur.elements.get("tree-root").querySelectorAll(".section-row");
+  const sectionTitles = sectionRows.map((row) => row.querySelectorAll(".row-label")[0]?.textContent);
+  assert.deepEqual(
+    sectionTitles,
+    ["Recent Sessions", "Favorite Projects", "Projects"],
+    "Current Project does not render a collapsible section header"
+  );
+
+  const curProjRow = treeRows.find((row) => row.querySelectorAll(".row-label")[0]?.textContent === "p-cur");
+  const subProjRow = treeRows.find((row) => row.querySelectorAll(".row-label")[0]?.textContent === "sub-repo");
+  const subSessRow = treeRows.find((row) => row.querySelectorAll(".row-label")[0]?.textContent === "Sub Repo Session");
+  const rootSessRow = treeRows.find((row) => row.querySelectorAll(".row-label")[0]?.textContent === "Root Session");
+  assert.ok(curProjRow && subProjRow && subSessRow && rootSessRow, "nested project and session rows should render");
+  assert.equal(curProjRow.style.paddingLeft, "8px", "level-0 current workspace root indentation");
+  assert.equal(subProjRow.style.paddingLeft, "22px", "level-1 child project indentation");
+  assert.equal(rootSessRow.style.paddingLeft, "22px", "level-1 root session indentation");
+  assert.equal(subSessRow.style.paddingLeft, "36px", "level-2 child session indentation");
+  assert.equal(
+    curProjRow.querySelectorAll(".current-badge")[0]?.textContent,
+    "Current",
+    "current workspace root displays Current pill badge"
+  );
+  assert.equal(
+    subProjRow.querySelectorAll(".current-badge").length,
+    0,
+    "nested child project does not repeat Current badge"
+  );
+  const favHeaderRow = sectionRows.find((row) => row.querySelectorAll(".row-label")[0]?.textContent === "Favorite Projects");
+  assert.ok(
+    treeRows.indexOf(curProjRow) < treeRows.indexOf(favHeaderRow),
+    "current project row renders directly above Favorite Projects"
+  );
+  assert.ok(
+    treeRows.indexOf(subProjRow) < treeRows.indexOf(rootSessRow),
+    "nested child projects render before parent's direct sessions"
+  );
+  assert.deepEqual(
+    curProjRow.querySelectorAll(".row-action-btn").map((btn) => btn.dataset.tooltip),
+    ["Open Folder", "New Codex Session", "New Claude Session", "New ACP Chat", "More actions"]
+  );
 }
 
 console.log("sidebar-menu-folding.test.mjs: all assertions passed");

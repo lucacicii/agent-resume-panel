@@ -3,6 +3,7 @@
 
   const tabBarEl = document.getElementById("tab-bar");
   const toolbarEl = document.getElementById("toolbar-row");
+  const sessionKindBarEl = document.getElementById("session-kind-bar");
   const filterBannerEl = document.getElementById("filter-banner");
   const treeRootEl = document.getElementById("tree-root");
   const contextMenuEl = document.getElementById("context-menu");
@@ -23,8 +24,6 @@
     { "sessions:archived": true, "notes:archived": true },
     savedWebState.collapsedSections || {}
   );
-  /** @type {Record<string, boolean>} */
-  const expandedAcpProjects = Object.assign({}, savedWebState.expandedAcpProjects || {});
   /** @type {Record<string, boolean>} */
   const expandedNoteGroups = Object.assign(
     { "notes:library": true, "notes:projects": true, "notes:sessions": true },
@@ -83,7 +82,6 @@
   function persistLocalState() {
     vscode.setState({
       collapsedSections,
-      expandedAcpProjects,
       expandedNoteGroups
     });
   }
@@ -182,6 +180,42 @@
       newCodexAppSession: "codex"
     };
     return map[action] || null;
+  }
+
+  const ACP_SUPPORTED_PROJECT_PROVIDERS = new Set([
+    "codex",
+    "claude",
+    "agy",
+    "grok",
+    "opencode",
+    "pi",
+    "prime",
+    "omp"
+  ]);
+
+  const ACP_AGENT_DISPLAY_NAMES = {
+    codex: "Codex",
+    claude: "Claude",
+    agy: "Antigravity",
+    grok: "Grok Build",
+    opencode: "OpenCode",
+    pi: "Pi",
+    prime: "Prime Agent",
+    omp: "OMP"
+  };
+
+  function acpProviderForProjectAction(action) {
+    if (action === "newCodexAppSession") {
+      return null;
+    }
+    const provider = providerForProjectAction(action);
+    return provider && ACP_SUPPORTED_PROJECT_PROVIDERS.has(provider) ? provider : null;
+  }
+
+  function formatNewAcpChatAgentLabel(acpProvider) {
+    const name = ACP_AGENT_DISPLAY_NAMES[acpProvider] || acpProvider;
+    const tpl = uiStrings.newAcpChatWithAgent || "New ACP Chat ({0})";
+    return tpl.replace("{0}", name);
   }
 
   function iconNameForProjectAction(action) {
@@ -385,22 +419,22 @@
 
   function renderTabs() {
     tabBarEl.innerHTML = "";
+    const activeTab = appState.activeTab === "acp" ? "sessions" : appState.activeTab;
     const tabs = [
       { id: "sessions", label: uiStrings.tabSessions || "Sessions" },
-      { id: "acp", label: uiStrings.tabAcp || "ACP Chats" },
       { id: "gtd", label: uiStrings.tabGtd || "GTD" },
       { id: "notes", label: uiStrings.tabNotes || "Notes" }
     ];
     for (const tab of tabs) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `tab-btn${appState.activeTab === tab.id ? " active" : ""}`;
+      btn.className = `tab-btn${activeTab === tab.id ? " active" : ""}`;
       btn.setAttribute("role", "tab");
-      btn.setAttribute("aria-selected", appState.activeTab === tab.id ? "true" : "false");
+      btn.setAttribute("aria-selected", activeTab === tab.id ? "true" : "false");
       btn.textContent = tab.label;
       btn.title = tab.label;
       btn.addEventListener("click", () => {
-        if (appState.activeTab === tab.id) {
+        if (activeTab === tab.id) {
           return;
         }
         closeMenus();
@@ -409,6 +443,45 @@
         renderAll();
       });
       tabBarEl.appendChild(btn);
+    }
+  }
+
+  function renderSessionKindBar() {
+    if (!sessionKindBarEl) {
+      return;
+    }
+    const activeTab = appState.activeTab === "acp" ? "sessions" : appState.activeTab;
+    if (activeTab !== "sessions") {
+      sessionKindBarEl.classList.add("hidden");
+      sessionKindBarEl.innerHTML = "";
+      return;
+    }
+    sessionKindBarEl.classList.remove("hidden");
+    sessionKindBarEl.innerHTML = "";
+    sessionKindBarEl.setAttribute("aria-label", uiStrings.filterKindAria || "Session type filter");
+    const activeKind = appState.sessionKindFilter || "all";
+    const options = [
+      { id: "all", label: uiStrings.filterKindAll || "All" },
+      { id: "cli", label: uiStrings.filterKindCli || "CLI" },
+      { id: "acp", label: uiStrings.filterKindAcp || "ACP" }
+    ];
+    for (const opt of options) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `kind-pill${activeKind === opt.id ? " active" : ""}`;
+      btn.setAttribute("role", "radio");
+      btn.setAttribute("aria-checked", activeKind === opt.id ? "true" : "false");
+      btn.textContent = opt.label;
+      btn.addEventListener("click", () => {
+        if ((appState.sessionKindFilter || "all") === opt.id) {
+          return;
+        }
+        closeMenus();
+        appState.sessionKindFilter = opt.id;
+        vscode.postMessage({ type: "setSessionKindFilter", kind: opt.id });
+        renderAll();
+      });
+      sessionKindBarEl.appendChild(btn);
     }
   }
 
@@ -437,13 +510,8 @@
     }
     leftGroup.appendChild(filterBtn);
 
-    const tab = appState.activeTab;
+    const tab = appState.activeTab === "acp" ? "sessions" : appState.activeTab;
     if (tab === "sessions") {
-      leftGroup.appendChild(
-        createIconBtn("plus", uiStrings.newSession || "New Session", () => {
-          vscode.postMessage({ type: "toolbarAction", action: "newSession" });
-        })
-      );
       leftGroup.appendChild(
         createIconBtn("search", uiStrings.searchSessions || "Search Sessions", () => {
           vscode.postMessage({ type: "toolbarAction", action: "search" });
@@ -463,23 +531,6 @@
       rightGroup.appendChild(
         createIconBtn("settings", uiStrings.settings || "Settings", () => {
           vscode.postMessage({ type: "toolbarAction", action: "openSettings" });
-        })
-      );
-    } else if (tab === "acp") {
-      leftGroup.appendChild(
-        createIconBtn("plus", uiStrings.newAcpChat || "New ACP Chat", () => {
-          vscode.postMessage({ type: "toolbarAction", action: "newAcpChat" });
-        })
-      );
-      rightGroup.appendChild(createCollapseAllBtn());
-      rightGroup.appendChild(
-        createIconBtn("refresh", uiStrings.refresh || "Refresh", () => {
-          vscode.postMessage({ type: "toolbarAction", action: "refreshAcpChats" });
-        })
-      );
-      rightGroup.appendChild(
-        createIconBtn("settings", uiStrings.acpSettings || "ACP Chat Settings", () => {
-          vscode.postMessage({ type: "toolbarAction", action: "openAcpSettings" });
         })
       );
     } else if (tab === "gtd") {
@@ -608,12 +659,27 @@
     return action === "newChatSession" || Boolean(providerForProjectAction(action));
   }
 
+  const ACP_UNSUPPORTED_SESSION_ACTIONS = new Set([
+    "copyResumeCommand",
+    "openProject",
+    "openInGhostty",
+    "previewSession",
+    "autoRenameSession",
+    "setGtdStatus"
+  ]);
+
+  function isSessionActionSupported(session, action) {
+    return session.provider !== "chat" || !ACP_UNSUPPORTED_SESSION_ACTIONS.has(action);
+  }
+
   function makeSessionActionMenuItem(session, action, labels) {
     const resolvedAction = session.panelArchived && action === "archiveSession" ? "unarchiveSession" : action;
     const label =
       resolvedAction === "unarchiveSession"
         ? uiStrings.unarchiveSession || "Unarchive Session"
-        : labels[resolvedAction] || resolvedAction;
+        : session.provider === "chat" && resolvedAction === "renameSession"
+          ? uiStrings.renameAcpChat || labels[resolvedAction] || resolvedAction
+          : labels[resolvedAction] || resolvedAction;
     return {
       id: resolvedAction,
       icon: iconNameForSessionAction(resolvedAction),
@@ -628,7 +694,7 @@
     };
   }
 
-  function makeProjectActionMenuItem(project, action, labels) {
+  function makeProjectActionMenuItem(project, action, labels, kindFilter = "all") {
     if (action === "favorite") {
       return {
         id: project.favorited ? "unfavorite" : "favorite",
@@ -638,6 +704,42 @@
           vscode.postMessage({
             type: "projectAction",
             action: project.favorited ? "unfavorite" : "favorite",
+            projectKey: project.key,
+            projectPath: project.projectPath
+          })
+      };
+    }
+    if (action === "newChatSession") {
+      if (kindFilter === "cli") {
+        return null;
+      }
+      return {
+        id: "newChatSession",
+        icon: "chat",
+        label: labels.newChatSession || uiStrings.newAcpChat || "New Chat Session",
+        onSelect: () =>
+          vscode.postMessage({
+            type: "projectAction",
+            action: "newChatSession",
+            projectKey: project.key,
+            projectPath: project.projectPath
+          })
+      };
+    }
+    if (kindFilter === "acp" && isProjectNewSessionAction(action)) {
+      const acpProvider = acpProviderForProjectAction(action);
+      if (!acpProvider) {
+        return null;
+      }
+      return {
+        id: `newAcp:${acpProvider}`,
+        providerIcon: acpProvider,
+        label: formatNewAcpChatAgentLabel(acpProvider),
+        onSelect: () =>
+          vscode.postMessage({
+            type: "projectAction",
+            action: "newChatSession",
+            acpProvider,
             projectKey: project.key,
             projectPath: project.projectPath
           })
@@ -695,6 +797,9 @@
     const mainItems = [];
     const moreItems = [];
     for (const action of ordered) {
+      if (!isSessionActionSupported(session, action)) {
+        continue;
+      }
       const entry = makeSessionActionMenuItem(session, action, labels);
       if (mainSet.has(action) || (session.panelArchived && action === "archiveSession")) {
         mainItems.push(entry);
@@ -710,9 +815,14 @@
 
     const submenuItems = [];
     if (session.canHandoff) {
-      const targets = (appState.menuConfig.handoffCliTargets || []).filter(
-        (target) => target.provider !== session.provider
-      );
+      const targets =
+        session.provider === "chat"
+          ? (appState.menuConfig.handoffAcpTargets || []).filter(
+              (target) => target.provider !== session.acpProvider
+            )
+          : (appState.menuConfig.handoffCliTargets || []).filter(
+              (target) => target.provider !== session.provider
+            );
       if (targets.length > 0) {
         submenuItems.push({
           id: "handoffTo",
@@ -735,75 +845,77 @@
       }
     }
 
-    const externalItems = [
-      {
-        id: "openInHerdr",
-        icon: "terminal",
-        label: uiStrings.resumeInHerdr || "Resume in Herdr",
-        onSelect: () =>
-          vscode.postMessage({ type: "sessionAction", action: "openInHerdr", provider: session.provider, id: session.id })
-      }
-    ];
-    if (session.provider === "codex") {
-      externalItems.push({
-        id: "openInCodexApp",
-        providerIcon: "codex",
-        label: uiStrings.resumeInCodexApp || "Resume in ChatGPT",
-        onSelect: () =>
-          vscode.postMessage({ type: "sessionAction", action: "openInCodexApp", provider: session.provider, id: session.id })
-      });
-      if (caps.codexIdePanelEnabled) {
-        externalItems.push({
-          id: "openInCodexIdePanel",
-          providerIcon: "codex",
-          label: uiStrings.resumeInCodexIdePanel || "Resume in Codex IDE Panel",
+    if (session.provider !== "chat") {
+      const externalItems = [
+        {
+          id: "openInHerdr",
+          icon: "terminal",
+          label: uiStrings.resumeInHerdr || "Resume in Herdr",
           onSelect: () =>
-            vscode.postMessage({ type: "sessionAction", action: "openInCodexIdePanel", provider: session.provider, id: session.id })
+            vscode.postMessage({ type: "sessionAction", action: "openInHerdr", provider: session.provider, id: session.id })
+        }
+      ];
+      if (session.provider === "codex") {
+        externalItems.push({
+          id: "openInCodexApp",
+          providerIcon: "codex",
+          label: uiStrings.resumeInCodexApp || "Resume in ChatGPT",
+          onSelect: () =>
+            vscode.postMessage({ type: "sessionAction", action: "openInCodexApp", provider: session.provider, id: session.id })
+        });
+        if (caps.codexIdePanelEnabled) {
+          externalItems.push({
+            id: "openInCodexIdePanel",
+            providerIcon: "codex",
+            label: uiStrings.resumeInCodexIdePanel || "Resume in Codex IDE Panel",
+            onSelect: () =>
+              vscode.postMessage({ type: "sessionAction", action: "openInCodexIdePanel", provider: session.provider, id: session.id })
+          });
+        }
+      }
+      if (session.provider === "claude") {
+        externalItems.push({
+          id: "openInClaudeCodePanel",
+          providerIcon: "claude",
+          label: uiStrings.resumeInClaudeCodePanel || "Resume in Claude Code Panel",
+          onSelect: () =>
+            vscode.postMessage({ type: "sessionAction", action: "openInClaudeCodePanel", provider: session.provider, id: session.id })
         });
       }
-    }
-    if (session.provider === "claude") {
-      externalItems.push({
-        id: "openInClaudeCodePanel",
-        providerIcon: "claude",
-        label: uiStrings.resumeInClaudeCodePanel || "Resume in Claude Code Panel",
-        onSelect: () =>
-          vscode.postMessage({ type: "sessionAction", action: "openInClaudeCodePanel", provider: session.provider, id: session.id })
+      if (caps.herdrAvailable) {
+        externalItems.push(
+          { separator: true },
+          {
+            id: "revealInHerdrTerminal",
+            icon: "eye",
+            label: uiStrings.revealInHerdr || "Reveal in Herdr",
+            onSelect: () =>
+              vscode.postMessage({ type: "sessionAction", action: "revealInHerdrTerminal", provider: session.provider, id: session.id })
+          },
+          {
+            id: "linkHerdrTerminal",
+            icon: "terminal",
+            label: uiStrings.linkHerdr || "Link Herdr Terminal…",
+            onSelect: () =>
+              vscode.postMessage({ type: "sessionAction", action: "linkHerdrTerminal", provider: session.provider, id: session.id })
+          },
+          {
+            id: "unlinkHerdrTerminal",
+            icon: "trash",
+            label: uiStrings.unlinkHerdr || "Unlink Herdr Terminal",
+            onSelect: () =>
+              vscode.postMessage({ type: "sessionAction", action: "unlinkHerdrTerminal", provider: session.provider, id: session.id })
+          }
+        );
+      }
+
+      submenuItems.push({
+        id: "openExternal",
+        icon: "terminal",
+        label: uiStrings.openExternalSubmenu || "Open in / Herdr",
+        children: externalItems
       });
     }
-    if (caps.herdrAvailable) {
-      externalItems.push(
-        { separator: true },
-        {
-          id: "revealInHerdrTerminal",
-          icon: "eye",
-          label: uiStrings.revealInHerdr || "Reveal in Herdr",
-          onSelect: () =>
-            vscode.postMessage({ type: "sessionAction", action: "revealInHerdrTerminal", provider: session.provider, id: session.id })
-        },
-        {
-          id: "linkHerdrTerminal",
-          icon: "terminal",
-          label: uiStrings.linkHerdr || "Link Herdr Terminal…",
-          onSelect: () =>
-            vscode.postMessage({ type: "sessionAction", action: "linkHerdrTerminal", provider: session.provider, id: session.id })
-        },
-        {
-          id: "unlinkHerdrTerminal",
-          icon: "trash",
-          label: uiStrings.unlinkHerdr || "Unlink Herdr Terminal",
-          onSelect: () =>
-            vscode.postMessage({ type: "sessionAction", action: "unlinkHerdrTerminal", provider: session.provider, id: session.id })
-        }
-      );
-    }
-
-    submenuItems.push({
-      id: "openExternal",
-      icon: "terminal",
-      label: uiStrings.openExternalSubmenu || "Open in / Herdr",
-      children: externalItems
-    });
 
     if (moreItems.length > 0) {
       submenuItems.push({
@@ -894,12 +1006,16 @@
           })
       });
     } else {
+      const kindFilter = appState.sessionKindFilter || "all";
       const newSessionItems = [];
       const mainProjectItems = [];
       const moreProjectItems = [];
 
       for (const action of cfg.itemOrder || []) {
-        const entry = makeProjectActionMenuItem(project, action, labels);
+        const entry = makeProjectActionMenuItem(project, action, labels, kindFilter);
+        if (!entry) {
+          continue;
+        }
         if (isProjectNewSessionAction(action)) {
           newSessionItems.push(entry);
         } else if (mainSet.has(action)) {
@@ -1005,11 +1121,16 @@
     const sessionMainActions = appState.menuConfig.session.mainActions || [];
     const sessionLabels = appState.menuConfig.session.labels || {};
     for (const action of sessionMainActions) {
+      if (!isSessionActionSupported(session, action)) {
+        continue;
+      }
       const resolvedAction = session.panelArchived && action === "archiveSession" ? "unarchiveSession" : action;
       const actionTitle =
         resolvedAction === "unarchiveSession"
           ? uiStrings.unarchiveSession || "Unarchive Session"
-          : sessionLabels[resolvedAction] || resolvedAction;
+          : session.provider === "chat" && resolvedAction === "renameSession"
+            ? uiStrings.renameAcpChat || sessionLabels[resolvedAction] || resolvedAction
+            : sessionLabels[resolvedAction] || resolvedAction;
       actionsWrap.appendChild(
         createIconBtn(
           iconNameForSessionAction(resolvedAction),
@@ -1052,12 +1173,16 @@
     return row;
   }
 
-  function renderProjectRow(project, level) {
+  function renderProjectRow(project, level, options = {}) {
     const row = createRowShell(level, {
       collapsible: true,
       expanded: project.expanded,
       tooltip: project.tooltip,
-      extraClass: project.archived ? "project-row archived-row" : "project-row"
+      extraClass: project.archived
+        ? "project-row archived-row"
+        : options.showCurrentBadge
+          ? "project-row current-project-row"
+          : "project-row"
     });
     const icon = document.createElement("span");
     icon.className = `row-codicon${project.favorited ? " favorited" : ""}`;
@@ -1074,6 +1199,12 @@
 
     const badges = document.createElement("span");
     badges.className = "row-badges";
+    if (options.showCurrentBadge) {
+      const currentPill = document.createElement("span");
+      currentPill.className = "pill-tag current-badge";
+      currentPill.textContent = uiStrings.currentProjectBadge || "Current";
+      badges.appendChild(currentPill);
+    }
     if (project.hasNote) {
       const noteDot = document.createElement("span");
       noteDot.className = "row-codicon";
@@ -1106,31 +1237,30 @@
         )
       );
     } else {
+      const kindFilter = appState.sessionKindFilter || "all";
+      let hasAcpHoverAction = false;
       for (const action of projectMainActions) {
-        const actionProvider = providerForProjectAction(action);
-        const resolvedAction = action === "favorite" && project.favorited ? "unfavorite" : action;
-        const title =
-          action === "favorite"
-            ? project.favorited
-              ? uiStrings.removeFavorite || "Remove from Favorites"
-              : uiStrings.addFavorite || "Add to Favorites"
-            : projectLabels[action] || action;
-        const iconSpec =
-          action === "favorite"
-            ? project.favorited
-              ? "starOutline"
-              : "star"
-            : actionProvider
-              ? { providerIcon: actionProvider }
-              : iconNameForProjectAction(action);
+        const entry = makeProjectActionMenuItem(project, action, projectLabels, kindFilter);
+        if (!entry) {
+          continue;
+        }
+        if (action === "newChatSession" || (kindFilter === "acp" && isProjectNewSessionAction(action))) {
+          hasAcpHoverAction = true;
+        }
+        const iconSpec = entry.providerIcon ? { providerIcon: entry.providerIcon } : entry.icon;
+        actionsWrap.appendChild(
+          createIconBtn(iconSpec, entry.label, entry.onSelect, "row-action-btn")
+        );
+      }
+      if ((kindFilter === "all" || kindFilter === "acp") && !hasAcpHoverAction) {
         actionsWrap.appendChild(
           createIconBtn(
-            iconSpec,
-            title,
+            "chat",
+            uiStrings.newAcpChat || projectLabels.newChatSession || "New ACP Chat",
             () =>
               vscode.postMessage({
                 type: "projectAction",
-                action: resolvedAction,
+                action: "newChatSession",
                 projectKey: project.key,
                 projectPath: project.projectPath
               }),
@@ -1279,10 +1409,18 @@
   function renderSessionsTab() {
     const data = appState.sessionsTab;
     renderWarnings(data.warnings);
-    const order = data.sectionOrder || ["recentRoot", "favoritesRoot", "projectsRoot", "archivedRoot"];
+    const currentProjects = data.currentProjects || [];
+    const order = data.sectionOrder || [
+      "recentRoot",
+      "currentProjectRoot",
+      "favoritesRoot",
+      "projectsRoot",
+      "archivedRoot"
+    ];
     const archivedCount = data.archived ? data.archived.totalCount : 0;
     if (
       data.recent.items.length === 0 &&
+      currentProjects.length === 0 &&
       data.favorites.length === 0 &&
       data.projects.items.length === 0 &&
       archivedCount === 0 &&
@@ -1291,6 +1429,29 @@
       renderEmptyState(uiStrings.noSessions || "No sessions found", uiStrings.noSessionsHint);
       return;
     }
+
+    const renderProjectList = (list, level = 1, markRootAsCurrent = false) => {
+      for (const proj of list) {
+        treeRootEl.appendChild(
+          renderProjectRow(proj, level, { showCurrentBadge: markRootAsCurrent && level === 0 })
+        );
+        if (proj.expanded) {
+          if (proj.childProjects && proj.childProjects.length > 0) {
+            renderProjectList(proj.childProjects, level + 1, false);
+          }
+          for (const s of proj.sessions) {
+            treeRootEl.appendChild(renderSessionRow(s, level + 1));
+          }
+          if (proj.remaining > 0) {
+            treeRootEl.appendChild(
+              renderShowMoreRow(level + 1, proj.remaining, () =>
+                vscode.postMessage({ type: "showMore", target: "projectSessions", projectKey: proj.key })
+              )
+            );
+          }
+        }
+      }
+    };
 
     order.forEach((sectionKind, index) => {
       const moveMeta = {
@@ -1324,6 +1485,11 @@
             }
           }
         }
+      } else if (sectionKind === "currentProjectRoot") {
+        if (currentProjects.length === 0) {
+          return;
+        }
+        renderProjectList(currentProjects, 0, true);
       } else if (sectionKind === "favoritesRoot") {
         const { row, expanded } = renderSectionHeader(
           "sessions:favorites",
@@ -1334,21 +1500,7 @@
         );
         treeRootEl.appendChild(row);
         if (expanded) {
-          for (const proj of data.favorites) {
-            treeRootEl.appendChild(renderProjectRow(proj, 1));
-            if (proj.expanded) {
-              for (const s of proj.sessions) {
-                treeRootEl.appendChild(renderSessionRow(s, 2));
-              }
-              if (proj.remaining > 0) {
-                treeRootEl.appendChild(
-                  renderShowMoreRow(2, proj.remaining, () =>
-                    vscode.postMessage({ type: "showMore", target: "projectSessions", projectKey: proj.key })
-                  )
-                );
-              }
-            }
-          }
+          renderProjectList(data.favorites);
         }
       } else if (sectionKind === "projectsRoot") {
         const { row, expanded } = renderSectionHeader(
@@ -1429,241 +1581,6 @@
         }
       }
     });
-  }
-
-  function buildAcpChatMenuItems(chat) {
-    const targets = (appState.menuConfig.handoffAcpTargets || []).filter(
-      (target) => target.provider !== chat.provider
-    );
-    const items = [
-      {
-        id: "openAcpChat",
-        icon: "play",
-        label: uiStrings.openAcpChat || "Open ACP Chat",
-        onSelect: () => vscode.postMessage({ type: "acpAction", action: "openAcpChat", id: chat.id })
-      },
-      {
-        id: "renameAcpChat",
-        icon: "edit",
-        label: uiStrings.renameAcpChat || "Rename ACP Chat",
-        onSelect: () => vscode.postMessage({ type: "acpAction", action: "renameAcpChat", id: chat.id })
-      },
-      { separator: true },
-      {
-        id: "openSessionNote",
-        icon: "note",
-        label: uiStrings.openSessionNote || "Open Note…",
-        onSelect: () => vscode.postMessage({ type: "acpAction", action: "openSessionNote", id: chat.id })
-      },
-      {
-        id: "newSessionNote",
-        icon: "plus",
-        label: uiStrings.newSessionNote || "New Session Note",
-        onSelect: () => vscode.postMessage({ type: "acpAction", action: "newSessionNote", id: chat.id })
-      },
-      {
-        id: "deleteSessionNote",
-        icon: "trash",
-        label: uiStrings.deleteSessionNote || "Delete Notes",
-        onSelect: () => vscode.postMessage({ type: "acpAction", action: "deleteSessionNote", id: chat.id })
-      }
-    ];
-    if (targets.length > 0) {
-      items.push({ separator: true });
-      items.push({
-        id: "acpHandoff",
-        icon: "handoff",
-        label: uiStrings.handoffTo || "Hand Off to Another Agent",
-        children: targets.map((target) => ({
-          id: `acpHandoff:${target.provider}`,
-          providerIcon: target.provider,
-          label: target.label,
-          onSelect: () =>
-            vscode.postMessage({
-              type: "acpAction",
-              action: "handoffTo",
-              id: chat.id,
-              handoffTarget: target.provider
-            })
-        }))
-      });
-    }
-    return items;
-  }
-
-  function buildAcpProjectMenuItems(project) {
-    return [
-      {
-        id: "newChatSession",
-        icon: "chat",
-        label: uiStrings.newChatSession || "New Chat Session",
-        onSelect: () =>
-          vscode.postMessage({ type: "acpAction", action: "newChatSession", projectPath: project.projectPath })
-      },
-      {
-        id: "openProjectNote",
-        icon: "note",
-        label: uiStrings.openProjectNote || "Open Project Note…",
-        onSelect: () =>
-          vscode.postMessage({ type: "acpAction", action: "openProjectNote", projectPath: project.projectPath })
-      },
-      {
-        id: "deleteProjectNote",
-        icon: "trash",
-        label: uiStrings.deleteProjectNote || "Delete Project Notes",
-        onSelect: () =>
-          vscode.postMessage({ type: "acpAction", action: "deleteProjectNote", projectPath: project.projectPath })
-      }
-    ];
-  }
-
-  function renderAcpChatRow(chat, level, showProjectName) {
-    const row = createRowShell(level, { collapsible: false, tooltip: chat.tooltip });
-    appendProviderIcon(row, chat.provider);
-
-    const main = document.createElement("div");
-    main.className = "row-main";
-    const labelEl = document.createElement("span");
-    labelEl.className = "row-label";
-    labelEl.textContent = showProjectName ? `${chat.projectName} · ${chat.title}` : chat.title;
-    main.appendChild(labelEl);
-    const descEl = document.createElement("span");
-    descEl.className = "row-desc";
-    descEl.textContent = chat.description;
-    main.appendChild(descEl);
-    row.appendChild(main);
-
-    const actionsWrap = document.createElement("div");
-    actionsWrap.className = "row-actions";
-    actionsWrap.appendChild(
-      createIconBtn(
-        "edit",
-        uiStrings.renameAcpChat || "Rename ACP Chat",
-        () => vscode.postMessage({ type: "acpAction", action: "renameAcpChat", id: chat.id }),
-        "row-action-btn"
-      )
-    );
-    actionsWrap.appendChild(
-      createIconBtn(
-        "note",
-        uiStrings.openSessionNote || "Open Note…",
-        () => vscode.postMessage({ type: "acpAction", action: "openSessionNote", id: chat.id }),
-        "row-action-btn"
-      )
-    );
-    actionsWrap.appendChild(
-      createIconBtn(
-        "more",
-        uiStrings.moreActions || "More actions",
-        (_e, btn) => showContextMenuFromButton(buildAcpChatMenuItems(chat), btn, row),
-        "row-action-btn"
-      )
-    );
-    row.appendChild(actionsWrap);
-
-    row.addEventListener("click", () => {
-      closeMenus();
-      vscode.postMessage({ type: "acpAction", action: "openAcpChat", id: chat.id });
-    });
-    row.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      showContextMenu(buildAcpChatMenuItems(chat), e.clientX, e.clientY, row);
-    });
-    return row;
-  }
-
-  function renderAcpTab() {
-    const data = appState.acpTab;
-    renderWarnings(data.warnings);
-    if (data.emptyMessage) {
-      renderEmptyState(data.emptyMessage, uiStrings.acpEmptyHint || uiStrings.acpEmpty);
-    }
-
-    const recentSection = renderSectionHeader(
-      "acp:recent",
-      uiStrings.acpRecent || "Recent ACP Chats",
-      "clock",
-      data.recent.length ? String(data.recent.length) : ""
-    );
-    treeRootEl.appendChild(recentSection.row);
-    if (recentSection.expanded) {
-      for (const chat of data.recent) {
-        treeRootEl.appendChild(renderAcpChatRow(chat, 1, true));
-      }
-    }
-
-    const projectSection = renderSectionHeader(
-      "acp:projects",
-      uiStrings.acpByProject || "By Project",
-      "folder",
-      data.projects.length ? String(data.projects.length) : ""
-    );
-    treeRootEl.appendChild(projectSection.row);
-    if (projectSection.expanded) {
-      for (const proj of data.projects) {
-        const expanded = Boolean(expandedAcpProjects[proj.projectPath]);
-        const row = createRowShell(1, { collapsible: true, expanded, tooltip: proj.tooltip });
-        const icon = document.createElement("span");
-        icon.className = "row-codicon";
-        icon.appendChild(svgIcon("folder"));
-        row.appendChild(icon);
-
-        const main = document.createElement("div");
-        main.className = "row-main";
-        const label = document.createElement("span");
-        label.className = "row-label";
-        label.textContent = proj.displayName;
-        main.appendChild(label);
-        row.appendChild(main);
-
-        const badges = document.createElement("span");
-        badges.className = "row-badges";
-        const count = document.createElement("span");
-        count.className = "badge-count";
-        count.textContent = String(proj.count);
-        badges.appendChild(count);
-        row.appendChild(badges);
-
-        const actionsWrap = document.createElement("div");
-        actionsWrap.className = "row-actions";
-        actionsWrap.appendChild(
-          createIconBtn(
-            "chat",
-            uiStrings.newChatSession || "New Chat Session",
-            () => vscode.postMessage({ type: "acpAction", action: "newChatSession", projectPath: proj.projectPath }),
-            "row-action-btn"
-          )
-        );
-        actionsWrap.appendChild(
-          createIconBtn(
-            "more",
-            uiStrings.moreActions || "More actions",
-            (_e, btn) => showContextMenuFromButton(buildAcpProjectMenuItems(proj), btn, row),
-            "row-action-btn"
-          )
-        );
-        row.appendChild(actionsWrap);
-
-        row.addEventListener("click", () => {
-          expandedAcpProjects[proj.projectPath] = !expanded;
-          persistLocalState();
-          renderTree();
-        });
-        row.addEventListener("contextmenu", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          showContextMenu(buildAcpProjectMenuItems(proj), e.clientX, e.clientY, row);
-        });
-        treeRootEl.appendChild(row);
-
-        if (expanded) {
-          for (const chat of proj.items) {
-            treeRootEl.appendChild(renderAcpChatRow(chat, 2, false));
-          }
-        }
-      }
-    }
   }
 
   function renderGtdTab() {
@@ -2413,13 +2330,12 @@
       return;
     }
 
-    if (appState.activeTab === "sessions") {
+    const activeTab = appState.activeTab === "acp" ? "sessions" : appState.activeTab;
+    if (activeTab === "sessions") {
       renderSessionsTab();
-    } else if (appState.activeTab === "acp") {
-      renderAcpTab();
-    } else if (appState.activeTab === "gtd") {
+    } else if (activeTab === "gtd") {
       renderGtdTab();
-    } else if (appState.activeTab === "notes") {
+    } else if (activeTab === "notes") {
       renderNotesTab();
     }
   }
@@ -2505,6 +2421,7 @@
     }
     renderTabs();
     renderToolbar();
+    renderSessionKindBar();
     renderFilterBanner();
     renderTree();
     renderMcpPromoBanner();
@@ -2518,7 +2435,6 @@
     uiStrings = msg.uiStrings || {};
     providerIcons = msg.providerIcons || {};
     if (msg.collapseAll) {
-      Object.keys(expandedAcpProjects).forEach((k) => delete expandedAcpProjects[k]);
       Object.keys(expandedNoteGroups).forEach((k) => {
         if (k !== "notes:library" && k !== "notes:projects" && k !== "notes:sessions") {
           delete expandedNoteGroups[k];

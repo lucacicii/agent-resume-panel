@@ -88,6 +88,8 @@
     "webview.preview.modeMarkdown",
     "webview.search.sectionGtd",
     "webview.settings.apiKeyPlaceholderConfigured",
-    "webview.settings.apiKeyPlaceholderEmpty"
+    "webview.settings.apiKeyPlaceholderEmpty",
+    "webview.sidebar.filterKindAcp",
+    "webview.sidebar.filterKindCli"
   ]
 }

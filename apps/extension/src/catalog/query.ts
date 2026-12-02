@@ -14,6 +14,7 @@ import { GtdStatus, GTD_STATUSES } from "./gtd";
 import { CatalogSessionRow, CatalogSettings, SessionSummaryPolicy, toAgentSession } from "./types";
 
 export type CatalogArchiveScope = "active" | "archived" | "all";
+export type SessionKindFilter = "all" | "cli" | "acp";
 
 export interface CatalogProjectGroupSummary {
   groupKey: string;
@@ -76,17 +77,19 @@ export async function queryCatalogSessions(
 export async function queryVisibleSessionCount(
   dbPath: string,
   maxCap?: number,
-  projectFilter?: ProjectFilterScope
+  projectFilter?: ProjectFilterScope,
+  sessionKindFilter?: SessionKindFilter
 ): Promise<number> {
   const projectClause = projectFilter
     ? ` AND (${buildProjectRootsSqlWhere("s", projectFilter, escapeSql)})`
     : "";
+  const kindClause = buildSessionKindSqlWhere("s", sessionKindFilter);
   const rows = await runSqliteJson<{ total: number }>(
     dbPath,
     `SELECT COUNT(*) AS total
      FROM sessions s
      LEFT JOIN projects p ON p.project_id = s.project_id
-     WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0${projectClause};`
+     WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0${projectClause}${kindClause};`
   );
   const raw = Number(rows[0]?.total) || 0;
   return maxCap != null && Number.isFinite(maxCap) ? Math.min(raw, Math.max(1, Math.floor(maxCap))) : raw;
@@ -101,10 +104,16 @@ export async function queryRecentSessionsPage(
     outputLanguage?: LlmOutputLanguage;
     summaryPolicy?: SessionSummaryPolicy;
     projectFilter?: ProjectFilterScope;
+    sessionKindFilter?: SessionKindFilter;
   }
 ): Promise<CatalogSessionsPage> {
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
-  const total = await queryVisibleSessionCount(dbPath, options.maxCap, options.projectFilter);
+  const total = await queryVisibleSessionCount(
+    dbPath,
+    options.maxCap,
+    options.projectFilter,
+    options.sessionKindFilter
+  );
   const remaining = Math.max(0, total - offset);
   const limit = Math.max(0, Math.min(Math.floor(options.limit), remaining, 5_000));
   if (limit <= 0) {
@@ -113,6 +122,7 @@ export async function queryRecentSessionsPage(
   const projectClause = options.projectFilter
     ? ` AND (${buildProjectRootsSqlWhere("s", options.projectFilter, escapeSql)})`
     : "";
+  const kindClause = buildSessionKindSqlWhere("s", options.sessionKindFilter);
   const rows = await runSqliteJson<CatalogSessionRow>(
     dbPath,
     `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
@@ -120,7 +130,7 @@ export async function queryRecentSessionsPage(
       s.session_summary, s.session_summary_language, s.session_summary_at_ms, s.project_id, s.native_project_path
      FROM sessions s
      LEFT JOIN projects p ON p.project_id = s.project_id
-     WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0${projectClause}
+     WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0${projectClause}${kindClause}
      ORDER BY s.updated_at_ms DESC, s.provider ASC, s.agent_session_id ASC
      LIMIT ${limit} OFFSET ${offset};`
   );
@@ -142,11 +152,13 @@ interface ProjectGroupAccumulator {
 export async function queryProjectGroupSummaries(
   dbPath: string,
   favoriteProjects: string[] = [],
-  projectFilter?: ProjectFilterScope
+  projectFilter?: ProjectFilterScope,
+  sessionKindFilter?: SessionKindFilter
 ): Promise<CatalogProjectGroupSummary[]> {
   const projectClause = projectFilter
     ? ` AND (${buildProjectRootsSqlWhere("s", projectFilter, escapeSql)})`
     : "";
+  const kindClause = buildSessionKindSqlWhere("s", sessionKindFilter);
   const rows = await runSqliteJson<{
     project_id: string | null;
     project_path: string;
@@ -157,7 +169,7 @@ export async function queryProjectGroupSummaries(
     `SELECT s.project_id, s.project_path, COUNT(*) AS cnt, MAX(s.updated_at_ms) AS max_u
      FROM sessions s
      LEFT JOIN projects p ON p.project_id = s.project_id
-     WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0${projectClause}
+     WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0${projectClause}${kindClause}
      GROUP BY s.project_id, s.project_path
      ORDER BY max_u DESC;`
   );
@@ -257,9 +269,11 @@ export async function queryProjectSessionsPage(
     offset?: number;
     outputLanguage?: LlmOutputLanguage;
     summaryPolicy?: SessionSummaryPolicy;
+    sessionKindFilter?: SessionKindFilter;
   }
 ): Promise<CatalogSessionsPage> {
   const where = buildProjectScopeWhere("s", options);
+  const kindClause = buildSessionKindSqlWhere("s", options.sessionKindFilter);
   const orderBy = buildProjectOrderBy(options.sortMode ?? "updatedDesc", "s");
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
   const limit = Math.max(1, Math.min(Math.floor(options.limit), 5_000));
@@ -269,7 +283,7 @@ export async function queryProjectSessionsPage(
     `SELECT COUNT(*) AS total
      FROM sessions s
      LEFT JOIN projects p ON p.project_id = s.project_id
-     WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0 AND (${where});`
+     WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0 AND (${where})${kindClause};`
   );
   const total = Number(countRows[0]?.total) || 0;
   if (offset >= total) {
@@ -283,7 +297,7 @@ export async function queryProjectSessionsPage(
       s.session_summary, s.session_summary_language, s.session_summary_at_ms, s.project_id, s.native_project_path
      FROM sessions s
      LEFT JOIN projects p ON p.project_id = s.project_id
-     WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0 AND (${where})
+     WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0 AND (${where})${kindClause}
      ORDER BY ${orderBy}
      LIMIT ${limit} OFFSET ${offset};`
   );
@@ -296,7 +310,8 @@ export async function queryProjectSessionsPage(
 
 export async function queryArchivedProjects(
   dbPath: string,
-  projectFilter?: ProjectFilterScope
+  projectFilter?: ProjectFilterScope,
+  sessionKindFilter?: SessionKindFilter
 ): Promise<CatalogArchivedProjectSummary[]> {
   const projectRows = await runSqliteJson<{
     project_id: string;
@@ -316,6 +331,7 @@ export async function queryArchivedProjects(
   }
 
   const projectIds = projectRows.map((row) => `'${escapeSql(row.project_id)}'`).join(", ");
+  const kindClause = buildSessionKindSqlWhere("sessions", sessionKindFilter);
   const [localRows, sessionAggRows] = await Promise.all([
     runSqliteJson<{ project_id: string; absolute_path: string }>(
       dbPath,
@@ -325,7 +341,7 @@ export async function queryArchivedProjects(
       dbPath,
       `SELECT project_id, project_path, COUNT(*) AS cnt, MAX(updated_at_ms) AS max_u
        FROM sessions
-       WHERE hidden = 1 AND project_id IN (${projectIds})
+       WHERE hidden = 1 AND project_id IN (${projectIds})${kindClause}
        GROUP BY project_id, project_path;`
     ).catch(() => [])
   ]);
@@ -354,6 +370,9 @@ export async function queryArchivedProjects(
     const locals = localsByProject.get(row.project_id) ?? [];
     const expanded = expandPortableKey(row.portable_key);
     const stat = statsByProject.get(row.project_id) ?? { count: 0, latestUpdatedAt: 0, paths: [] };
+    if (sessionKindFilter && sessionKindFilter !== "all" && stat.count === 0) {
+      continue;
+    }
     const candidates = new Set<string>();
     for (const p of [...locals, expanded, ...stat.paths]) {
       if (!p?.trim()) continue;
@@ -405,16 +424,18 @@ export async function queryArchivedProjectSessionsPage(
     offset?: number;
     outputLanguage?: LlmOutputLanguage;
     summaryPolicy?: SessionSummaryPolicy;
+    sessionKindFilter?: SessionKindFilter;
   }
 ): Promise<CatalogSessionsPage> {
   const where = buildProjectScopeWhere("s", options);
+  const kindClause = buildSessionKindSqlWhere("s", options.sessionKindFilter);
   const orderBy = buildProjectOrderBy(options.sortMode ?? "updatedDesc", "s");
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
   const limit = Math.max(1, Math.min(Math.floor(options.limit), 5_000));
 
   const countRows = await runSqliteJson<{ total: number }>(
     dbPath,
-    `SELECT COUNT(*) AS total FROM sessions s WHERE s.hidden = 1 AND (${where});`
+    `SELECT COUNT(*) AS total FROM sessions s WHERE s.hidden = 1 AND (${where})${kindClause};`
   );
   const total = Number(countRows[0]?.total) || 0;
   if (offset >= total) {
@@ -427,7 +448,7 @@ export async function queryArchivedProjectSessionsPage(
       s.message_count, s.model, s.branch, s.source, s.acp_provider, s.user_title, s.hidden, s.panel_archived_at_ms, s.last_synced_at_ms,
       s.session_summary, s.session_summary_language, s.session_summary_at_ms, s.project_id, s.native_project_path
      FROM sessions s
-     WHERE s.hidden = 1 AND (${where})
+     WHERE s.hidden = 1 AND (${where})${kindClause}
      ORDER BY ${orderBy}
      LIMIT ${limit} OFFSET ${offset};`
   );
@@ -446,6 +467,7 @@ export async function queryStandaloneArchivedSessionsPage(
     outputLanguage?: LlmOutputLanguage;
     summaryPolicy?: SessionSummaryPolicy;
     projectFilter?: ProjectFilterScope;
+    sessionKindFilter?: SessionKindFilter;
   }
 ): Promise<CatalogSessionsPage> {
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
@@ -453,13 +475,14 @@ export async function queryStandaloneArchivedSessionsPage(
   const projectClause = options.projectFilter
     ? ` AND (${buildProjectRootsSqlWhere("s", options.projectFilter, escapeSql)})`
     : "";
+  const kindClause = buildSessionKindSqlWhere("s", options.sessionKindFilter);
 
   const countRows = await runSqliteJson<{ total: number }>(
     dbPath,
     `SELECT COUNT(*) AS total
      FROM sessions s
      LEFT JOIN projects p ON p.project_id = s.project_id
-     WHERE s.hidden = 1 AND COALESCE(p.hidden, 0) = 0${projectClause};`
+     WHERE s.hidden = 1 AND COALESCE(p.hidden, 0) = 0${projectClause}${kindClause};`
   );
   const total = Number(countRows[0]?.total) || 0;
   if (offset >= total) {
@@ -473,7 +496,7 @@ export async function queryStandaloneArchivedSessionsPage(
       s.session_summary, s.session_summary_language, s.session_summary_at_ms, s.project_id, s.native_project_path
      FROM sessions s
      LEFT JOIN projects p ON p.project_id = s.project_id
-     WHERE s.hidden = 1 AND COALESCE(p.hidden, 0) = 0${projectClause}
+     WHERE s.hidden = 1 AND COALESCE(p.hidden, 0) = 0${projectClause}${kindClause}
      ORDER BY COALESCE(s.panel_archived_at_ms, s.updated_at_ms) DESC, s.updated_at_ms DESC, s.provider ASC, s.agent_session_id ASC
      LIMIT ${limit} OFFSET ${offset};`
   );
@@ -832,6 +855,16 @@ function buildFilteredSessionsWhere(
     );
   }
   return clauses.join(" AND ");
+}
+
+function buildSessionKindSqlWhere(alias: string, kind?: SessionKindFilter): string {
+  if (kind === "acp") {
+    return ` AND ${alias}.provider = 'chat'`;
+  }
+  if (kind === "cli") {
+    return ` AND ${alias}.provider != 'chat'`;
+  }
+  return "";
 }
 
 function escapeSql(value: string): string {
