@@ -230,6 +230,7 @@ function baseUiStrings() {
     showMore: "Show More",
     sortProjectSessions: "Sort Project Sessions",
     sortSessions: "Sort Sessions",
+    collapseAll: "Collapse All",
     configureSessionMenu: "Customize Session Menu",
     configureProjectMenu: "Customize Project Menu",
     resumeInHerdr: "Resume in Herdr",
@@ -719,6 +720,149 @@ function menuButtonLabels(menuEl) {
     items.map((i) => i.label),
     ["Open Folder", "Unarchive Project", "Open Project Note…", "Sort Sessions", "Customize Project Menu"]
   );
+}
+
+// 8. ACP tab renders Collapse All button and collapses expanded ACP projects on collapseAll
+{
+  const h = createSidebarHarness();
+  const state = makeState();
+  state.activeTab = "acp";
+  state.acpTab = {
+    warnings: [],
+    recent: [],
+    projects: [
+      {
+        projectPath: "/tmp/acp-proj",
+        displayName: "acp-proj",
+        count: 1,
+        tooltip: "",
+        items: [
+          {
+            id: "acp-1",
+            provider: "codex",
+            title: "ACP Chat 1",
+            projectPath: "/tmp/acp-proj",
+            description: "1m",
+            tooltip: ""
+          }
+        ]
+      }
+    ]
+  };
+  h.sendState(state);
+
+  const toolbarButtons = h.elements.get("toolbar-row").querySelectorAll(".icon-btn");
+  const collapseBtn = toolbarButtons.find((btn) => btn.dataset.tooltip === "Collapse All");
+  assert.ok(collapseBtn, "ACP tab toolbar should include Collapse All button");
+
+  const findRowByLabel = (text) =>
+    h.elements
+      .get("tree-root")
+      .querySelectorAll(".tree-row")
+      .find((row) => row.querySelectorAll(".row-label")[0]?.textContent === text);
+
+  const projectRow = findRowByLabel("acp-proj");
+  assert.ok(projectRow, "ACP project row should render");
+  projectRow.dispatchEvent("click");
+  assert.ok(findRowByLabel("ACP Chat 1"), "ACP project expands on click");
+
+  collapseBtn.dispatchEvent("click");
+  assert.ok(
+    h.postedMessages.some((m) => m.type === "collapseAll"),
+    "clicking Collapse All in ACP tab posts collapseAll message"
+  );
+
+  h.sendState({ ...state, collapseAll: true });
+  assert.equal(
+    findRowByLabel("ACP Chat 1"),
+    undefined,
+    "ACP expanded projects collapse when collapseAll state arrives"
+  );
+}
+
+// 9. Notes tab renders Collapse All button and collapses expanded folders/projects/sessions on collapseAll
+{
+  const h = createSidebarHarness();
+  const state = makeState();
+  state.activeTab = "notes";
+  state.notesTab = {
+    filterText: "",
+    hasLibraryRoot: true,
+    libraryFolders: [
+      {
+        name: "lib-folder",
+        relDir: "library/lib-folder",
+        archived: false,
+        folders: [],
+        notes: [{ noteId: "n-lib", filename: "lib.md", subtitle: "1m", tooltip: "" }]
+      }
+    ],
+    libraryNotes: [{ noteId: "n-top", filename: "top.md", subtitle: "1m", tooltip: "" }],
+    projectGroups: [
+      {
+        projectPath: "/tmp/notes-proj",
+        displayName: "notes-proj",
+        relDir: "projects/notes-proj",
+        folders: [
+          {
+            name: "sub",
+            relDir: "projects/notes-proj/sub",
+            archived: false,
+            folders: [],
+            notes: [{ noteId: "n-proj-sub", filename: "sub.md", subtitle: "1m", tooltip: "" }]
+          }
+        ],
+        notes: [{ noteId: "n-proj", filename: "proj.md", subtitle: "1m", tooltip: "" }]
+      }
+    ],
+    sessionGroups: [
+      {
+        provider: "codex",
+        sessionId: "s-note",
+        projectPath: "/tmp/notes-proj",
+        title: "Session With Note",
+        subtitle: "codex",
+        relDir: "sessions/codex/s-note",
+        folders: [],
+        notes: [{ noteId: "n-sess", filename: "sess.md", subtitle: "1m", tooltip: "" }]
+      }
+    ],
+    archived: { projects: [], sessions: [], folders: [], notes: [], totalCount: 0 }
+  };
+  h.sendState(state);
+
+  const toolbarButtons = h.elements.get("toolbar-row").querySelectorAll(".icon-btn");
+  const collapseBtn = toolbarButtons.find((btn) => btn.dataset.tooltip === "Collapse All");
+  assert.ok(collapseBtn, "Notes tab toolbar should include Collapse All button");
+
+  const findRowByLabel = (text) =>
+    h.elements
+      .get("tree-root")
+      .querySelectorAll(".tree-row")
+      .find((row) => row.querySelectorAll(".row-label")[0]?.textContent === text);
+
+  // Expand library folder, project group, project subfolder, and session group
+  findRowByLabel("lib-folder").dispatchEvent("click");
+  findRowByLabel("notes-proj").dispatchEvent("click");
+  findRowByLabel("sub").dispatchEvent("click");
+  findRowByLabel("Session With Note").dispatchEvent("click");
+  assert.ok(findRowByLabel("lib.md"), "expanded library folder shows child note");
+  assert.ok(findRowByLabel("sub.md"), "expanded project subfolder shows child note");
+  assert.ok(findRowByLabel("sess.md"), "expanded session group shows child note");
+
+  collapseBtn.dispatchEvent("click");
+  assert.ok(
+    h.postedMessages.some((m) => m.type === "collapseAll"),
+    "clicking Collapse All in Notes tab posts collapseAll message"
+  );
+
+  h.sendState({ ...state, collapseAll: true });
+  assert.ok(findRowByLabel("top.md"), "Library root remains open");
+  assert.ok(findRowByLabel("lib-folder"), "Library folder remains visible at level 1");
+  assert.equal(findRowByLabel("lib.md"), undefined, "Library folder collapses on collapseAll");
+  assert.equal(findRowByLabel("proj.md"), undefined, "Project note group collapses on collapseAll");
+  assert.equal(findRowByLabel("sub.md"), undefined, "Project subfolder collapses on collapseAll");
+  assert.equal(findRowByLabel("sess.md"), undefined, "Session note group collapses on collapseAll");
 }
 
 console.log("sidebar-menu-folding.test.mjs: all assertions passed");

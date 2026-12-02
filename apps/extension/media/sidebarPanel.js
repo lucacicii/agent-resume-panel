@@ -412,6 +412,12 @@
     }
   }
 
+  function createCollapseAllBtn() {
+    return createIconBtn("collapseAll", uiStrings.collapseAll || "Collapse All", () => {
+      vscode.postMessage({ type: "collapseAll" });
+    });
+  }
+
   function renderToolbar() {
     toolbarEl.innerHTML = "";
     const leftGroup = document.createElement("div");
@@ -448,11 +454,7 @@
           vscode.postMessage({ type: "toolbarAction", action: "openSessionManager" });
         })
       );
-      rightGroup.appendChild(
-        createIconBtn("collapseAll", uiStrings.collapseAll || "Collapse All", () => {
-          vscode.postMessage({ type: "collapseAll" });
-        })
-      );
+      rightGroup.appendChild(createCollapseAllBtn());
       rightGroup.appendChild(
         createIconBtn("refresh", uiStrings.refresh || "Refresh", () => {
           vscode.postMessage({ type: "toolbarAction", action: "refresh" });
@@ -469,6 +471,7 @@
           vscode.postMessage({ type: "toolbarAction", action: "newAcpChat" });
         })
       );
+      rightGroup.appendChild(createCollapseAllBtn());
       rightGroup.appendChild(
         createIconBtn("refresh", uiStrings.refresh || "Refresh", () => {
           vscode.postMessage({ type: "toolbarAction", action: "refreshAcpChats" });
@@ -480,11 +483,7 @@
         })
       );
     } else if (tab === "gtd") {
-      rightGroup.appendChild(
-        createIconBtn("collapseAll", uiStrings.collapseAll || "Collapse All", () => {
-          vscode.postMessage({ type: "collapseAll" });
-        })
-      );
+      rightGroup.appendChild(createCollapseAllBtn());
       rightGroup.appendChild(
         createIconBtn("refresh", uiStrings.refresh || "Refresh", () => {
           vscode.postMessage({ type: "toolbarAction", action: "refresh" });
@@ -531,6 +530,7 @@
           vscode.postMessage({ type: "toolbarAction", action: "openNotesFolder" });
         })
       );
+      rightGroup.appendChild(createCollapseAllBtn());
       rightGroup.appendChild(
         createIconBtn("refresh", uiStrings.refresh || "Refresh", () => {
           vscode.postMessage({ type: "toolbarAction", action: "refreshNotes" });
@@ -2519,6 +2519,11 @@
     providerIcons = msg.providerIcons || {};
     if (msg.collapseAll) {
       Object.keys(expandedAcpProjects).forEach((k) => delete expandedAcpProjects[k]);
+      Object.keys(expandedNoteGroups).forEach((k) => {
+        if (k !== "notes:library" && k !== "notes:projects" && k !== "notes:sessions") {
+          delete expandedNoteGroups[k];
+        }
+      });
       persistLocalState();
     }
     appState = msg;
