@@ -5,8 +5,12 @@ import {
   type CatalogArchiveScope,
   GTD_STATUSES,
   type GtdStatus,
+  type NoteOwner,
   type NoteRecord,
+  NotesStore,
   absFromRelMdPath,
+  archiveNoteDirectories,
+  archiveNotes,
   archiveProjectInCatalog,
   archiveSessionsInCatalog,
   ensureExtensionCatalogSchema,
@@ -16,6 +20,8 @@ import {
   getNoteByRelPath,
   getNoteSubtree,
   getParentLink,
+  isArchivableRelDir,
+  listAllNoteDirectories,
   listAllNotes,
   listChildLinks,
   listLibraryNotes,
@@ -23,13 +29,18 @@ import {
   listProjects,
   listSessionNotes,
   listTasks,
+  normalizeRelDir,
+  ownerRelDirWithSubPath,
   parseNoteDocument,
   queryCatalogSessions,
   queryUnifiedSearch,
   readNoteFile,
   readSessionTranscriptText,
+  reconcileNotesIndex,
   resolveIndexedProjectId,
   syncSearchIndex,
+  unarchiveNoteDirectories,
+  unarchiveNotesWithAncestors,
   unarchiveProjectInCatalog,
   unarchiveSessionsInCatalog
 } from "@agent-resume/core";
@@ -162,17 +173,106 @@ async function fileExists(filePath: string): Promise<boolean> {
   }
 }
 
+function collectNoteIdTargets(input: {
+  noteId?: string;
+  noteIds?: string[];
+}): { ids: string[]; error?: string } {
+  const raw: string[] = [];
+  if (input.noteId !== undefined) {
+    const trimmed = input.noteId.trim();
+    if (!trimmed) {
+      return { ids: [], error: "noteId must be non-empty when provided." };
+    }
+    raw.push(trimmed);
+  }
+  for (const id of input.noteIds ?? []) {
+    const trimmed = id.trim();
+    if (!trimmed) {
+      return { ids: [], error: "Each entry in noteIds must be non-empty." };
+    }
+    raw.push(trimmed);
+  }
+  const ids = [...new Set(raw)];
+  if (ids.length === 0) {
+    return { ids: [], error: "Provide either noteId or a non-empty noteIds array." };
+  }
+  if (ids.length > 200) {
+    return { ids: [], error: "At most 200 notes can be updated in a single call." };
+  }
+  return { ids };
+}
+
+function resolveNoteDirectoryInput(input: {
+  relDir?: string;
+  scope?: "library" | "project" | "session";
+  projectPath?: string;
+  provider?: AgentProvider;
+  sessionId?: string;
+  subPath?: string;
+}): { relDir?: string; owner?: NoteOwner; subPath?: string; error?: string } {
+  if (input.relDir?.trim()) {
+    try {
+      return { relDir: normalizeRelDir(input.relDir.trim()) };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+  if (!input.scope) {
+    return { error: "Provide relDir or scope (library, project, session)." };
+  }
+  let owner: NoteOwner;
+  if (input.scope === "library") {
+    owner = { scope: "library" };
+  } else if (input.scope === "project") {
+    if (!input.projectPath?.trim()) {
+      return { error: "projectPath is required when scope='project'." };
+    }
+    owner = { scope: "project", projectPath: input.projectPath.trim() };
+  } else {
+    if (!input.provider || !input.sessionId?.trim()) {
+      return { error: "provider and sessionId are required when scope='session'." };
+    }
+    owner = {
+      scope: "session",
+      provider: input.provider,
+      sessionId: input.sessionId.trim(),
+      projectPath: input.projectPath?.trim() || undefined
+    };
+  }
+  try {
+    return {
+      relDir: ownerRelDirWithSubPath(owner, input.subPath),
+      owner,
+      subPath: input.subPath?.trim() || undefined
+    };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 function filterNoteRecords(
   notes: NoteRecord[],
   options: {
     gtdStatus?: GtdStatus | "untagged" | "any-tagged";
     includeArchived?: boolean;
+    archiveScope?: CatalogArchiveScope;
+    relDir?: string;
     limit?: number;
   }
 ): NoteRecord[] {
   let filtered = notes;
-  if (!options.includeArchived) {
+  const effectiveScope: CatalogArchiveScope =
+    options.archiveScope ?? (options.includeArchived ? "all" : "active");
+  if (effectiveScope === "active") {
     filtered = filtered.filter((n) => n.archivedAtMs === undefined);
+  } else if (effectiveScope === "archived") {
+    filtered = filtered.filter((n) => n.archivedAtMs !== undefined);
+  }
+  if (options.relDir) {
+    const cleanDir = normalizeRelDir(options.relDir);
+    filtered = filtered.filter(
+      (n) => n.relDir === cleanDir || n.relDir.startsWith(`${cleanDir}/`)
+    );
   }
   if (options.gtdStatus === "untagged") {
     filtered = filtered.filter((n) => !n.gtdStatus);
@@ -298,10 +398,18 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .boolean()
           .optional()
           .describe("When true, return only task notes (frontmatter work: true)."),
+        relDir: z
+          .string()
+          .optional()
+          .describe("Optional relative directory prefix under notes/ (e.g. 'library/specs')."),
         includeArchived: z
           .boolean()
           .optional()
-          .describe("Include archived notes (default false)."),
+          .describe("Legacy flag: when true and archiveScope is omitted, includes archived notes ('all')."),
+        archiveScope: z
+          .enum(ARCHIVE_SCOPE_VALUES)
+          .optional()
+          .describe("Filter by note archive status: 'active' (default), 'archived', or 'all'."),
         limit: z
           .number()
           .int()
@@ -317,7 +425,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         openWorldHint: false
       }
     },
-    async ({ scope, projectPath, provider, sessionId, gtdStatus, tasksOnly, includeArchived, limit }) => {
+    async ({ scope, projectPath, provider, sessionId, gtdStatus, tasksOnly, relDir, includeArchived, archiveScope, limit }) => {
       if (!(await fileExists(paths.catalogDbPath))) {
         return jsonToolResult({ notes: [], total: 0 });
       }
@@ -364,7 +472,22 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         }
       }
 
-      const filtered = filterNoteRecords(notes, { gtdStatus, includeArchived, limit });
+      let normalizedRelDir: string | undefined;
+      if (relDir?.trim()) {
+        try {
+          normalizedRelDir = normalizeRelDir(relDir.trim());
+        } catch (error) {
+          return errorToolResult(error instanceof Error ? error.message : String(error));
+        }
+      }
+
+      const filtered = filterNoteRecords(notes, {
+        gtdStatus,
+        includeArchived,
+        archiveScope,
+        relDir: normalizedRelDir,
+        limit
+      });
       return jsonToolResult({
         total: filtered.length,
         notes: filtered.map((note) => ({
@@ -785,6 +908,322 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         projectId: result.projectId,
         unarchivedSessions: result.unarchivedSessions,
         restoreSessions
+      });
+    }
+  );
+
+  server.registerTool(
+    "list_note_directories",
+    {
+      title: "List Note Directories",
+      description:
+        "List indexed note directories (project folders, session folders, and custom nested subdirectories) with archive state.",
+      inputSchema: {
+        scope: z
+          .enum(["all", "library", "project", "session"])
+          .optional()
+          .describe("Directory scope filter (default 'all')."),
+        relDir: z
+          .string()
+          .optional()
+          .describe("Filter to directories at or under a relative directory path under notes/."),
+        projectPath: z.string().optional().describe("Filter by project path."),
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Filter by session provider."),
+        sessionId: z.string().optional().describe("Filter by session ID."),
+        archiveScope: z
+          .enum(ARCHIVE_SCOPE_VALUES)
+          .optional()
+          .describe("Filter by directory archive status: 'active' (default), 'archived', or 'all'.")
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ scope, relDir, projectPath, provider, sessionId, archiveScope }) => {
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return jsonToolResult({ total: 0, directories: [] });
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      let dirs = await listAllNoteDirectories(paths.catalogDbPath);
+      if (dirs.length === 0) {
+        await reconcileNotesIndex(paths.catalogDbPath, paths.panelHome);
+        dirs = await listAllNoteDirectories(paths.catalogDbPath);
+      }
+
+      const effectiveScope: CatalogArchiveScope = archiveScope ?? "active";
+      if (effectiveScope === "active") {
+        dirs = dirs.filter((d) => d.archivedAtMs === undefined);
+      } else if (effectiveScope === "archived") {
+        dirs = dirs.filter((d) => d.archivedAtMs !== undefined);
+      }
+      if (scope && scope !== "all") {
+        dirs = dirs.filter((d) => d.scope === scope);
+      }
+      if (relDir?.trim()) {
+        let clean: string;
+        try {
+          clean = normalizeRelDir(relDir.trim());
+        } catch (error) {
+          return errorToolResult(error instanceof Error ? error.message : String(error));
+        }
+        dirs = dirs.filter((d) => d.relDir === clean || d.relDir.startsWith(`${clean}/`));
+      }
+      if (projectPath?.trim()) {
+        const target = projectPath.trim();
+        dirs = dirs.filter((d) => d.projectPath === target || d.projectPath?.startsWith(`${target}/`));
+      }
+      if (provider) {
+        dirs = dirs.filter((d) => d.provider === provider);
+      }
+      if (sessionId?.trim()) {
+        dirs = dirs.filter((d) => d.agentSessionId === sessionId.trim());
+      }
+
+      return jsonToolResult({ total: dirs.length, directories: dirs });
+    }
+  );
+
+  server.registerTool(
+    "create_note_directory",
+    {
+      title: "Create Note Directory",
+      description:
+        "Create a custom nested subdirectory inside library, a project note directory, a session note directory, or an existing directory. Auto-unarchives archived ancestor directories.",
+      inputSchema: {
+        name: z.string().min(1).describe("New folder name (single directory segment)."),
+        parentRelDir: z
+          .string()
+          .optional()
+          .describe("Existing parent relative directory under notes/ (e.g. 'library', 'library/specs')."),
+        scope: z
+          .enum(["library", "project", "session"])
+          .optional()
+          .describe("Owner scope when parentRelDir is omitted."),
+        projectPath: z.string().optional().describe("Project path when scope='project'."),
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
+        sessionId: z.string().optional().describe("Session ID when scope='session'."),
+        subPath: z.string().optional().describe("Optional nested subpath under the owner directory.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async ({ name, parentRelDir: parentRelInput, scope, projectPath, provider, sessionId, subPath }) => {
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+      const store = new NotesStore(paths.catalogDbPath, paths.panelHome);
+      await store.initialize();
+
+      const resolved = resolveNoteDirectoryInput({
+        relDir: parentRelInput,
+        scope,
+        projectPath,
+        provider,
+        sessionId,
+        subPath
+      });
+      if (resolved.error || !resolved.relDir) {
+        return errorToolResult(resolved.error ?? "Invalid parent directory.");
+      }
+
+      try {
+        const created = await store.createDirectory(
+          resolved.owner && !resolved.subPath ? resolved.owner : { relDir: resolved.relDir },
+          name
+        );
+        return jsonToolResult({ directory: created });
+      } catch (error) {
+        return errorToolResult(error instanceof Error ? error.message : String(error));
+      }
+    }
+  );
+
+  async function runNoteArchiveMutation(
+    mode: "archive" | "unarchive",
+    input: { noteId?: string; noteIds?: string[] }
+  ) {
+    const collected = collectNoteIdTargets(input);
+    if (collected.error) {
+      return errorToolResult(collected.error);
+    }
+    if (!(await fileExists(paths.catalogDbPath))) {
+      return errorToolResult(
+        `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+      );
+    }
+    await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+    const existingIds: string[] = [];
+    const notFound: string[] = [];
+    for (const id of collected.ids) {
+      const note = await getNoteById(paths.catalogDbPath, id);
+      if (note) {
+        existingIds.push(note.noteId);
+      } else {
+        notFound.push(id);
+      }
+    }
+
+    if (mode === "archive") {
+      if (existingIds.length > 0) {
+        await archiveNotes(paths.catalogDbPath, existingIds);
+        await syncSearchIndexIfPresent(paths);
+      }
+      return jsonToolResult({
+        archivedCount: existingIds.length,
+        notFound,
+        markdownFilesDeleted: false
+      });
+    }
+
+    let unarchivedDirs: string[] = [];
+    if (existingIds.length > 0) {
+      const res = await unarchiveNotesWithAncestors(paths.catalogDbPath, existingIds);
+      unarchivedDirs = res.unarchivedDirs;
+      await syncSearchIndexIfPresent(paths);
+    }
+    return jsonToolResult({
+      unarchivedCount: existingIds.length,
+      unarchivedDirectories: unarchivedDirs,
+      notFound
+    });
+  }
+
+  server.registerTool(
+    "archive_note",
+    {
+      title: "Archive Notes",
+      description:
+        "Archive one or more Markdown notes by noteId without deleting files on disk. Archived notes are excluded from default lists and search.",
+      inputSchema: {
+        noteId: z.string().optional().describe("Single note UUID to archive."),
+        noteIds: z.array(z.string()).max(200).optional().describe("Batch of note UUIDs to archive (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => runNoteArchiveMutation("archive", input)
+  );
+
+  server.registerTool(
+    "unarchive_note",
+    {
+      title: "Unarchive Notes",
+      description:
+        "Restore one or more archived notes back to active lists (also unarchives any archived ancestor note directories).",
+      inputSchema: {
+        noteId: z.string().optional().describe("Single note UUID to restore."),
+        noteIds: z.array(z.string()).max(200).optional().describe("Batch of note UUIDs to restore (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => runNoteArchiveMutation("unarchive", input)
+  );
+
+  server.registerTool(
+    "archive_note_directory",
+    {
+      title: "Archive Note Directory",
+      description:
+        "Archive a note directory (project folder, session folder, or custom subdirectory) along with its nested subdirectories and existing notes without deleting files on disk.",
+      inputSchema: {
+        relDir: z.string().optional().describe("Relative directory under notes/ (e.g. 'library/specs')."),
+        scope: z.enum(["library", "project", "session"]).optional().describe("Owner scope when relDir is omitted."),
+        projectPath: z.string().optional().describe("Project path when scope='project'."),
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
+        sessionId: z.string().optional().describe("Session ID when scope='session'."),
+        subPath: z.string().optional().describe("Optional nested subpath under the owner directory.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => {
+      const resolved = resolveNoteDirectoryInput(input);
+      if (resolved.error || !resolved.relDir) {
+        return errorToolResult(resolved.error ?? "Invalid note directory.");
+      }
+      if (!isArchivableRelDir(resolved.relDir)) {
+        return errorToolResult(`Directory '${resolved.relDir}' cannot be archived.`);
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const res = await archiveNoteDirectories(paths.catalogDbPath, [resolved.relDir]);
+      await syncSearchIndexIfPresent(paths);
+      return jsonToolResult({
+        relDir: resolved.relDir,
+        archivedDirectories: res.archivedDirs,
+        archivedNoteIds: res.archivedNoteIds,
+        markdownFilesDeleted: false
+      });
+    }
+  );
+
+  server.registerTool(
+    "unarchive_note_directory",
+    {
+      title: "Unarchive Note Directory",
+      description:
+        "Restore an archived note directory along with its archived ancestors, nested subdirectories, and archived notes inside it.",
+      inputSchema: {
+        relDir: z.string().optional().describe("Relative directory under notes/ (e.g. 'library/specs')."),
+        scope: z.enum(["library", "project", "session"]).optional().describe("Owner scope when relDir is omitted."),
+        projectPath: z.string().optional().describe("Project path when scope='project'."),
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
+        sessionId: z.string().optional().describe("Session ID when scope='session'."),
+        subPath: z.string().optional().describe("Optional nested subpath under the owner directory.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => {
+      const resolved = resolveNoteDirectoryInput(input);
+      if (resolved.error || !resolved.relDir) {
+        return errorToolResult(resolved.error ?? "Invalid note directory.");
+      }
+      if (!isArchivableRelDir(resolved.relDir)) {
+        return errorToolResult(`Directory '${resolved.relDir}' cannot be unarchived.`);
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const res = await unarchiveNoteDirectories(paths.catalogDbPath, [resolved.relDir]);
+      await syncSearchIndexIfPresent(paths);
+      return jsonToolResult({
+        relDir: resolved.relDir,
+        unarchivedDirectories: res.unarchivedDirs,
+        unarchivedNoteIds: res.unarchivedNoteIds
       });
     }
   );

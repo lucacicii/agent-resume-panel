@@ -32,7 +32,13 @@ export {
   loadNoteArchiveMap,
   getNoteArchivedAtMs,
   archiveNotes,
-  unarchiveNotes
+  unarchiveNotes,
+  loadNoteDirArchiveMap,
+  getNoteDirArchivedAtMs,
+  archiveNoteDirectories,
+  unarchiveNoteDirectories,
+  unarchiveNotesWithAncestors,
+  unarchiveAncestorNoteDirsIfArchived
 } from "./notes/archive";
 
 export type { UiLocale, UiLanguagePreference } from "./i18n/locales";
@@ -206,6 +212,18 @@ export {
   isNotesMarkdownPath,
   ownerRelDir,
   ownerAbsDir,
+  ownerRelDirWithSubPath,
+  absDirFromRelDir,
+  noteRelMdPathInDir,
+  noteAbsMdPathInDir,
+  ownerRelDirFromRelDir,
+  parentRelDir,
+  isOwnerRootRelDir,
+  isArchivableRelDir,
+  ancestorArchivableRelDirs,
+  normalizeRelDir,
+  normalizeSubPath,
+  validateNoteDirName,
   noteRelMdPath,
   noteAbsMdPath,
   noteAbsAssetsDir,
@@ -221,7 +239,7 @@ export {
   type NoteOwnerJson,
   LIBRARY_REL_DIR
 } from "./notes/paths";
-export type { NoteRecord, TaskRecord } from "./notes/catalogNotes";
+export type { NoteRecord, NoteDirectoryRecord, TaskRecord } from "./notes/catalogNotes";
 export {
   listAllNotes,
   getNoteById,
@@ -229,6 +247,11 @@ export {
   listSessionNotes,
   listLibraryNotes,
   listProjectNotes,
+  listAllNoteDirectories,
+  getNoteDirectoryByRelDir,
+  upsertNoteDirectoryRecord,
+  deleteNoteDirectoriesByRelDirs,
+  renameNoteDirectoryInCatalog,
   listTasks,
   listTaskSessionDetails,
   listTaskSessionLinks,

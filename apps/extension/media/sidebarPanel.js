@@ -19,7 +19,10 @@
 
   const savedWebState = vscode.getState() || {};
   /** @type {Record<string, boolean>} */
-  const collapsedSections = Object.assign({ "sessions:archived": true }, savedWebState.collapsedSections || {});
+  const collapsedSections = Object.assign(
+    { "sessions:archived": true, "notes:archived": true },
+    savedWebState.collapsedSections || {}
+  );
   /** @type {Record<string, boolean>} */
   const expandedAcpProjects = Object.assign({}, savedWebState.expandedAcpProjects || {});
   /** @type {Record<string, boolean>} */
@@ -92,8 +95,9 @@
       search: '<circle cx="6.8" cy="6.8" r="4.2" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M10 10l3.5 3.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>',
       database: '<ellipse cx="8" cy="4" rx="5" ry="2" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M3 4v8c0 1.1 2.24 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.24 2 5 2s5-.9 5-2" stroke="currentColor" stroke-width="1.25" fill="none"/>',
       refresh: '<path d="M13 8a5 5 0 1 1-1.46-3.54" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/><path d="M13 2.5v2.75h-2.75" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
-      settings: '<circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M8 2.2v1.3M8 12.5v1.3M2.2 8h1.3M12.5 8h1.3M3.9 3.9l.9.9M11.2 11.2l.9.9M12.1 3.9l-.9.9M4.8 11.2l-.9.9" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>',
+      settings: '<g transform="translate(0.5 0.5) scale(0.625)" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></g>',
       folder: '<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.3 1.5h4.7A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z" stroke="currentColor" stroke-width="1.25" fill="none"/>',
+      folderPlus: '<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.3 1.5h4.7A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M8 7.5v3M6.5 9h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>',
       folderOpen: '<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.2 1.5H12.5A1.5 1.5 0 0 1 14 6v1H4.5L2.5 12V4.5zM4.5 7h10l-1.6 5.5H2.8z" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linejoin="round"/>',
       star: '<path d="M8 2.2l1.8 3.6 4 .6-2.9 2.8.7 4-3.6-1.9-3.6 1.9.7-4-2.9-2.8 4-.6z" stroke="currentColor" stroke-width="1.2" fill="currentColor" stroke-linejoin="round"/>',
       starOutline: '<path d="M8 2.2l1.8 3.6 4 .6-2.9 2.8.7 4-3.6-1.9-3.6 1.9.7-4-2.9-2.8 4-.6z" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linejoin="round"/>',
@@ -510,6 +514,11 @@
       leftGroup.appendChild(
         createIconBtn("plus", uiStrings.newNote || "New Note…", () => {
           vscode.postMessage({ type: "toolbarAction", action: "newNote" });
+        })
+      );
+      leftGroup.appendChild(
+        createIconBtn("folderPlus", uiStrings.newNoteFolder || "New Folder…", () => {
+          vscode.postMessage({ type: "toolbarAction", action: "newNoteFolder" });
         })
       );
       leftGroup.appendChild(
@@ -1747,6 +1756,22 @@
     }
     items.push(
       { separator: true },
+      note.archived
+        ? {
+            id: "unarchiveNote",
+            icon: "archive",
+            label: uiStrings.unarchiveNote || "Unarchive Note",
+            onSelect: () =>
+              vscode.postMessage({ type: "noteAction", action: "unarchiveNote", noteId: note.noteId })
+          }
+        : {
+            id: "archiveNote",
+            icon: "archive",
+            label: uiStrings.archiveNote || "Archive Note",
+            onSelect: () =>
+              vscode.postMessage({ type: "noteAction", action: "archiveNote", noteId: note.noteId })
+          },
+      { separator: true },
       {
         id: "revealNoteInOS",
         icon: "folder",
@@ -1782,11 +1807,108 @@
     return items;
   }
 
+  function buildNoteDirectoryMenuItems(opts) {
+    const items = [];
+    if (!opts.archived) {
+      items.push(
+        {
+          id: "newNote",
+          icon: "plus",
+          label: uiStrings.newNote || "New Note…",
+          onSelect: () =>
+            vscode.postMessage(
+              Object.assign({ type: "noteAction", action: "newNote" }, opts.ownerPayload)
+            )
+        },
+        {
+          id: "newNoteFolder",
+          icon: "folderPlus",
+          label: uiStrings.newNoteFolder || "New Folder…",
+          onSelect: () =>
+            vscode.postMessage(
+              Object.assign({ type: "noteAction", action: "newNoteFolder" }, opts.ownerPayload)
+            )
+        },
+        {
+          id: "importNotes",
+          icon: "importIcon",
+          label: uiStrings.importNotes || "Import Markdown Notes…",
+          onSelect: () =>
+            vscode.postMessage(
+              Object.assign({ type: "noteAction", action: "importNotes" }, opts.ownerPayload)
+            )
+        }
+      );
+      if (!opts.isOwnerRoot) {
+        items.push({
+          id: "renameNoteFolder",
+          icon: "edit",
+          label: uiStrings.renameNoteFolder || "Rename Folder",
+          onSelect: () =>
+            vscode.postMessage({
+              type: "noteAction",
+              action: "renameNoteFolder",
+              relDir: opts.relDir
+            })
+        });
+      }
+      if (opts.canArchive !== false) {
+        items.push(
+          { separator: true },
+          {
+            id: "archiveNoteFolder",
+            icon: "archive",
+            label: uiStrings.archiveNoteFolder || "Archive Folder",
+            onSelect: () =>
+              vscode.postMessage({
+                type: "noteAction",
+                action: "archiveNoteFolder",
+                relDir: opts.relDir
+              })
+          }
+        );
+      }
+    } else if (opts.canArchive !== false) {
+      items.push({
+        id: "unarchiveNoteFolder",
+        icon: "archive",
+        label: uiStrings.unarchiveNoteFolder || "Unarchive Folder",
+        onSelect: () =>
+          vscode.postMessage({
+            type: "noteAction",
+            action: "unarchiveNoteFolder",
+            relDir: opts.relDir
+          })
+      });
+    }
+    if (!opts.isOwnerRoot) {
+      items.push(
+        { separator: true },
+        {
+          id: "deleteNoteFolder",
+          icon: "trash",
+          label: uiStrings.deleteNoteFolder || "Delete Folder",
+          onSelect: () =>
+            vscode.postMessage({
+              type: "noteAction",
+              action: "deleteNoteFolder",
+              relDir: opts.relDir
+            })
+        }
+      );
+    }
+    return items;
+  }
+
   function renderNoteRow(note, level) {
-    const row = createRowShell(level, { collapsible: false, tooltip: note.tooltip });
+    const row = createRowShell(level, {
+      collapsible: false,
+      tooltip: note.tooltip,
+      extraClass: note.archived ? "archived-row" : ""
+    });
     const icon = document.createElement("span");
     icon.className = "row-codicon";
-    icon.appendChild(svgIcon("note"));
+    icon.appendChild(svgIcon(note.archived ? "archive" : "note"));
     row.appendChild(icon);
 
     const main = document.createElement("div");
@@ -1807,6 +1929,21 @@
 
     const actionsWrap = document.createElement("div");
     actionsWrap.className = "row-actions";
+    actionsWrap.appendChild(
+      createIconBtn(
+        "archive",
+        note.archived
+          ? uiStrings.unarchiveNote || "Unarchive Note"
+          : uiStrings.archiveNote || "Archive Note",
+        () =>
+          vscode.postMessage({
+            type: "noteAction",
+            action: note.archived ? "unarchiveNote" : "archiveNote",
+            noteId: note.noteId
+          }),
+        "row-action-btn"
+      )
+    );
     actionsWrap.appendChild(
       createIconBtn(
         "tag",
@@ -1845,12 +1982,120 @@
     return row;
   }
 
-  function renderNotesOwnerGroup(groupKey, level, label, subtitle, iconName, notes, ownerPayload) {
+  function renderNotesFolderGroup(folder, level) {
+    const groupKey = `notes:dir:${folder.archived ? "archived:" : ""}${folder.relDir}`;
     const expanded = Boolean(expandedNoteGroups[groupKey]);
-    const row = createRowShell(level, { collapsible: true, expanded });
+    const row = createRowShell(level, {
+      collapsible: true,
+      expanded,
+      extraClass: folder.archived ? "archived-row" : ""
+    });
     const icon = document.createElement("span");
     icon.className = "row-codicon";
-    icon.appendChild(svgIcon(iconName));
+    icon.appendChild(svgIcon(folder.archived ? "archive" : "folder"));
+    row.appendChild(icon);
+
+    const main = document.createElement("div");
+    main.className = "row-main";
+    const labelEl = document.createElement("span");
+    labelEl.className = "row-label";
+    labelEl.textContent = folder.name;
+    main.appendChild(labelEl);
+    row.appendChild(main);
+
+    const itemCount = (folder.folders ? folder.folders.length : 0) + (folder.notes ? folder.notes.length : 0);
+    const badges = document.createElement("span");
+    badges.className = "row-badges";
+    const count = document.createElement("span");
+    count.className = "badge-count";
+    count.textContent = String(itemCount);
+    badges.appendChild(count);
+    row.appendChild(badges);
+
+    const menuOpts = {
+      relDir: folder.relDir,
+      archived: Boolean(folder.archived),
+      isOwnerRoot: false,
+      canArchive: true,
+      ownerPayload: { ownerKind: "folder", relDir: folder.relDir }
+    };
+
+    const actionsWrap = document.createElement("div");
+    actionsWrap.className = "row-actions";
+    if (!folder.archived) {
+      actionsWrap.appendChild(
+        createIconBtn(
+          "plus",
+          uiStrings.newNote || "New Note…",
+          () => vscode.postMessage({ type: "noteAction", action: "newNote", relDir: folder.relDir }),
+          "row-action-btn"
+        )
+      );
+      actionsWrap.appendChild(
+        createIconBtn(
+          "folderPlus",
+          uiStrings.newNoteFolder || "New Folder…",
+          () => vscode.postMessage({ type: "noteAction", action: "newNoteFolder", relDir: folder.relDir }),
+          "row-action-btn"
+        )
+      );
+    } else {
+      actionsWrap.appendChild(
+        createIconBtn(
+          "archive",
+          uiStrings.unarchiveNoteFolder || "Unarchive Folder",
+          () =>
+            vscode.postMessage({
+              type: "noteAction",
+              action: "unarchiveNoteFolder",
+              relDir: folder.relDir
+            }),
+          "row-action-btn"
+        )
+      );
+    }
+    actionsWrap.appendChild(
+      createIconBtn(
+        "more",
+        uiStrings.moreActions || "More actions",
+        (_e, btn) => showContextMenuFromButton(buildNoteDirectoryMenuItems(menuOpts), btn, row),
+        "row-action-btn"
+      )
+    );
+    row.appendChild(actionsWrap);
+
+    row.addEventListener("click", () => {
+      expandedNoteGroups[groupKey] = !expanded;
+      persistLocalState();
+      renderTree();
+    });
+    row.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      showContextMenu(buildNoteDirectoryMenuItems(menuOpts), e.clientX, e.clientY, row);
+    });
+    treeRootEl.appendChild(row);
+
+    if (expanded) {
+      for (const childFolder of folder.folders || []) {
+        renderNotesFolderGroup(childFolder, level + 1);
+      }
+      for (const note of folder.notes || []) {
+        treeRootEl.appendChild(renderNoteRow(note, level + 1));
+      }
+    }
+  }
+
+  function renderNotesOwnerGroup(groupKey, level, label, subtitle, iconName, folders, notes, ownerPayload, archived) {
+    const expanded = Boolean(expandedNoteGroups[groupKey]);
+    const row = createRowShell(level, {
+      collapsible: true,
+      expanded,
+      extraClass: archived ? "archived-row" : ""
+    });
+    const icon = document.createElement("span");
+    icon.className = "row-codicon";
+    icon.appendChild(svgIcon(archived ? "archive" : iconName));
     row.appendChild(icon);
 
     const main = document.createElement("div");
@@ -1871,27 +2116,62 @@
     badges.className = "row-badges";
     const count = document.createElement("span");
     count.className = "badge-count";
-    count.textContent = String(notes.length);
+    count.textContent = String((folders ? folders.length : 0) + (notes ? notes.length : 0));
     badges.appendChild(count);
     row.appendChild(badges);
 
+    const menuOpts = {
+      relDir: ownerPayload.relDir,
+      archived: Boolean(archived),
+      isOwnerRoot: true,
+      canArchive: Boolean(ownerPayload.relDir),
+      ownerPayload
+    };
+
     const actionsWrap = document.createElement("div");
     actionsWrap.className = "row-actions";
+    if (!archived) {
+      actionsWrap.appendChild(
+        createIconBtn(
+          "plus",
+          ownerPayload.ownerKind === "project"
+            ? uiStrings.newProjectNote || "New Project Note"
+            : uiStrings.newSessionNote || "New Session Note",
+          () => vscode.postMessage(Object.assign({ type: "noteAction", action: "newNote" }, ownerPayload)),
+          "row-action-btn"
+        )
+      );
+      actionsWrap.appendChild(
+        createIconBtn(
+          "folderPlus",
+          uiStrings.newNoteFolder || "New Folder…",
+          () =>
+            vscode.postMessage(
+              Object.assign({ type: "noteAction", action: "newNoteFolder" }, ownerPayload)
+            ),
+          "row-action-btn"
+        )
+      );
+    } else {
+      actionsWrap.appendChild(
+        createIconBtn(
+          "archive",
+          uiStrings.unarchiveNoteFolder || "Unarchive Folder",
+          () =>
+            vscode.postMessage({
+              type: "noteAction",
+              action: "unarchiveNoteFolder",
+              relDir: ownerPayload.relDir
+            }),
+          "row-action-btn"
+        )
+      );
+    }
     actionsWrap.appendChild(
       createIconBtn(
-        "plus",
-        ownerPayload.ownerKind === "project"
-          ? uiStrings.newProjectNote || "New Project Note"
-          : uiStrings.newSessionNote || "New Session Note",
-        () => vscode.postMessage(Object.assign({ type: "noteAction", action: "newNote" }, ownerPayload)),
-        "row-action-btn"
-      )
-    );
-    actionsWrap.appendChild(
-      createIconBtn(
-        "importIcon",
-        uiStrings.importNotes || "Import Markdown Notes…",
-        () => vscode.postMessage(Object.assign({ type: "noteAction", action: "importNotes" }, ownerPayload)),
+        "more",
+        uiStrings.moreActions || "More actions",
+        (_e, btn) => showContextMenuFromButton(buildNoteDirectoryMenuItems(menuOpts), btn, row),
         "row-action-btn"
       )
     );
@@ -1902,10 +2182,18 @@
       persistLocalState();
       renderTree();
     });
+    row.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      showContextMenu(buildNoteDirectoryMenuItems(menuOpts), e.clientX, e.clientY, row);
+    });
     treeRootEl.appendChild(row);
 
     if (expanded) {
-      for (const note of notes) {
+      for (const childFolder of folders || []) {
+        renderNotesFolderGroup(childFolder, level + 1);
+      }
+      for (const note of notes || []) {
         treeRootEl.appendChild(renderNoteRow(note, level + 1));
       }
     }
@@ -1945,9 +2233,19 @@
       badges.className = "row-badges";
       const count = document.createElement("span");
       count.className = "badge-count";
-      count.textContent = String(data.libraryNotes.length);
+      count.textContent = String(
+        (data.libraryFolders ? data.libraryFolders.length : 0) + data.libraryNotes.length
+      );
       badges.appendChild(count);
       libRow.appendChild(badges);
+
+      const libMenuOpts = {
+        relDir: "library",
+        archived: false,
+        isOwnerRoot: true,
+        canArchive: false,
+        ownerPayload: { ownerKind: "libraryRoot" }
+      };
 
       const actionsWrap = document.createElement("div");
       actionsWrap.className = "row-actions";
@@ -1956,6 +2254,19 @@
           "plus",
           uiStrings.newNote || "New Note…",
           () => vscode.postMessage({ type: "noteAction", action: "newNote", ownerKind: "libraryRoot" }),
+          "row-action-btn"
+        )
+      );
+      actionsWrap.appendChild(
+        createIconBtn(
+          "folderPlus",
+          uiStrings.newNoteFolder || "New Folder…",
+          () =>
+            vscode.postMessage({
+              type: "noteAction",
+              action: "newNoteFolder",
+              ownerKind: "libraryRoot"
+            }),
           "row-action-btn"
         )
       );
@@ -1974,9 +2285,17 @@
         persistLocalState();
         renderTree();
       });
+      libRow.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        showContextMenu(buildNoteDirectoryMenuItems(libMenuOpts), e.clientX, e.clientY, libRow);
+      });
       treeRootEl.appendChild(libRow);
 
       if (expandedNoteGroups["notes:library"]) {
+        for (const folder of data.libraryFolders || []) {
+          renderNotesFolderGroup(folder, 1);
+        }
         for (const note of data.libraryNotes) {
           treeRootEl.appendChild(renderNoteRow(note, 1));
         }
@@ -1993,13 +2312,15 @@
     if (projSection.expanded) {
       for (const grp of data.projectGroups) {
         renderNotesOwnerGroup(
-          `notes:proj:${grp.projectPath}`,
+          `notes:proj:${grp.relDir || grp.projectPath}`,
           1,
           grp.displayName,
           "",
           "folder",
+          grp.folders,
           grp.notes,
-          { ownerKind: "project", projectPath: grp.projectPath }
+          { ownerKind: "project", projectPath: grp.projectPath, relDir: grp.relDir },
+          false
         );
       }
     }
@@ -2014,19 +2335,73 @@
     if (sessSection.expanded) {
       for (const grp of data.sessionGroups) {
         renderNotesOwnerGroup(
-          `notes:sess:${grp.provider}:${grp.sessionId}`,
+          `notes:sess:${grp.relDir || `${grp.provider}:${grp.sessionId}`}`,
           1,
           grp.title,
           grp.subtitle,
           "chat",
+          grp.folders,
           grp.notes,
           {
             ownerKind: "session",
             provider: grp.provider,
             sessionId: grp.sessionId,
-            projectPath: grp.projectPath
-          }
+            projectPath: grp.projectPath,
+            relDir: grp.relDir
+          },
+          false
         );
+      }
+    }
+
+    const archived = data.archived || { projects: [], sessions: [], folders: [], notes: [], totalCount: 0 };
+    if (archived.totalCount > 0) {
+      const archSection = renderSectionHeader(
+        "notes:archived",
+        uiStrings.sectionArchived || "Archived",
+        "archive",
+        String(archived.totalCount)
+      );
+      treeRootEl.appendChild(archSection.row);
+      if (archSection.expanded) {
+        for (const grp of archived.projects || []) {
+          renderNotesOwnerGroup(
+            `notes:proj:archived:${grp.relDir || grp.projectPath}`,
+            1,
+            grp.displayName,
+            "",
+            "folder",
+            grp.folders,
+            grp.notes,
+            { ownerKind: "project", projectPath: grp.projectPath, relDir: grp.relDir },
+            true
+          );
+        }
+        for (const grp of archived.sessions || []) {
+          renderNotesOwnerGroup(
+            `notes:sess:archived:${grp.relDir || `${grp.provider}:${grp.sessionId}`}`,
+            1,
+            grp.title,
+            grp.subtitle,
+            "chat",
+            grp.folders,
+            grp.notes,
+            {
+              ownerKind: "session",
+              provider: grp.provider,
+              sessionId: grp.sessionId,
+              projectPath: grp.projectPath,
+              relDir: grp.relDir
+            },
+            true
+          );
+        }
+        for (const folder of archived.folders || []) {
+          renderNotesFolderGroup(folder, 1);
+        }
+        for (const note of archived.notes || []) {
+          treeRootEl.appendChild(renderNoteRow(note, 1));
+        }
       }
     }
   }

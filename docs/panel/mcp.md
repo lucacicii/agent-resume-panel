@@ -16,7 +16,7 @@ Once enabled, any MCP-compatible coding agent on your machine can query your loc
 - **Pick up GTD work immediately**: *"List my `@next` GTD tasks and read any linked notes for this project."*
 - **Onboard an agent to project context**: *"Read the project notes and latest conversation transcript for `my-repo` before drafting the implementation plan."*
 
-All **query tools** are **local-first and read-only**. The 4 **archive / unarchive tools** are non-destructive and reversible — they only update Agent Resume Panel's `catalog.db` (and sync `search_index.db` if present) and never delete native coding-agent transcripts or files, working even when VS Code is closed.
+All **query tools** are **local-first and read-only**. The **archive / unarchive** and **note directory** tools are non-destructive and reversible — they only update Agent Resume Panel's `catalog.db` (and sync `search_index.db` if present) and never delete native coding-agent transcripts or files, working even when VS Code is closed.
 
 ### Supported Clients
 
@@ -59,8 +59,14 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 | Tool | Purpose |
 |------|---------|
 | `search_agent_resume` | Full-text and fuzzy search across sessions, ACP chats, and notes/tasks |
-| `list_notes` | List notes or GTD tasks filtered by scope (`library` / `project` / `session`), project, session, or GTD status |
+| `list_notes` | List notes or GTD tasks filtered by scope (`library` / `project` / `session`), `relDir`, project, session, `archiveScope`, or GTD status |
 | `read_note` | Read full Markdown content, parsed frontmatter, and parent/child note links |
+| `list_note_directories` | List note directories (project folders, session folders, and custom nested subdirectories) with `archiveScope` |
+| `create_note_directory` | Create a custom nested subdirectory under `library`, a project, a session, or an existing `parentRelDir` |
+| `archive_note` | Archive one or more notes by `noteId` without deleting Markdown files on disk |
+| `unarchive_note` | Restore archived notes (and any archived ancestor note directories) back to active lists |
+| `archive_note_directory` | Archive a note directory and its nested subdirectories and notes without deleting files on disk |
+| `unarchive_note_directory` | Restore an archived note directory along with its archived ancestors, subdirectories, and notes |
 | `list_sessions` | List indexed sessions filtered by provider, project, GTD status, keywords, or `archiveScope` (`active` / `archived` / `all`) |
 | `get_session` | Get session metadata, linked notes, and conversation transcript text |
 | `list_projects` | List indexed projects, aliases, and session counts with optional `archiveScope` (`active` / `archived` / `all`) |
@@ -83,7 +89,7 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 - **直接承接 GTD 待办**：*“列出我当前项目的 `@next` GTD 任务，并读取关联笔记。”*
 - **快速对齐项目背景**：*“先读取这个项目的笔记和最近一次对话内容，再帮我制定改动方案。”*
 
-所有**查询类工具**均为**纯本地只读**；新增的 4 个**归档 / 恢复工具**均为非破坏性可逆操作，仅更新 Agent Resume Panel 的 `catalog.db` 状态（并同步已存在的 `search_index.db`），**绝不删除任何原生会话文件**，且同样不依赖 VS Code 处于打开状态。
+所有**查询类工具**均为**纯本地只读**；**归档 / 恢复**与**目录管理**工具均为非破坏性可逆操作，仅更新 Agent Resume Panel 的 `catalog.db` 状态（并同步已存在的 `search_index.db`），**绝不删除任何原生会话文件或笔记文件**，且同样不依赖 VS Code 处于打开状态。
 
 ### 支持的客户端
 
@@ -126,8 +132,14 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 | 工具名 | 说明 |
 |--------|------|
 | `search_agent_resume` | 跨会话、ACP 对话与笔记/任务的全文及模糊搜索 |
-| `list_notes` | 按范围（独立/项目/会话）、项目路径、会话或 GTD 状态列出笔记或任务 |
+| `list_notes` | 按范围（独立/项目/会话）、`relDir`、项目路径、会话、`archiveScope` 或 GTD 状态列出笔记或任务 |
 | `read_note` | 读取指定笔记的完整 Markdown 正文、Frontmatter 与父子关联链接 |
+| `list_note_directories` | 列出笔记目录（项目目录、会话目录及自定义嵌套子目录）与归档状态 |
+| `create_note_directory` | 在笔记库、项目、会话或已有目录下创建自定义嵌套子目录 |
+| `archive_note` | 按 `noteId` 归档单篇或批量笔记，不删除磁盘 Markdown 文件 |
+| `unarchive_note` | 取消归档单篇或批量笔记（若祖先目录处于归档状态会联动恢复） |
+| `archive_note_directory` | 归档笔记目录及其子目录和现有笔记，不删除磁盘文件 |
+| `unarchive_note_directory` | 恢复已归档笔记目录及其祖先目录、子目录与目录内笔记 |
 | `list_sessions` | 按 Provider、项目、GTD 状态、关键字或 `archiveScope`（`active` / `archived` / `all`）筛选已索引会话 |
 | `get_session` | 获取单个会话的元数据、关联笔记及对话转录内容 |
 | `list_projects` | 列出已索引项目、别名与会话统计，支持按 `archiveScope`（`active` / `archived` / `all`）筛选 |

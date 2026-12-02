@@ -1045,6 +1045,16 @@
         "category": "Agent Resume"
       },
       {
+        "command": "agentResume.archiveNote",
+        "title": "Archive Note",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.unarchiveNote",
+        "title": "Unarchive Note",
+        "category": "Agent Resume"
+      },
+      {
         "command": "agentResume.deleteNote",
         "title": "Delete Note",
         "category": "Agent Resume"
@@ -1064,6 +1074,32 @@
         "title": "New Note…",
         "category": "Agent Resume",
         "icon": "$(plus)"
+      },
+      {
+        "command": "agentResume.newNoteFolder",
+        "title": "New Folder…",
+        "category": "Agent Resume",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "agentResume.renameNoteFolder",
+        "title": "Rename Folder",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.archiveNoteFolder",
+        "title": "Archive Folder",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.unarchiveNoteFolder",
+        "title": "Unarchive Folder",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.deleteNoteFolder",
+        "title": "Delete Folder",
+        "category": "Agent Resume"
       },
       {
         "command": "agentResume.importNotes",

@@ -136,14 +136,20 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
       const listedTools = await client.listTools();
       const toolNames = listedTools.tools.map((t) => t.name).sort();
       assert.deepEqual(toolNames, [
+        "archive_note",
+        "archive_note_directory",
         "archive_project",
         "archive_session",
+        "create_note_directory",
         "get_session",
+        "list_note_directories",
         "list_notes",
         "list_projects",
         "list_sessions",
         "read_note",
         "search_agent_resume",
+        "unarchive_note",
+        "unarchive_note_directory",
         "unarchive_project",
         "unarchive_session"
       ]);
@@ -304,6 +310,84 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
         await client.callTool({ name: "list_sessions", arguments: { archiveScope: "active" } })
       );
       assert.equal(restoredActive.total, 2);
+
+      // Note directories & note/directory archiving via MCP
+      const createdDirRes = parseToolJson(
+        await client.callTool({
+          name: "create_note_directory",
+          arguments: { scope: "library", name: "Specs" }
+        })
+      );
+      assert.equal(createdDirRes.directory.relDir, "library/Specs");
+
+      const listDirsRes = parseToolJson(
+        await client.callTool({
+          name: "list_note_directories",
+          arguments: { scope: "library" }
+        })
+      );
+      assert.ok(listDirsRes.directories.some((d) => d.relDir === "library/Specs"));
+
+      const archNoteRes = parseToolJson(
+        await client.callTool({
+          name: "archive_note",
+          arguments: { noteId }
+        })
+      );
+      assert.equal(archNoteRes.archivedCount, 1);
+
+      const activeNotesAfterArch = parseToolJson(
+        await client.callTool({ name: "list_notes", arguments: { scope: "all" } })
+      );
+      assert.equal(activeNotesAfterArch.total, 0);
+
+      const archivedNotesAfterArch = parseToolJson(
+        await client.callTool({
+          name: "list_notes",
+          arguments: { scope: "all", archiveScope: "archived" }
+        })
+      );
+      assert.equal(archivedNotesAfterArch.total, 1);
+
+      const searchAfterNoteArch = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "Implementation Notes", types: ["note"] }
+        })
+      );
+      assert.equal(searchAfterNoteArch.notes.total, 0);
+
+      const unarchNoteRes = parseToolJson(
+        await client.callTool({
+          name: "unarchive_note",
+          arguments: { noteId }
+        })
+      );
+      assert.equal(unarchNoteRes.unarchivedCount, 1);
+
+      const archDirRes = parseToolJson(
+        await client.callTool({
+          name: "archive_note_directory",
+          arguments: { relDir: "library/Specs" }
+        })
+      );
+      assert.deepEqual(archDirRes.archivedDirectories, ["library/Specs"]);
+
+      const archivedDirs = parseToolJson(
+        await client.callTool({
+          name: "list_note_directories",
+          arguments: { archiveScope: "archived" }
+        })
+      );
+      assert.ok(archivedDirs.directories.some((d) => d.relDir === "library/Specs"));
+
+      const unarchDirRes = parseToolJson(
+        await client.callTool({
+          name: "unarchive_note_directory",
+          arguments: { relDir: "library/Specs" }
+        })
+      );
+      assert.deepEqual(unarchDirRes.unarchivedDirectories, ["library/Specs"]);
     } finally {
       await Promise.all([client.close(), server.close()]);
     }
@@ -320,7 +404,7 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
     await stdioClient.connect(stdioTransport);
     try {
       const stdioTools = await stdioClient.listTools();
-      assert.equal(stdioTools.tools.length, 10);
+      assert.equal(stdioTools.tools.length, 16);
       const stdioNotes = parseToolJson(
         await stdioClient.callTool({ name: "list_notes", arguments: { scope: "all" } })
       );

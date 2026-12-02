@@ -10,6 +10,24 @@ CREATE TABLE IF NOT EXISTS note_archive (
   note_id TEXT PRIMARY KEY,
   archived_at_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS note_dir_archive (
+  rel_dir TEXT PRIMARY KEY,
+  archived_at_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS note_directories (
+  rel_dir TEXT PRIMARY KEY,
+  scope TEXT NOT NULL,
+  owner_rel_dir TEXT NOT NULL,
+  parent_rel_dir TEXT,
+  name TEXT NOT NULL,
+  provider TEXT,
+  agent_session_id TEXT,
+  project_path TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_note_directories_owner ON note_directories(owner_rel_dir);
+CREATE INDEX IF NOT EXISTS idx_note_directories_parent ON note_directories(parent_rel_dir);
 `;
 
 /**

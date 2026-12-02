@@ -6,7 +6,7 @@ import { getAcpRecord } from "../acp/store";
 import { panelHomeFromConfig } from "../acp/config";
 import { AcpSessionRecord } from "../acp/types";
 import { GTD_STATUSES, GtdStatus } from "../catalog/gtd";
-import { NoteRecord } from "../catalog/notes";
+import { NoteDirectoryRecord, NoteRecord } from "../catalog/notes";
 import { resolveSessionById } from "../catalog/resolve";
 import { CurrentProjectFilterController } from "../filter/currentProjectFilter";
 import { GtdTreeNode, GtdTreeProvider, gtdStatusLabel } from "../gtd/gtdTree";
@@ -140,10 +140,22 @@ interface SidebarNoteDto {
   filename: string;
   title: string;
   scope: NoteRecord["scope"];
+  relDir: string;
+  archived?: boolean;
   gtdStatusLabel?: string;
   updatedLabel: string;
   tooltip: string;
   isTodolist: boolean;
+}
+
+interface SidebarNoteFolderDto {
+  relDir: string;
+  name: string;
+  scope: NoteRecord["scope"];
+  archived?: boolean;
+  folders: SidebarNoteFolderDto[];
+  notes: SidebarNoteDto[];
+  totalCount: number;
 }
 
 interface WebviewIncomingMessage {
@@ -162,6 +174,7 @@ interface WebviewIncomingMessage {
   sortMode?: string;
   handoffTarget?: string;
   noteId?: string;
+  relDir?: string;
   ownerKind?: string;
   sessionId?: string;
 }
@@ -180,6 +193,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
   private projectCache = new Map<string, ProjectNode>();
   private acpCache = new Map<string, AcpSessionRecord>();
   private noteCache = new Map<string, NoteRecord>();
+  private noteFolderCache = new Map<string, NotesTreeNode>();
 
   constructor(private readonly deps: SidebarDeps) {
     const savedTab = deps.context.workspaceState.get<string>(ACTIVE_TAB_STORAGE_KEY, "sessions");
@@ -433,6 +447,9 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       case "newNote":
         await vscode.commands.executeCommand("agentResume.newNote");
         return;
+      case "newNoteFolder":
+        await vscode.commands.executeCommand("agentResume.newNoteFolder");
+        return;
       case "importNotes":
         await vscode.commands.executeCommand("agentResume.importNotes");
         return;
@@ -624,29 +641,114 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       return;
     }
 
-    if (action === "newNote" || action === "importNotes") {
-      let node: NotesTreeNode | undefined;
+    const resolveDirectoryNode = (): NotesTreeNode | undefined => {
+      if (message.relDir) {
+        const cached = this.noteFolderCache.get(message.relDir);
+        if (cached) {
+          return cached;
+        }
+        const dirRecord: NoteDirectoryRecord | undefined = this.deps.notesStore
+          .getAllDirectories()
+          .find((d) => d.relDir === message.relDir);
+        if (dirRecord) {
+          if (!dirRecord.parentRelDir && dirRecord.scope === "project" && dirRecord.projectPath) {
+            return {
+              kind: "project",
+              projectPath: dirRecord.projectPath,
+              relDir: dirRecord.relDir,
+              notes: [],
+              folders: [],
+              archived: dirRecord.archivedAtMs !== undefined
+            };
+          }
+          if (
+            !dirRecord.parentRelDir &&
+            dirRecord.scope === "session" &&
+            dirRecord.provider &&
+            dirRecord.agentSessionId
+          ) {
+            return {
+              kind: "session",
+              provider: dirRecord.provider,
+              sessionId: dirRecord.agentSessionId,
+              projectPath: dirRecord.projectPath,
+              relDir: dirRecord.relDir,
+              notes: [],
+              folders: [],
+              archived: dirRecord.archivedAtMs !== undefined
+            };
+          }
+          return {
+            kind: "folder",
+            dir: dirRecord,
+            notes: [],
+            folders: [],
+            archived: dirRecord.archivedAtMs !== undefined
+          };
+        }
+      }
       if (message.ownerKind === "libraryRoot") {
-        node = { kind: "libraryRoot", notes: [] };
-      } else if (message.ownerKind === "project" && message.projectPath) {
-        node = { kind: "project", projectPath: message.projectPath, notes: [] };
-      } else if (message.ownerKind === "session" && message.provider && message.sessionId) {
-        node = {
+        return { kind: "libraryRoot", notes: [], folders: [] };
+      }
+      if (message.ownerKind === "project" && message.projectPath) {
+        return {
+          kind: "project",
+          projectPath: message.projectPath,
+          relDir: message.relDir ?? "",
+          notes: [],
+          folders: []
+        };
+      }
+      if (message.ownerKind === "session" && message.provider && message.sessionId) {
+        return {
           kind: "session",
           provider: message.provider,
           sessionId: message.sessionId,
           projectPath: message.projectPath,
-          notes: []
+          relDir: message.relDir ?? "",
+          notes: [],
+          folders: []
         };
-      } else if (message.noteId) {
+      }
+      return undefined;
+    };
+
+    if (action === "newNote" || action === "importNotes" || action === "newNoteFolder") {
+      let node: NotesTreeNode | undefined = resolveDirectoryNode();
+      if (!node && message.noteId) {
         const record =
           this.noteCache.get(message.noteId) ?? (await this.deps.notesStore.getNote(message.noteId));
         if (record) {
           node = { kind: "note", note: record };
         }
       }
-      const cmd = action === "newNote" ? "agentResume.newNote" : "agentResume.importNotes";
+      const cmd =
+        action === "newNote"
+          ? "agentResume.newNote"
+          : action === "newNoteFolder"
+            ? "agentResume.newNoteFolder"
+            : "agentResume.importNotes";
       await vscode.commands.executeCommand(cmd, node);
+      return;
+    }
+
+    if (
+      action === "renameNoteFolder" ||
+      action === "deleteNoteFolder" ||
+      action === "archiveNoteFolder" ||
+      action === "unarchiveNoteFolder"
+    ) {
+      const dirNode = resolveDirectoryNode();
+      if (!dirNode) {
+        return;
+      }
+      const dirCmdMap: Record<string, string> = {
+        renameNoteFolder: "agentResume.renameNoteFolder",
+        deleteNoteFolder: "agentResume.deleteNoteFolder",
+        archiveNoteFolder: "agentResume.archiveNoteFolder",
+        unarchiveNoteFolder: "agentResume.unarchiveNoteFolder"
+      };
+      await vscode.commands.executeCommand(dirCmdMap[action], dirNode);
       return;
     }
 
@@ -658,13 +760,15 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     if (!record) {
       return;
     }
-    const node: NotesTreeNode = { kind: "note", note: record };
+    const node: NotesTreeNode = { kind: "note", note: record, archived: record.archivedAtMs !== undefined };
 
     const cmdMap: Record<string, string> = {
       openNote: "agentResume.openNote",
       setNoteGtdStatus: "agentResume.setNoteGtdStatus",
       renameNote: "agentResume.renameNote",
       moveNote: "agentResume.moveNote",
+      archiveNote: "agentResume.archiveNote",
+      unarchiveNote: "agentResume.unarchiveNote",
       deleteNote: "agentResume.deleteNote",
       revealNoteInOS: "agentResume.revealNoteInOS",
       copyNotePath: "agentResume.copyNotePath",
@@ -955,14 +1059,18 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     const filterText = this.deps.notesTree.getFilter();
     let emptyKind: "empty" | "filterEmpty" | undefined;
     let libraryNotes: SidebarNoteDto[] = [];
+    let libraryFolders: SidebarNoteFolderDto[] = [];
 
-    const serializeNote = (note: NoteRecord): SidebarNoteDto => {
+    const serializeNote = (note: NoteRecord, archivedOverride?: boolean): SidebarNoteDto => {
       this.noteCache.set(note.noteId, note);
+      const isArchived = archivedOverride ?? note.archivedAtMs !== undefined;
       return {
         noteId: note.noteId,
         filename: note.filename,
         title: note.title ?? note.filename,
         scope: note.scope,
+        relDir: note.relDir,
+        ...(isArchived ? { archived: true } : {}),
         gtdStatusLabel: note.gtdStatus ? gtdStatusLabel(note.gtdStatus) : undefined,
         updatedLabel: relativeTime(note.updatedAtMs),
         tooltip: [note.title, note.relMdPath, note.contentPreview].filter(Boolean).join("\n"),
@@ -970,7 +1078,84 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       };
     };
 
+    const serializeFolderTree = (
+      folderNode: Extract<NotesTreeNode, { kind: "folder" }>
+    ): SidebarNoteFolderDto => {
+      const archived = Boolean(folderNode.archived);
+      this.noteFolderCache.set(
+        `${archived ? "archived:" : ""}${folderNode.dir.relDir}`,
+        folderNode
+      );
+      this.noteFolderCache.set(folderNode.dir.relDir, folderNode);
+      const children = this.deps.notesTree.getChildren(folderNode);
+      const childFolders = children
+        .filter((c): c is Extract<NotesTreeNode, { kind: "folder" }> => c.kind === "folder")
+        .map(serializeFolderTree);
+      const childNotes = children
+        .filter((c): c is Extract<NotesTreeNode, { kind: "note" }> => c.kind === "note")
+        .map((c) => serializeNote(c.note, archived));
+      const totalCount =
+        childNotes.length + childFolders.reduce((sum, f) => sum + Math.max(1, f.totalCount), 0);
+      return {
+        relDir: folderNode.dir.relDir,
+        name: folderNode.dir.name,
+        scope: folderNode.dir.scope,
+        ...(archived ? { archived: true } : {}),
+        folders: childFolders,
+        notes: childNotes,
+        totalCount: childNotes.length + childFolders.length > 0 ? totalCount : 0
+      };
+    };
+
+    const serializeProjectNode = (n: Extract<NotesTreeNode, { kind: "project" }>) => {
+      const archived = Boolean(n.archived);
+      this.noteFolderCache.set(`${archived ? "archived:" : ""}${n.relDir}`, n);
+      this.noteFolderCache.set(n.relDir, n);
+      const children = this.deps.notesTree.getChildren(n);
+      const folders = children
+        .filter((c): c is Extract<NotesTreeNode, { kind: "folder" }> => c.kind === "folder")
+        .map(serializeFolderTree);
+      const notes = children
+        .filter((c): c is Extract<NotesTreeNode, { kind: "note" }> => c.kind === "note")
+        .map((c) => serializeNote(c.note, archived));
+      return {
+        relDir: n.relDir,
+        projectPath: n.projectPath,
+        displayName: this.deps.tree.getProjectDisplayName(n.projectPath),
+        ...(archived ? { archived: true } : {}),
+        folders,
+        notes
+      };
+    };
+
+    const serializeSessionNode = (n: Extract<NotesTreeNode, { kind: "session" }>) => {
+      const archived = Boolean(n.archived);
+      this.noteFolderCache.set(`${archived ? "archived:" : ""}${n.relDir}`, n);
+      this.noteFolderCache.set(n.relDir, n);
+      const children = this.deps.notesTree.getChildren(n);
+      const folders = children
+        .filter((c): c is Extract<NotesTreeNode, { kind: "folder" }> => c.kind === "folder")
+        .map(serializeFolderTree);
+      const notes = children
+        .filter((c): c is Extract<NotesTreeNode, { kind: "note" }> => c.kind === "note")
+        .map((c) => serializeNote(c.note, archived));
+      const projectName = n.projectPath ? this.deps.tree.getProjectDisplayName(n.projectPath) : undefined;
+      return {
+        relDir: n.relDir,
+        provider: n.provider,
+        sessionId: n.sessionId,
+        projectPath: n.projectPath,
+        title: n.title || n.sessionId,
+        subtitle: [n.provider, projectName].filter(Boolean).join(" · "),
+        orphaned: !n.title,
+        ...(archived ? { archived: true } : {}),
+        folders,
+        notes
+      };
+    };
+
     let hasLibraryRoot = false;
+    let hasArchivedRoot = false;
     for (const root of roots) {
       if (root.kind === "empty") {
         emptyKind = "empty";
@@ -978,7 +1163,15 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         emptyKind = "filterEmpty";
       } else if (root.kind === "libraryRoot") {
         hasLibraryRoot = true;
-        libraryNotes = root.notes.map(serializeNote);
+        const children = this.deps.notesTree.getChildren(root);
+        libraryFolders = children
+          .filter((c): c is Extract<NotesTreeNode, { kind: "folder" }> => c.kind === "folder")
+          .map(serializeFolderTree);
+        libraryNotes = children
+          .filter((c): c is Extract<NotesTreeNode, { kind: "note" }> => c.kind === "note")
+          .map((c) => serializeNote(c.note, false));
+      } else if (root.kind === "archivedRoot") {
+        hasArchivedRoot = true;
       }
     }
 
@@ -987,37 +1180,44 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       : this.deps.notesTree
           .getChildren({ kind: "projectsRoot" })
           .filter((n): n is Extract<NotesTreeNode, { kind: "project" }> => n.kind === "project")
-          .map((n) => ({
-            projectPath: n.projectPath,
-            displayName: this.deps.tree.getProjectDisplayName(n.projectPath),
-            notes: n.notes.map(serializeNote)
-          }));
+          .map(serializeProjectNode);
 
     const sessionGroups = emptyKind
       ? []
       : this.deps.notesTree
           .getChildren({ kind: "sessionsRoot" })
           .filter((n): n is Extract<NotesTreeNode, { kind: "session" }> => n.kind === "session")
-          .map((n) => {
-            const projectName = n.projectPath ? this.deps.tree.getProjectDisplayName(n.projectPath) : undefined;
-            return {
-              provider: n.provider,
-              sessionId: n.sessionId,
-              projectPath: n.projectPath,
-              title: n.title || n.sessionId,
-              subtitle: [n.provider, projectName].filter(Boolean).join(" · "),
-              orphaned: !n.title,
-              notes: n.notes.map(serializeNote)
-            };
-          });
+          .map(serializeSessionNode);
+
+    const archivedChildren =
+      emptyKind || !hasArchivedRoot
+        ? []
+        : this.deps.notesTree.getChildren({ kind: "archivedRoot", totalCount: 0 });
+    const archived = {
+      projects: archivedChildren
+        .filter((n): n is Extract<NotesTreeNode, { kind: "project" }> => n.kind === "project")
+        .map(serializeProjectNode),
+      sessions: archivedChildren
+        .filter((n): n is Extract<NotesTreeNode, { kind: "session" }> => n.kind === "session")
+        .map(serializeSessionNode),
+      folders: archivedChildren
+        .filter((n): n is Extract<NotesTreeNode, { kind: "folder" }> => n.kind === "folder")
+        .map(serializeFolderTree),
+      notes: archivedChildren
+        .filter((n): n is Extract<NotesTreeNode, { kind: "note" }> => n.kind === "note")
+        .map((n) => serializeNote(n.note, true)),
+      totalCount: archivedChildren.length
+    };
 
     return {
       filterText,
       emptyKind,
       hasLibraryRoot,
       libraryNotes,
+      libraryFolders,
       projectGroups,
-      sessionGroups
+      sessionGroups,
+      archived
     };
   }
 
@@ -1060,6 +1260,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     this.projectCache.clear();
     this.acpCache.clear();
     this.noteCache.clear();
+    this.noteFolderCache.clear();
 
     const [sessionsTab, gtdTab] = await Promise.all([
       this.buildSessionsTab(),

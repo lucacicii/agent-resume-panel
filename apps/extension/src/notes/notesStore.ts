@@ -1,11 +1,14 @@
+import * as path from "node:path";
 import * as vscode from "vscode";
 import {
   NotesStore as CoreNotesStore,
+  absDirFromRelDir,
   type ImportNotesResult,
+  type NoteDirectoryRecord,
   type NoteRecord
 } from "@agent-resume/core/extension";
 
-export type { ImportNotesResult, NoteRecord };
+export type { ImportNotesResult, NoteDirectoryRecord, NoteRecord };
 
 export class NotesStore extends CoreNotesStore {
   constructor(
@@ -37,6 +40,25 @@ export class NotesStore extends CoreNotesStore {
       await rebindNoteEditors(oldAbs, this.absolutePath(updated));
     }
     return updated;
+  }
+
+  async renameDirectory(relDir: string, newName: string): Promise<NoteDirectoryRecord> {
+    const oldDirAbs = absDirFromRelDir(this.getPanelHome(), relDir);
+    const updated = await super.renameDirectory(relDir, newName);
+    const newDirAbs = absDirFromRelDir(this.getPanelHome(), updated.relDir);
+    await rebindNoteEditorsInDirectory(oldDirAbs, newDirAbs);
+    return updated;
+  }
+}
+
+async function rebindNoteEditorsInDirectory(oldDirAbs: string, newDirAbs: string): Promise<void> {
+  const prefix = oldDirAbs.endsWith(path.sep) ? oldDirAbs : `${oldDirAbs}${path.sep}`;
+  const matching = vscode.workspace.textDocuments
+    .filter((doc) => doc.uri.scheme === "file" && doc.uri.fsPath.startsWith(prefix))
+    .map((doc) => doc.uri.fsPath);
+  for (const oldAbs of [...new Set(matching)]) {
+    const rel = path.relative(oldDirAbs, oldAbs);
+    await rebindNoteEditors(oldAbs, path.join(newDirAbs, rel));
   }
 }
 

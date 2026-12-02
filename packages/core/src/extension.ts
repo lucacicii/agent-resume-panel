@@ -58,6 +58,18 @@ export {
   sessionDirKey,
   ownerRelDir,
   ownerAbsDir,
+  ownerRelDirWithSubPath,
+  absDirFromRelDir,
+  noteRelMdPathInDir,
+  noteAbsMdPathInDir,
+  ownerRelDirFromRelDir,
+  parentRelDir,
+  isOwnerRootRelDir,
+  isArchivableRelDir,
+  ancestorArchivableRelDirs,
+  normalizeRelDir,
+  normalizeSubPath,
+  validateNoteDirName,
   noteRelMdPath,
   noteAbsMdPath,
   noteAbsAssetsDir,
@@ -76,13 +88,18 @@ export type {
   SessionNoteOwner,
   NoteOwnerJson
 } from "./notes/paths";
-export type { NoteRecord } from "./notes/catalogNotes";
+export type { NoteRecord, NoteDirectoryRecord } from "./notes/catalogNotes";
 export {
   listAllNotes,
   getNoteById,
   getNoteByRelPath,
   listSessionNotes,
   listProjectNotes,
+  listAllNoteDirectories,
+  getNoteDirectoryByRelDir,
+  upsertNoteDirectoryRecord,
+  deleteNoteDirectoriesByRelDirs,
+  renameNoteDirectoryInCatalog,
   upsertNoteRecord,
   deleteNoteRecord,
   deleteNotesByRelPaths,
@@ -93,6 +110,18 @@ export {
   listLegacySessionNotes,
   listLegacyProjectNotes
 } from "./notes/catalogNotes";
+export {
+  loadNoteArchiveMap,
+  getNoteArchivedAtMs,
+  archiveNotes,
+  unarchiveNotes,
+  loadNoteDirArchiveMap,
+  getNoteDirArchivedAtMs,
+  archiveNoteDirectories,
+  unarchiveNoteDirectories,
+  unarchiveNotesWithAncestors,
+  unarchiveAncestorNoteDirsIfArchived
+} from "./notes/archive";
 export { NotesStore } from "./notes/store";
 export type { ImportNotesResult } from "./notes/store";
 export { reconcileNotesIndex, migrateLegacyNotesToDisk } from "./notes/reconcile";

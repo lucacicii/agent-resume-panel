@@ -16,10 +16,12 @@ Languages: [English](#english) | [简体中文](#简体中文)
 
 1. Open the **Notes** sidebar view.  
 2. Create a note from a session or project context menu, or from the Notes view.  
-3. Edit Markdown in the editor; insert / paste images as attachments when supported.  
-4. Rename, delete, copy path, or open the notes folder from the context menu.  
-5. **Import** existing Markdown into the notes system when available from commands/menus.  
-6. **Refresh** after external file changes.
+3. Organize notes with custom nested folders (**New Folder…**, **Rename Folder**, **Delete Folder**) under **Library**, **Projects**, or **Sessions**.  
+4. Edit Markdown in the editor; insert / paste images as attachments when supported.  
+5. **Archive / Unarchive** individual notes or folders (project, session, or custom subdirectories) without deleting files on disk; creating or restoring a note inside an archived folder automatically restores the folder while keeping older archived items archived.  
+6. Rename, move, delete, copy path, or open the notes folder from the context menu.  
+7. **Import** existing Markdown into the notes system when available from commands/menus.  
+8. **Refresh** after external file changes.
 
 ### Attachments
 
@@ -49,10 +51,12 @@ Languages: [English](#english) | [简体中文](#简体中文)
 
 1. 打开 **Notes** 侧边栏。  
 2. 从会话 / 项目右键或 Notes 视图新建笔记。  
-3. 在编辑器中写 Markdown；支持时插入 / 粘贴图片附件。  
-4. 右键可重命名、删除、复制路径、打开笔记文件夹。  
-5. 需要时 **导入** 已有 Markdown。  
-6. 外部改文件后 **Refresh**。
+3. 可在 **笔记库 / 项目 / 会话** 下新建、重命名或删除嵌套子目录，分类整理笔记。  
+4. 在编辑器中写 Markdown；支持时插入 / 粘贴图片附件。  
+5. 支持非破坏性**归档 / 取消归档**单篇笔记与目录（项目目录、会话目录或自定义子目录），磁盘文件不会被删除；向已归档目录新建或恢复笔记时会自动恢复该目录，旧归档笔记仍保持归档。  
+6. 右键可重命名、移动、删除、复制路径、打开笔记文件夹。  
+7. 需要时 **导入** 已有 Markdown。  
+8. 外部改文件后 **Refresh**。
 
 ### 附件
 

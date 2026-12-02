@@ -75,15 +75,19 @@ import { GtdStatus, GTD_STATUSES } from "./catalog/gtd";
 import { GtdTreeProvider, gtdStatusLabel } from "./gtd/gtdTree";
 import { SessionGtdStore } from "./gtd/sessionGtdStore";
 import {
+  archiveNoteCommand,
+  archiveNoteFolderCommand,
   clearNotesFilterCommand,
   copyNotePathCommand,
   deleteNoteCommand,
+  deleteNoteFolderCommand,
   deleteProjectNoteCommand,
   deleteSessionNoteCommand,
   filterNotesCommand,
   importNotesCommand,
   insertNoteImageCommand,
   moveNoteCommand,
+  newNoteFolderCommand,
   newNoteFromNotesViewCommand,
   newProjectNoteCommand,
   newSessionNoteCommand,
@@ -92,8 +96,11 @@ import {
   openProjectNoteCommand,
   openSessionNoteCommand,
   renameNoteCommand,
+  renameNoteFolderCommand,
   revealNoteInOsCommand,
-  setNoteGtdStatusCommand
+  setNoteGtdStatusCommand,
+  unarchiveNoteCommand,
+  unarchiveNoteFolderCommand
 } from "./notes/noteCommands";
 import { ensureCatalogSchema } from "./catalog/db";
 import { NotesStore } from "./notes/notesStore";
@@ -776,6 +783,48 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
         return;
       }
       void moveNoteCommand(notesStore, tree, notesTree, node, () => refreshNotesUi(tree));
+    }),
+    ...menuCommand("agentResume.archiveNote", (node?: unknown) => {
+      if (!notesStore || !notesTree) {
+        return;
+      }
+      void archiveNoteCommand(notesStore, notesTree, node, () => refreshNotesUi(tree));
+    }),
+    ...menuCommand("agentResume.unarchiveNote", (node?: unknown) => {
+      if (!notesStore || !notesTree) {
+        return;
+      }
+      void unarchiveNoteCommand(notesStore, notesTree, node, () => refreshNotesUi(tree));
+    }),
+    ...menuCommand("agentResume.archiveNoteFolder", (node?: unknown) => {
+      if (!notesStore || !notesTree) {
+        return;
+      }
+      void archiveNoteFolderCommand(notesStore, notesTree, node, () => refreshNotesUi(tree));
+    }),
+    ...menuCommand("agentResume.unarchiveNoteFolder", (node?: unknown) => {
+      if (!notesStore || !notesTree) {
+        return;
+      }
+      void unarchiveNoteFolderCommand(notesStore, notesTree, node, () => refreshNotesUi(tree));
+    }),
+    ...menuCommand("agentResume.newNoteFolder", (node?: unknown) => {
+      if (!notesStore || !notesTree) {
+        return;
+      }
+      void newNoteFolderCommand(notesStore, tree, notesTree, node, () => refreshNotesUi(tree));
+    }),
+    ...menuCommand("agentResume.renameNoteFolder", (node?: unknown) => {
+      if (!notesStore || !notesTree) {
+        return;
+      }
+      void renameNoteFolderCommand(notesStore, notesTree, node, () => refreshNotesUi(tree));
+    }),
+    ...menuCommand("agentResume.deleteNoteFolder", (node?: unknown) => {
+      if (!notesStore || !notesTree) {
+        return;
+      }
+      void deleteNoteFolderCommand(notesStore, notesTree, node, () => refreshNotesUi(tree));
     }),
     ...menuCommand("agentResume.importNotes", (node?: unknown) => {
       if (!notesStore || !notesTree) {
@@ -1775,6 +1824,8 @@ function refreshNotesUi(tree: SessionTreeProvider, reload = false): void {
     tree.refresh();
     gtdTree?.refresh();
     notesTree?.refresh();
+    scheduleUnifiedSearchIndexSync(() => notifySearchPanelIndexUpdated(), 400);
+    await refreshSessionSearchPanel();
   };
   void run();
 }

@@ -101,49 +101,99 @@ function patchManifest() {
   const notesContextEntries = [
     {
       command: "agentResume.openNote",
-      when: "view == agentResume.notes && viewItem == agentResume.notes.note",
+      when: "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "inline@1"
     },
     {
+      command: "agentResume.unarchiveNote",
+      when: "view == agentResume.notes && viewItem == agentResume.notes.note.archived",
+      group: "inline@2"
+    },
+    {
       command: "agentResume.setNoteGtdStatus",
-      when: "view == agentResume.notes && viewItem == agentResume.notes.note",
+      when: "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@1"
     },
     {
       command: "agentResume.renameNote",
-      when: "view == agentResume.notes && viewItem == agentResume.notes.note",
+      when: "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@2"
     },
     {
-      command: "agentResume.deleteNote",
+      command: "agentResume.archiveNote",
       when: "view == agentResume.notes && viewItem == agentResume.notes.note",
+      group: "1_notes@2a"
+    },
+    {
+      command: "agentResume.unarchiveNote",
+      when: "view == agentResume.notes && viewItem == agentResume.notes.note.archived",
+      group: "1_notes@2a"
+    },
+    {
+      command: "agentResume.deleteNote",
+      when: "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@3"
     },
     {
       command: "agentResume.revealNoteInOS",
-      when: "view == agentResume.notes && viewItem == agentResume.notes.note",
+      when: "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@4"
     },
     {
       command: "agentResume.copyNotePath",
-      when: "view == agentResume.notes && viewItem == agentResume.notes.note",
+      when: "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@5"
     },
     {
       command: "agentResume.sendNoteToHerdr",
-      when: "view == agentResume.notes && viewItem == agentResume.notes.note",
+      when: "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@6"
     },
     {
       command: "agentResume.newNote",
       when:
-        "view == agentResume.notes && (viewItem == agentResume.notes.project || viewItem == agentResume.notes.session)",
+        "view == agentResume.notes && (viewItem == agentResume.notes.libraryRoot || viewItem == agentResume.notes.project || viewItem == agentResume.notes.session || viewItem == agentResume.notes.folder)",
       group: "inline@1"
+    },
+    {
+      command: "agentResume.newNoteFolder",
+      when:
+        "view == agentResume.notes && (viewItem == agentResume.notes.libraryRoot || viewItem == agentResume.notes.project || viewItem == agentResume.notes.session || viewItem == agentResume.notes.folder)",
+      group: "inline@2"
+    },
+    {
+      command: "agentResume.unarchiveNoteFolder",
+      when:
+        "view == agentResume.notes && (viewItem == agentResume.notes.project.archived || viewItem == agentResume.notes.session.archived || viewItem == agentResume.notes.folder.archived)",
+      group: "inline@1"
+    },
+    {
+      command: "agentResume.renameNoteFolder",
+      when: "view == agentResume.notes && viewItem == agentResume.notes.folder",
+      group: "1_notes@folder1"
+    },
+    {
+      command: "agentResume.archiveNoteFolder",
+      when:
+        "view == agentResume.notes && (viewItem == agentResume.notes.project || viewItem == agentResume.notes.session || viewItem == agentResume.notes.folder)",
+      group: "1_notes@folder2"
+    },
+    {
+      command: "agentResume.unarchiveNoteFolder",
+      when:
+        "view == agentResume.notes && (viewItem == agentResume.notes.project.archived || viewItem == agentResume.notes.session.archived || viewItem == agentResume.notes.folder.archived)",
+      group: "1_notes@folder2"
+    },
+    {
+      command: "agentResume.deleteNoteFolder",
+      when:
+        "view == agentResume.notes && (viewItem == agentResume.notes.folder || viewItem == agentResume.notes.folder.archived)",
+      group: "1_notes@folder3"
     },
     {
       command: "agentResume.importNotes",
       when:
-        "view == agentResume.notes && (viewItem == agentResume.notes.project || viewItem == agentResume.notes.session || viewItem == agentResume.notes.note)",
+        "view == agentResume.notes && (viewItem == agentResume.notes.libraryRoot || viewItem == agentResume.notes.project || viewItem == agentResume.notes.session || viewItem == agentResume.notes.folder || viewItem == agentResume.notes.note)",
       group: "1_notes@import"
     }
   ];
@@ -152,6 +202,7 @@ function patchManifest() {
     { command: "agentResume.filterNotes", when: "view == agentResume.notes", group: "navigation@0" },
     { command: "agentResume.clearNotesFilter", when: "view == agentResume.notes", group: "navigation@1" },
     { command: "agentResume.newNote", when: "view == agentResume.notes", group: "navigation@2" },
+    { command: "agentResume.newNoteFolder", when: "view == agentResume.notes", group: "navigation@2b" },
     { command: "agentResume.importNotes", when: "view == agentResume.notes", group: "navigation@3" },
     { command: "agentResume.refreshNotes", when: "view == agentResume.notes", group: "navigation@4" },
     { command: "agentResume.openNotesFolder", when: "view == agentResume.notes", group: "navigation@5" }

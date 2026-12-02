@@ -153,14 +153,20 @@ test("probeMcpStdioServer verifies live MCP handshake and tools list", async () 
   });
   assert.equal(res.ok, true, res.error);
   assert.deepEqual([...res.tools].sort(), [
+    "archive_note",
+    "archive_note_directory",
     "archive_project",
     "archive_session",
+    "create_note_directory",
     "get_session",
+    "list_note_directories",
     "list_notes",
     "list_projects",
     "list_sessions",
     "read_note",
     "search_agent_resume",
+    "unarchive_note",
+    "unarchive_note_directory",
     "unarchive_project",
     "unarchive_session"
   ]);

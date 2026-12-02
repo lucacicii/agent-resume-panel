@@ -10,7 +10,7 @@ import { GtdTreeProvider, gtdStatusLabel } from "../gtd/gtdTree";
 import { GTD_STATUSES, type GtdStatus } from "../catalog/gtd";
 import { SessionTreeProvider } from "../tree/sessionTree";
 import { noteAssetsDirName } from "./noteNaming";
-import { NoteOwner } from "./notesPaths";
+import { NoteOwner, ownerRelDir, validateNoteDirName } from "./notesPaths";
 import { NotesStore } from "./notesStore";
 import { NotesTreeProvider, NotesTreeNode } from "./notesTree";
 
@@ -48,7 +48,9 @@ export async function openSessionNoteCommand(
     return;
   }
 
-  const notes = await notesStore.listSessionNotes(session);
+  const notes = (await notesStore.listSessionNotes(session)).filter(
+    (n) => n.archivedAtMs === undefined
+  );
   if (!notes.length) {
     const created = await notesStore.createSessionNote(session);
     await openNoteRecord(notesStore, created);
@@ -86,7 +88,9 @@ export async function openProjectNoteCommand(
     return;
   }
 
-  const notes = await notesStore.listProjectNotes(projectPath);
+  const notes = (await notesStore.listProjectNotes(projectPath)).filter(
+    (n) => n.archivedAtMs === undefined
+  );
   if (!notes.length) {
     const created = await notesStore.createProjectNote(projectPath);
     await openNoteRecord(notesStore, created);
@@ -176,6 +180,12 @@ export async function newNoteFromNotesViewCommand(
       onChanged?.();
       return;
     }
+    if (n.kind === "folder") {
+      const created = await notesStore.createNoteInDir(n.dir.relDir);
+      await openNoteRecord(notesStore, created);
+      onChanged?.();
+      return;
+    }
   }
 
   const choice = await vscode.window.showQuickPick(
@@ -237,8 +247,8 @@ export async function importNotesCommand(
   node: unknown,
   onChanged?: () => void
 ): Promise<void> {
-  const owner = await resolveNoteOwnerForCommand(tree, notesTree, node);
-  if (!owner) {
+  const targetDir = await resolveNoteImportTarget(notesStore, tree, node);
+  if (!targetDir) {
     return;
   }
 
@@ -278,7 +288,10 @@ export async function importNotesCommand(
     return;
   }
 
-  const result = await notesStore.importMarkdownFiles(owner, sourcePaths);
+  const result =
+    "relDir" in targetDir
+      ? await notesStore.importMarkdownFilesToDir(targetDir.relDir, sourcePaths)
+      : await notesStore.importMarkdownFiles(targetDir, sourcePaths);
   onChanged?.();
 
   if (result.imported > 0 && result.errors.length === 0) {
@@ -291,13 +304,14 @@ export async function importNotesCommand(
     const detail = result.errors[0] ? ` ${result.errors[0]}` : "";
     vscode.window.showErrorMessage(t("notification.importNotesFailed") + detail);
   }
+  void notesTree;
 }
 
-async function resolveNoteOwnerForCommand(
+async function resolveNoteImportTarget(
+  notesStore: NotesStore,
   tree: SessionTreeProvider,
-  notesTree: NotesTreeProvider,
   node: unknown
-): Promise<NoteOwner | undefined> {
+): Promise<NoteOwner | { relDir: string } | undefined> {
   if (node && typeof node === "object" && "kind" in node) {
     const n = node as NotesTreeNode;
     if (n.kind === "libraryRoot") {
@@ -314,71 +328,15 @@ async function resolveNoteOwnerForCommand(
         projectPath: n.projectPath
       };
     }
+    if (n.kind === "folder") {
+      return { relDir: n.dir.relDir };
+    }
     if (n.kind === "note") {
-      const note = n.note;
-      if (note.scope === "library") {
-        return { scope: "library" };
-      }
-      if (note.scope === "project" && note.projectPath) {
-        return { scope: "project", projectPath: note.projectPath };
-      }
-      if (note.scope === "session" && note.provider && note.agentSessionId) {
-        return {
-          scope: "session",
-          provider: note.provider as AgentSession["provider"],
-          sessionId: note.agentSessionId,
-          projectPath: note.projectPath
-        };
-      }
+      return { relDir: n.note.relDir };
     }
   }
 
-  const choice = await vscode.window.showQuickPick(
-    [
-      { label: t("dialog.newNoteKindLibrary"), noteKind: "library" as const },
-      { label: t("dialog.newNoteKindProject"), noteKind: "project" as const },
-      { label: t("dialog.newNoteKindSession"), noteKind: "session" as const }
-    ],
-    { title: t("dialog.importNotesTitle") }
-  );
-  if (!choice) {
-    return undefined;
-  }
-
-  if (choice.noteKind === "library") {
-    return { scope: "library" };
-  }
-
-  if (choice.noteKind === "project") {
-    const projects = [...new Set(tree.getSessions().map((s) => s.projectPath).filter(Boolean))];
-    const picked = await vscode.window.showQuickPick(
-      projects.map((p) => ({ label: tree.getProjectDisplayName(p), description: p, path: p })),
-      { title: t("dialog.pickProjectForNote"), placeHolder: t("dialog.pickNotePlaceholder") }
-    );
-    if (!picked) {
-      return undefined;
-    }
-    return { scope: "project", projectPath: picked.path };
-  }
-
-  const sessions = tree.getSessions();
-  const picked = await vscode.window.showQuickPick(
-    sessions.map((s) => ({
-      label: s.title,
-      description: `${s.provider} · ${tree.getProjectDisplayName(s.projectPath)}`,
-      session: s
-    })),
-    { title: t("dialog.pickSessionForNote"), placeHolder: t("dialog.pickNotePlaceholder") }
-  );
-  if (!picked) {
-    return undefined;
-  }
-  return {
-    scope: "session",
-    provider: picked.session.provider,
-    sessionId: picked.session.id,
-    projectPath: picked.session.projectPath
-  };
+  return pickNoteDestination(notesStore, tree, t("dialog.importNotesTitle"));
 }
 
 export async function setNoteGtdStatusCommand(
@@ -437,25 +395,28 @@ export async function moveNoteCommand(
     return;
   }
 
-  const owner = await pickNoteOwnerTarget(tree);
-  if (!owner) {
+  const target = await pickNoteDestination(notesStore, tree, t("dialog.moveNoteTitle"));
+  if (!target) {
     return;
   }
 
-  const updated = await notesStore.moveNote(note.noteId, owner);
+  const updated = await notesStore.moveNote(note.noteId, target);
   await openNoteRecord(notesStore, updated);
   onChanged?.();
   void notesTree;
 }
 
-async function pickNoteOwnerTarget(tree: SessionTreeProvider): Promise<NoteOwner | undefined> {
+async function pickNoteOwnerTarget(
+  tree: SessionTreeProvider,
+  title: string
+): Promise<NoteOwner | undefined> {
   const choice = await vscode.window.showQuickPick(
     [
       { label: t("dialog.newNoteKindLibrary"), noteKind: "library" as const },
       { label: t("dialog.newNoteKindProject"), noteKind: "project" as const },
       { label: t("dialog.newNoteKindSession"), noteKind: "session" as const }
     ],
-    { title: t("dialog.moveNoteTitle") }
+    { title }
   );
   if (!choice) {
     return undefined;
@@ -492,6 +453,242 @@ async function pickNoteOwnerTarget(tree: SessionTreeProvider): Promise<NoteOwner
     sessionId: picked.session.id,
     projectPath: picked.session.projectPath
   };
+}
+
+async function pickNoteDestination(
+  notesStore: NotesStore,
+  tree: SessionTreeProvider,
+  title: string
+): Promise<NoteOwner | { relDir: string } | undefined> {
+  const owner = await pickNoteOwnerTarget(tree, title);
+  if (!owner) {
+    return undefined;
+  }
+  const ownerRootRel = ownerRelDir(owner);
+  const subdirs = notesStore
+    .getAllDirectories()
+    .filter((d) => d.ownerRelDir === ownerRootRel && d.parentRelDir !== undefined && d.archivedAtMs === undefined)
+    .sort((a, b) => a.relDir.localeCompare(b.relDir));
+  if (subdirs.length === 0) {
+    return owner;
+  }
+  const pickedDir = await vscode.window.showQuickPick<
+    { label: string; description?: string; relDir?: string }
+  >(
+    [
+      { label: t("dialog.noteFolderRootOption"), description: ownerRootRel },
+      ...subdirs.map((d) => ({
+        label: d.relDir.slice(ownerRootRel.length + 1),
+        description: d.relDir,
+        relDir: d.relDir
+      }))
+    ],
+    { title: t("dialog.pickNoteFolderTitle"), placeHolder: t("dialog.pickNoteFolderPlaceholder") }
+  );
+  if (!pickedDir) {
+    return undefined;
+  }
+  return pickedDir.relDir ? { relDir: pickedDir.relDir } : owner;
+}
+
+export async function archiveNoteCommand(
+  notesStore: NotesStore,
+  notesTree: NotesTreeProvider | undefined,
+  node: unknown,
+  onChanged?: () => void
+): Promise<void> {
+  const record = notesTree?.getNoteFromNode(node);
+  if (!record) {
+    return;
+  }
+  await notesStore.archiveNotes([record.noteId]);
+  onChanged?.();
+  vscode.window.showInformationMessage(t("notification.noteArchived"));
+}
+
+export async function unarchiveNoteCommand(
+  notesStore: NotesStore,
+  notesTree: NotesTreeProvider | undefined,
+  node: unknown,
+  onChanged?: () => void
+): Promise<void> {
+  const record = notesTree?.getNoteFromNode(node);
+  if (!record) {
+    return;
+  }
+  await notesStore.unarchiveNotes([record.noteId]);
+  onChanged?.();
+  vscode.window.showInformationMessage(t("notification.noteUnarchived"));
+}
+
+export async function archiveNoteFolderCommand(
+  notesStore: NotesStore,
+  notesTree: NotesTreeProvider | undefined,
+  node: unknown,
+  onChanged?: () => void
+): Promise<void> {
+  const dir = notesTree?.getDirectoryFromNode(node);
+  if (!dir) {
+    return;
+  }
+  const activeNotes = notesStore
+    .getAllNotes()
+    .filter(
+      (n) =>
+        n.archivedAtMs === undefined &&
+        (n.relDir === dir.relDir || n.relDir.startsWith(`${dir.relDir}/`))
+    );
+  const archiveButton = t("dialog.buttonArchive");
+  const confirm = await vscode.window.showWarningMessage(
+    t("dialog.archiveNoteFolderConfirm", dir.name, String(activeNotes.length)),
+    { modal: true },
+    archiveButton
+  );
+  if (confirm !== archiveButton) {
+    return;
+  }
+  await notesStore.archiveDirectory(dir.relDir);
+  onChanged?.();
+  vscode.window.showInformationMessage(t("notification.noteFolderArchived"));
+}
+
+export async function unarchiveNoteFolderCommand(
+  notesStore: NotesStore,
+  notesTree: NotesTreeProvider | undefined,
+  node: unknown,
+  onChanged?: () => void
+): Promise<void> {
+  const dir = notesTree?.getDirectoryFromNode(node);
+  if (!dir) {
+    return;
+  }
+  await notesStore.unarchiveDirectory(dir.relDir);
+  onChanged?.();
+  vscode.window.showInformationMessage(t("notification.noteFolderUnarchived"));
+}
+
+export async function newNoteFolderCommand(
+  notesStore: NotesStore,
+  tree: SessionTreeProvider,
+  notesTree: NotesTreeProvider | undefined,
+  node: unknown,
+  onChanged?: () => void
+): Promise<void> {
+  let parent: NoteOwner | { relDir: string } | undefined;
+  if (node && typeof node === "object" && "kind" in node) {
+    const n = node as NotesTreeNode;
+    if (n.kind === "libraryRoot") {
+      parent = { scope: "library" };
+    } else if (n.kind === "project") {
+      parent = { scope: "project", projectPath: n.projectPath };
+    } else if (n.kind === "session") {
+      parent = {
+        scope: "session",
+        provider: n.provider as AgentSession["provider"],
+        sessionId: n.sessionId,
+        projectPath: n.projectPath
+      };
+    } else if (n.kind === "folder") {
+      parent = { relDir: n.dir.relDir };
+    } else if (n.kind === "note") {
+      parent = { relDir: n.note.relDir };
+    }
+  }
+  if (!parent) {
+    parent = await pickNoteDestination(notesStore, tree, t("dialog.newNoteFolderParentTitle"));
+  }
+  if (!parent) {
+    return;
+  }
+
+  const folderName = await vscode.window.showInputBox({
+    title: t("dialog.newNoteFolderTitle"),
+    prompt: t("dialog.newNoteFolderPrompt"),
+    validateInput: (input) => {
+      try {
+        validateNoteDirName(input);
+        return undefined;
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
+    }
+  });
+  if (folderName === undefined) {
+    return;
+  }
+
+  try {
+    const created = await notesStore.createDirectory(parent, folderName);
+    onChanged?.();
+    vscode.window.showInformationMessage(t("notification.noteFolderCreated", created.name));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    vscode.window.showErrorMessage(t("notification.noteFolderActionFailed", message));
+  }
+  void notesTree;
+}
+
+export async function renameNoteFolderCommand(
+  notesStore: NotesStore,
+  notesTree: NotesTreeProvider | undefined,
+  node: unknown,
+  onChanged?: () => void
+): Promise<void> {
+  const dir = notesTree?.getDirectoryFromNode(node);
+  if (!dir || dir.isOwnerRoot) {
+    return;
+  }
+
+  const value = await vscode.window.showInputBox({
+    title: t("dialog.renameNoteFolderTitle"),
+    prompt: t("dialog.renameNoteFolderPrompt"),
+    value: dir.name,
+    validateInput: (input) => {
+      try {
+        validateNoteDirName(input);
+        return undefined;
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
+    }
+  });
+  if (value === undefined) {
+    return;
+  }
+
+  try {
+    const updated = await notesStore.renameDirectory(dir.relDir, value);
+    onChanged?.();
+    vscode.window.showInformationMessage(t("notification.noteFolderRenamed", updated.name));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    vscode.window.showErrorMessage(t("notification.noteFolderActionFailed", message));
+  }
+}
+
+export async function deleteNoteFolderCommand(
+  notesStore: NotesStore,
+  notesTree: NotesTreeProvider | undefined,
+  node: unknown,
+  onChanged?: () => void
+): Promise<void> {
+  const dir = notesTree?.getDirectoryFromNode(node);
+  if (!dir || dir.isOwnerRoot) {
+    return;
+  }
+
+  const confirm = await vscode.window.showWarningMessage(
+    t("dialog.deleteNoteFolderConfirm", dir.name),
+    { modal: true },
+    t("dialog.deleteNoteFolderButton")
+  );
+  if (confirm !== t("dialog.deleteNoteFolderButton")) {
+    return;
+  }
+
+  await notesStore.deleteDirectory(dir.relDir);
+  onChanged?.();
+  vscode.window.showInformationMessage(t("notification.noteFolderDeleted"));
 }
 
 export async function deleteNoteCommand(
