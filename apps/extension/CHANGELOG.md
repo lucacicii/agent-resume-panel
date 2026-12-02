@@ -8,6 +8,18 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.26.0]
+
+#### 新增
+
+- **会话管理器分页**：将会话管理器由滚动无限加载升级为标准分页视图，支持首页/上一页/页码/下一页/末页跳转、每页条数切换（`20 / 50 / 100 / 200`，默认 `50`）、跨页保留已勾选会话，以及在 Resync / 切换归档范围 / 归档操作后保留当前搜索词、筛选条件与页码。
+- **ACP 对话文件链接导航**：支持在 ACP Chat 回复与工具调用记录中点击文件、行号、列号或行范围直接跳转到编辑器对应位置（工作区外路径在系统文件管理器中定位）。
+- **本地 MCP 归档与恢复工具**：新增 `archive_session`、`unarchive_session`、`archive_project`、`unarchive_project` 4 个可逆归档工具，为 `list_sessions` 与 `list_projects` 增加 `archiveScope` 参数，并监听 `catalog.db` 外部归档变更以自动刷新面板。
+
+#### 改进
+
+- **「搜索会话」秒开优化**：打开「搜索会话」时不再在创建 Webview 前同步阻塞全量 `refresh`，改为立即弹出面板并并行预热首屏数据，后台异步执行 catalog 刷新与索引同步。
+
 ### [2.25.0]
 
 #### 新增
@@ -684,6 +696,18 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.26.0]
+
+#### Added
+
+- **Session Manager Pagination**: Upgraded Session Manager from infinite scroll to classic pagination with first/prev/page-number/next/last navigation, configurable page size (`20 / 50 / 100 / 200`, default `50`), cross-page selection persistence, and preservation of active search/filter/page state across resync, archive-scope switches, and archive actions.
+- **ACP Chat File Navigation**: Click file paths (including line, column, and line-range references) in ACP Chat messages and tool-call locations to jump directly to the target line in the editor (or reveal in OS file explorer when outside the workspace).
+- **Local MCP Archive/Unarchive Tools**: Added reversible `archive_session`, `unarchive_session`, `archive_project`, and `unarchive_project` MCP tools, `archiveScope` filtering on `list_sessions` and `list_projects`, and automatic UI refresh when external `catalog.db` archive changes occur.
+
+#### Improved
+
+- **Faster "Search Sessions" Panel Startup**: Removed blocking full `refresh` before creating the Search Sessions Webview and preloaded the initial search payload in parallel while the Webview boots, deferring catalog refresh to the background.
 
 ### [2.25.0]
 
