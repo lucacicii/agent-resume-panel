@@ -8,6 +8,18 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.29.0]
+
+#### 新增
+
+- **GTD Tab 统一展示已打标笔记与会话**：GTD 侧边栏（Webview 与原生 Tree 视图）现已同时聚合显示未归档的 GTD 笔记与 CLI 会话，按更新时间倒序混排并支持「仅当前项目」过滤，且支持直接在 GTD 视图打开或右键管理笔记。
+- **`@完成` 一键清除 GTD 状态**：在 `@完成`（`done`）分组行悬停操作与右键菜单新增「清除 `@完成` GTD 状态」，带二次确认弹窗（不删除会话或笔记本身），一键清理当前范围下所有 `@完成` 会话与笔记。
+- **本地 MCP GTD 读写工具**：新增 `set_session_gtd_status`、`clear_session_gtd_status`、`set_note_gtd_status`、`clear_note_gtd_status` 4 个工具，支持单条/批量设置与清除 GTD 状态（含按 `status` 如 `done` 批量清理），并自动同步 `search_index.db`。
+
+#### 改进
+
+- **GTD 状态全语言翻译补全**：为简体中文（`@收集箱` / `@下一步` / `@等待中` / `@以后再说` / `@参考资料` / `@完成`）与日文（`@インボックス` / `@次の行動` / `@待機中` / `@いつかやる` / `@参考資料` / `@完了`）补全全部 GTD 状态标签翻译。
+
 ### [2.28.0]
 
 #### 改进
@@ -729,6 +741,18 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.29.0]
+
+#### Added
+
+- **Unified GTD Sessions & Notes View**: The **GTD** sidebar tab (both Webview and native TreeView) now displays active GTD-tagged Markdown notes alongside CLI sessions, sorted together by last updated timestamp, respecting the **Current Project** filter, and supporting direct note opening and context-menu actions.
+- **One-Click Clear `@done` GTD Status**: Added a **Clear `@done` GTD Status** action (inline hover button + context menu) on the `@done` bucket with a modal confirmation, clearing `@done` tags across both sessions and notes in the active scope without deleting any files or transcripts.
+- **Local MCP GTD Mutation Tools**: Added `set_session_gtd_status`, `clear_session_gtd_status`, `set_note_gtd_status`, and `clear_note_gtd_status` (supporting single, batched, and bulk-by-status clearing such as `status="done"`, with automatic `search_index.db` sync).
+
+#### Improved
+
+- **Complete GTD Status Translations**: Added Simplified Chinese and Japanese translations for all GTD status labels (`@inbox`, `@next`, `@waiting`, `@someday`, `@reference`, and `@done`).
 
 ### [2.28.0]
 
