@@ -274,6 +274,7 @@ export function getSidebarPanelUiStrings(): Record<string, string> {
     unarchiveProject: t("menu.project.unarchiveProject"),
     gtdEmpty: t("tree.gtd.noTaggedSessions"),
     gtdEmptyHint: t("tree.gtd.noTaggedSessionsDescription"),
+    clearDoneGtdStatus: t("menu.gtd.clearDone"),
     notesLibrary: t("tree.notes.libraryRoot"),
     notesProjects: t("tree.notes.projectsRoot"),
     notesSessions: t("tree.notes.sessionsRoot"),

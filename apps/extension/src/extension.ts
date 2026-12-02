@@ -287,7 +287,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
   projectAliasStore = new ProjectAliasStore(catalogDbPath);
   sessionGtdStore = new SessionGtdStore(catalogDbPath);
   notesStore = new NotesStore(catalogDbPath, panelHomeFromConfig(), ensureCatalogSchema);
-  gtdTree = new GtdTreeProvider(sessionGtdStore);
+  gtdTree = new GtdTreeProvider(sessionGtdStore, notesStore);
   notesTree = new NotesTreeProvider(notesStore);
   const refreshAfterAcpChange = async (): Promise<void> => {
     await refreshAcpChats(acpTree, false);
@@ -580,6 +580,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     ...menuCommand("agentResume.setSessionGtdStatus", (nodeOrSession?: unknown) =>
       setSessionGtdStatusCommand(tree, nodeOrSession)
     ),
+    ...menuCommand("agentResume.clearDoneGtdStatus", () => clearDoneGtdStatusCommand(tree)),
     ...menuCommand("agentResume.renameSession", (nodeOrSession?: unknown) =>
       renameSessionCommand(tree, nodeOrSession, context, acpTree)
     ),
@@ -1197,9 +1198,11 @@ async function refresh(tree: SessionTreeProvider, showToast: boolean): Promise<v
       }).catch(() => ({ sessions: [] as AgentSession[] }))
     ]);
     recentApiSessions = recentPage.sessions;
+    gtdTree?.setNoteSessions(noteSessions);
     notesTree?.setSessions(noteSessions);
     notesTree?.setProjectDisplayName((projectPath) => tree.getProjectDisplayName(projectPath));
     notesTree?.refresh();
+    gtdTree?.refresh();
     onDidChangeSessionsEmitter?.fire();
     backgroundAutoRename?.scheduleScan(catalog.dbPath);
     scheduleUnifiedSearchIndexSync(() => notifySearchPanelIndexUpdated(), 1200);
@@ -1209,6 +1212,7 @@ async function refresh(tree: SessionTreeProvider, showToast: boolean): Promise<v
     }
   } catch (error) {
     tree.setData([], [formatError(error)]);
+    gtdTree?.setNoteSessions([]);
     gtdTree?.setData([], [formatError(error)]);
     notesTree?.setSessions([]);
     notesTree?.refresh();
@@ -1931,6 +1935,44 @@ async function setSessionGtdStatusCommand(
   await refreshSessionSearchPanel();
   await refreshSessionManagerPanel();
   vscode.window.showInformationMessage(t("notification.gtdStatusSet", gtdStatusLabel(picked.status)));
+}
+
+async function clearDoneGtdStatusCommand(tree: SessionTreeProvider): Promise<void> {
+  if (!sessionGtdStore || !gtdTree) {
+    return;
+  }
+
+  const projectFilter = gtdTree.getProjectFilter();
+  const { sessionCount, noteCount, total } = await gtdTree.getStatusBreakdown("done");
+  if (total <= 0) {
+    return;
+  }
+
+  const clearButton = t("dialog.buttonClear");
+  const message = projectFilter
+    ? t("dialog.clearDoneGtdConfirmFiltered", total)
+    : t("dialog.clearDoneGtdConfirm", total);
+  const confirm = await vscode.window.showWarningMessage(message, { modal: true }, clearButton);
+  if (confirm !== clearButton) {
+    return;
+  }
+
+  if (sessionCount > 0) {
+    await sessionGtdStore.clearByStatus("done", projectFilter);
+  }
+  if (noteCount > 0 && notesStore) {
+    const doneNoteIds = gtdTree.getActiveNotesForStatus("done").map((note) => note.noteId);
+    if (doneNoteIds.length > 0) {
+      await notesStore.clearNotesGtdStatus(doneNoteIds);
+    }
+  }
+  gtdTree.clearStatusCache("done");
+  tree.refresh();
+  gtdTree.refresh();
+  notesTree?.refresh();
+  scheduleUnifiedSearchIndexSync(() => notifySearchPanelIndexUpdated(), 400);
+  await Promise.all([refreshSessionSearchPanel(), refreshSessionManagerPanel()]);
+  vscode.window.showInformationMessage(t("notification.gtdStatusClearedCount", total));
 }
 
 function resolveSession(tree: SessionTreeProvider, nodeOrSession: unknown): AgentSession | undefined {

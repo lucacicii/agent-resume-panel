@@ -101,7 +101,7 @@ function patchManifest() {
   const notesContextEntries = [
     {
       command: "agentResume.openNote",
-      when: "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "inline@1"
     },
     {
@@ -111,17 +111,17 @@ function patchManifest() {
     },
     {
       command: "agentResume.setNoteGtdStatus",
-      when: "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@1"
     },
     {
       command: "agentResume.renameNote",
-      when: "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@2"
     },
     {
       command: "agentResume.archiveNote",
-      when: "view == agentResume.notes && viewItem == agentResume.notes.note",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && viewItem == agentResume.notes.note",
       group: "1_notes@2a"
     },
     {
@@ -131,22 +131,22 @@ function patchManifest() {
     },
     {
       command: "agentResume.deleteNote",
-      when: "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@3"
     },
     {
       command: "agentResume.revealNoteInOS",
-      when: "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@4"
     },
     {
       command: "agentResume.copyNotePath",
-      when: "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@5"
     },
     {
       command: "agentResume.sendNoteToHerdr",
-      when: "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@6"
     },
     {
@@ -208,7 +208,21 @@ function patchManifest() {
     { command: "agentResume.openNotesFolder", when: "view == agentResume.notes", group: "navigation@5" }
   ];
 
+  const gtdContextEntries = [
+    {
+      command: "agentResume.clearDoneGtdStatus",
+      when: "view == agentResume.gtd && viewItem == agentResume.gtdStatus.done",
+      group: "inline@1"
+    },
+    {
+      command: "agentResume.clearDoneGtdStatus",
+      when: "view == agentResume.gtd && viewItem == agentResume.gtdStatus.done",
+      group: "1_gtd@1"
+    }
+  ];
+
   pkg.contributes.menus["view/item/context"] = [
+    ...expandBlock(gtdContextEntries),
     ...expandBlock(notesContextEntries),
     ...expandBlock(sessionBlocks.sessionMenuPrefix),
     ...expandBlock(sessionBlocks.mainSessionMenu),

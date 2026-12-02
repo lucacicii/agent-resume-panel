@@ -5,6 +5,7 @@ import type { AgentProvider, AgentSession } from "../catalog/types";
 import { sessionGtdKey } from "../gtd/store";
 import {
   clearNoteGtdStatus as clearCatalogNoteGtdStatus,
+  clearNotesGtdStatus as clearCatalogNotesGtdStatus,
   setNoteGtdStatus as setCatalogNoteGtdStatus
 } from "./gtd";
 import {
@@ -366,6 +367,15 @@ export class NotesStore {
     }
     this.cachedNotes = this.cachedNotes.map((note) => note.noteId === noteId ? updated : note);
     return updated;
+  }
+
+  async clearNotesGtdStatus(noteIds: readonly string[]): Promise<number> {
+    if (!noteIds.length) {
+      return 0;
+    }
+    const cleared = await clearCatalogNotesGtdStatus(this.dbPath, noteIds);
+    await this.refreshCachedNotes(noteIds);
+    return cleared;
   }
 
   /** Mark notes archived. Re-archiving just refreshes the archive timestamp. */

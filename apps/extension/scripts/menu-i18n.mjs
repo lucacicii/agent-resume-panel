@@ -20,6 +20,7 @@ export const CONTEXT_MENU_COMMAND_SPECS = [
   { base: "agentResume.unarchiveSession", key: "menu.session.unarchiveSession" },
   { base: "agentResume.autoRenameSession", key: "menu.session.autoRenameSession" },
   { base: "agentResume.setSessionGtdStatus", key: "menu.session.setGtdStatus" },
+  { base: "agentResume.clearDoneGtdStatus", key: "menu.gtd.clearDone", icon: "$(clear-all)" },
   { base: "agentResume.openSessionNote", key: "menu.session.openNote" },
   { base: "agentResume.deleteSessionNote", key: "menu.session.deleteNote" },
   { base: "agentResume.openProjectNote", key: "menu.project.openNote" },

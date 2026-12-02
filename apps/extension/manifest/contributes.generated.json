@@ -141,6 +141,18 @@
       "category": "Agent Resume"
     },
     {
+      "command": "agentResume.zh-cn.clearDoneGtdStatus",
+      "title": "清除 @完成 GTD 状态",
+      "category": "Agent Resume",
+      "icon": "$(clear-all)"
+    },
+    {
+      "command": "agentResume.ja.clearDoneGtdStatus",
+      "title": "@完了 の GTD 状態をクリア",
+      "category": "Agent Resume",
+      "icon": "$(clear-all)"
+    },
+    {
       "command": "agentResume.zh-cn.openSessionNote",
       "title": "打开笔记…",
       "category": "Agent Resume"
@@ -1150,8 +1162,38 @@
     ],
     "view/item/context": [
       {
+        "command": "agentResume.clearDoneGtdStatus",
+        "when": "view == agentResume.gtd && viewItem == agentResume.gtdStatus.done && agentResume.uiLocale == en",
+        "group": "inline@1"
+      },
+      {
+        "command": "agentResume.clearDoneGtdStatus",
+        "when": "view == agentResume.gtd && viewItem == agentResume.gtdStatus.done && agentResume.uiLocale == en",
+        "group": "1_gtd@1"
+      },
+      {
+        "command": "agentResume.zh-cn.clearDoneGtdStatus",
+        "when": "view == agentResume.gtd && viewItem == agentResume.gtdStatus.done && agentResume.uiLocale == 'zh-cn'",
+        "group": "inline@1"
+      },
+      {
+        "command": "agentResume.zh-cn.clearDoneGtdStatus",
+        "when": "view == agentResume.gtd && viewItem == agentResume.gtdStatus.done && agentResume.uiLocale == 'zh-cn'",
+        "group": "1_gtd@1"
+      },
+      {
+        "command": "agentResume.ja.clearDoneGtdStatus",
+        "when": "view == agentResume.gtd && viewItem == agentResume.gtdStatus.done && agentResume.uiLocale == 'ja'",
+        "group": "inline@1"
+      },
+      {
+        "command": "agentResume.ja.clearDoneGtdStatus",
+        "when": "view == agentResume.gtd && viewItem == agentResume.gtdStatus.done && agentResume.uiLocale == 'ja'",
+        "group": "1_gtd@1"
+      },
+      {
         "command": "agentResume.openNote",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == en",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == en",
         "group": "inline@1"
       },
       {
@@ -1161,17 +1203,17 @@
       },
       {
         "command": "agentResume.setNoteGtdStatus",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == en",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == en",
         "group": "1_notes@1"
       },
       {
         "command": "agentResume.renameNote",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == en",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == en",
         "group": "1_notes@2"
       },
       {
         "command": "agentResume.archiveNote",
-        "when": "view == agentResume.notes && viewItem == agentResume.notes.note && agentResume.uiLocale == en",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && viewItem == agentResume.notes.note && agentResume.uiLocale == en",
         "group": "1_notes@2a"
       },
       {
@@ -1181,22 +1223,22 @@
       },
       {
         "command": "agentResume.deleteNote",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == en",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == en",
         "group": "1_notes@3"
       },
       {
         "command": "agentResume.revealNoteInOS",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == en",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == en",
         "group": "1_notes@4"
       },
       {
         "command": "agentResume.copyNotePath",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == en",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == en",
         "group": "1_notes@5"
       },
       {
         "command": "agentResume.sendNoteToHerdr",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == en",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == en",
         "group": "1_notes@6"
       },
       {
@@ -1241,7 +1283,7 @@
       },
       {
         "command": "agentResume.zh-cn.openNote",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'zh-cn'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'zh-cn'",
         "group": "inline@1"
       },
       {
@@ -1251,17 +1293,17 @@
       },
       {
         "command": "agentResume.zh-cn.setNoteGtdStatus",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'zh-cn'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'zh-cn'",
         "group": "1_notes@1"
       },
       {
         "command": "agentResume.zh-cn.renameNote",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'zh-cn'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'zh-cn'",
         "group": "1_notes@2"
       },
       {
         "command": "agentResume.zh-cn.archiveNote",
-        "when": "view == agentResume.notes && viewItem == agentResume.notes.note && agentResume.uiLocale == 'zh-cn'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && viewItem == agentResume.notes.note && agentResume.uiLocale == 'zh-cn'",
         "group": "1_notes@2a"
       },
       {
@@ -1271,22 +1313,22 @@
       },
       {
         "command": "agentResume.zh-cn.deleteNote",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'zh-cn'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'zh-cn'",
         "group": "1_notes@3"
       },
       {
         "command": "agentResume.zh-cn.revealNoteInOS",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'zh-cn'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'zh-cn'",
         "group": "1_notes@4"
       },
       {
         "command": "agentResume.zh-cn.copyNotePath",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'zh-cn'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'zh-cn'",
         "group": "1_notes@5"
       },
       {
         "command": "agentResume.zh-cn.sendNoteToHerdr",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'zh-cn'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'zh-cn'",
         "group": "1_notes@6"
       },
       {
@@ -1331,7 +1373,7 @@
       },
       {
         "command": "agentResume.ja.openNote",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'ja'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'ja'",
         "group": "inline@1"
       },
       {
@@ -1341,17 +1383,17 @@
       },
       {
         "command": "agentResume.ja.setNoteGtdStatus",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'ja'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'ja'",
         "group": "1_notes@1"
       },
       {
         "command": "agentResume.ja.renameNote",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'ja'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'ja'",
         "group": "1_notes@2"
       },
       {
         "command": "agentResume.ja.archiveNote",
-        "when": "view == agentResume.notes && viewItem == agentResume.notes.note && agentResume.uiLocale == 'ja'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && viewItem == agentResume.notes.note && agentResume.uiLocale == 'ja'",
         "group": "1_notes@2a"
       },
       {
@@ -1361,22 +1403,22 @@
       },
       {
         "command": "agentResume.ja.deleteNote",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'ja'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'ja'",
         "group": "1_notes@3"
       },
       {
         "command": "agentResume.ja.revealNoteInOS",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'ja'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'ja'",
         "group": "1_notes@4"
       },
       {
         "command": "agentResume.ja.copyNotePath",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'ja'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'ja'",
         "group": "1_notes@5"
       },
       {
         "command": "agentResume.ja.sendNoteToHerdr",
-        "when": "view == agentResume.notes && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'ja'",
+        "when": "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived) && agentResume.uiLocale == 'ja'",
         "group": "1_notes@6"
       },
       {

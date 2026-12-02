@@ -74,6 +74,10 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 | `unarchive_session` | Restore archived sessions (and any archived parent project) back to active lists |
 | `archive_project` | Archive an indexed project and its sessions cleanly (auto-unarchives if a new session starts in that directory) |
 | `unarchive_project` | Restore an archived project and optionally its archived sessions (`restoreSessions`, default `true`) |
+| `set_session_gtd_status` | Set a GTD status (`inbox` / `next` / `waiting` / `someday` / `reference` / `done`) on one or more CLI sessions |
+| `clear_session_gtd_status` | Clear GTD status tags on specific sessions or in bulk by `status` (e.g. `done`, with optional `projectPath`) |
+| `set_note_gtd_status` | Set a GTD status (`inbox` / `next` / `waiting` / `someday` / `reference` / `done`) on one or more notes by `noteId` |
+| `clear_note_gtd_status` | Clear GTD status tags on specific notes (`noteId` / `noteIds`) or in bulk by `status` (e.g. `done`) |
 
 ---
 
@@ -147,3 +151,7 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 | `unarchive_session` | 取消归档指定单条或批量会话（若所属项目处于归档状态会联动恢复） |
 | `archive_project` | 归档已索引项目及其会话（后续同一目录新增会话时会自动取消项目归档） |
 | `unarchive_project` | 恢复已归档项目，并可选是否连带恢复其下已归档会话（`restoreSessions`，默认 `true`） |
+| `set_session_gtd_status` | 为单条或批量 CLI 会话设置 GTD 状态（`inbox` / `next` / `waiting` / `someday` / `reference` / `done`） |
+| `clear_session_gtd_status` | 清除指定会话的 GTD 状态，或按 `status` 批量清除（如清空 `done`，支持可选 `projectPath` 过滤） |
+| `set_note_gtd_status` | 按 `noteId` 为单篇或批量笔记设置 GTD 状态（`inbox` / `next` / `waiting` / `someday` / `reference` / `done`） |
+| `clear_note_gtd_status` | 清除指定笔记（`noteId` / `noteIds`）的 GTD 状态，或按 `status` 批量清除（如清空 `done`） |

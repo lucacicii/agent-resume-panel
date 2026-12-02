@@ -1010,6 +1010,12 @@
         "category": "Agent Resume"
       },
       {
+        "command": "agentResume.clearDoneGtdStatus",
+        "title": "Clear @done GTD Status",
+        "category": "Agent Resume",
+        "icon": "$(clear-all)"
+      },
+      {
         "command": "agentResume.openSessionNote",
         "title": "Open Note…",
         "category": "Agent Resume"

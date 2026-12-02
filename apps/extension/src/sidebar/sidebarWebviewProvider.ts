@@ -50,7 +50,7 @@ const EXPANDED_PROJECTS_KEY = "agentResume.sidebar.expandedProjects";
 const COLLAPSED_CURRENT_PARENTS_KEY = "agentResume.sidebar.collapsedCurrentParents";
 const EXPANDED_GTD_KEY = "agentResume.sidebar.expandedGtd";
 const MCP_PROMO_DISMISSED_KEY = "agentResume.sidebar.mcpPromoDismissed";
-const WEBVIEW_ASSET_VERSION = "14";
+const WEBVIEW_ASSET_VERSION = "16";
 
 const HANDOFF_SOURCE_PROVIDERS = new Set([
   "codex",
@@ -109,12 +109,16 @@ interface SidebarProjectDto {
   remaining: number;
 }
 
+type SidebarGtdItemDto =
+  | { kind: "session"; session: SidebarSessionDto }
+  | { kind: "note"; note: SidebarNoteDto };
+
 interface SidebarGtdBucketDto {
   status: GtdStatus;
   label: string;
   count: number;
   expanded: boolean;
-  items: SidebarSessionDto[];
+  items: SidebarGtdItemDto[];
   remaining: number;
 }
 
@@ -348,6 +352,12 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         await this.postState();
         return;
       }
+
+      case "clearGtdStatus":
+        if (message.status === "done") {
+          await vscode.commands.executeCommand("agentResume.clearDoneGtdStatus");
+        }
+        return;
 
       case "collapseAll":
         this.expandedProjects.clear();
@@ -969,6 +979,23 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     };
   }
 
+  private serializeNote(note: NoteRecord, archivedOverride?: boolean): SidebarNoteDto {
+    this.noteCache.set(note.noteId, note);
+    const isArchived = archivedOverride ?? note.archivedAtMs !== undefined;
+    return {
+      noteId: note.noteId,
+      filename: note.filename,
+      title: note.title ?? note.filename,
+      scope: note.scope,
+      relDir: note.relDir,
+      ...(isArchived ? { archived: true } : {}),
+      gtdStatusLabel: note.gtdStatus ? gtdStatusLabel(note.gtdStatus) : undefined,
+      updatedLabel: relativeTime(note.updatedAtMs),
+      tooltip: [note.title, note.relMdPath, note.contentPreview].filter(Boolean).join("\n"),
+      isTodolist: note.filename === "todolist.md"
+    };
+  }
+
   private async buildGtdTab() {
     const roots = await this.deps.gtdTree.getChildren();
     const warnings: string[] = [];
@@ -984,13 +1011,15 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         emptyMessage = t("tree.gtd.noTaggedSessions");
       } else if (root.kind === "status") {
         const expanded = this.expandedGtdStatuses.has(root.status);
-        const items: SidebarSessionDto[] = [];
+        const items: SidebarGtdItemDto[] = [];
         let remaining = 0;
         if (expanded && root.count > 0) {
           const children = await this.deps.gtdTree.getChildren(root);
           for (const child of children) {
             if (child.kind === "session") {
-              items.push(this.serializeSession(child.session, false));
+              items.push({ kind: "session", session: this.serializeSession(child.session, false) });
+            } else if (child.kind === "note") {
+              items.push({ kind: "note", note: this.serializeNote(child.note, false) });
             } else if (child.kind === "showMoreStatus") {
               remaining = child.remaining;
             }
@@ -1017,22 +1046,8 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     let libraryNotes: SidebarNoteDto[] = [];
     let libraryFolders: SidebarNoteFolderDto[] = [];
 
-    const serializeNote = (note: NoteRecord, archivedOverride?: boolean): SidebarNoteDto => {
-      this.noteCache.set(note.noteId, note);
-      const isArchived = archivedOverride ?? note.archivedAtMs !== undefined;
-      return {
-        noteId: note.noteId,
-        filename: note.filename,
-        title: note.title ?? note.filename,
-        scope: note.scope,
-        relDir: note.relDir,
-        ...(isArchived ? { archived: true } : {}),
-        gtdStatusLabel: note.gtdStatus ? gtdStatusLabel(note.gtdStatus) : undefined,
-        updatedLabel: relativeTime(note.updatedAtMs),
-        tooltip: [note.title, note.relMdPath, note.contentPreview].filter(Boolean).join("\n"),
-        isTodolist: note.filename === "todolist.md"
-      };
-    };
+    const serializeNote = (note: NoteRecord, archivedOverride?: boolean): SidebarNoteDto =>
+      this.serializeNote(note, archivedOverride);
 
     const serializeFolderTree = (
       folderNode: Extract<NotesTreeNode, { kind: "folder" }>

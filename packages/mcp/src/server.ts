@@ -13,6 +13,10 @@ import {
   archiveNotes,
   archiveProjectInCatalog,
   archiveSessionsInCatalog,
+  clearNotesGtdByStatus,
+  clearNotesGtdStatus,
+  clearSessionGtdByStatus,
+  clearSessionsGtdStatus,
   ensureExtensionCatalogSchema,
   findExistingCatalogSessionKeys,
   getCatalogSessionDetail,
@@ -38,6 +42,8 @@ import {
   readSessionTranscriptText,
   reconcileNotesIndex,
   resolveIndexedProjectId,
+  setNotesGtdStatus,
+  setSessionsGtdStatus,
   syncSearchIndex,
   unarchiveNoteDirectories,
   unarchiveNotesWithAncestors,
@@ -713,6 +719,29 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     }
   );
 
+  async function resolveCatalogSessions(keys: Array<{ provider: AgentProvider; id: string }>) {
+    const matched = await findExistingCatalogSessionKeys(paths.catalogDbPath, keys);
+    const matchedSet = new Set(matched.map((item) => `${item.provider}:${item.id}`));
+    const notFound = keys
+      .filter((item) => !matchedSet.has(`${item.provider}:${item.id}`))
+      .map((item) => ({ provider: item.provider, sessionId: item.id }));
+    return { matched, notFound };
+  }
+
+  async function resolveCatalogNotes(ids: readonly string[]) {
+    const existingIds: string[] = [];
+    const notFound: string[] = [];
+    for (const id of ids) {
+      const note = await getNoteById(paths.catalogDbPath, id);
+      if (note) {
+        existingIds.push(note.noteId);
+      } else {
+        notFound.push(id);
+      }
+    }
+    return { existingIds, notFound };
+  }
+
   async function runSessionArchiveMutation(
     mode: "archive" | "unarchive",
     input: {
@@ -732,11 +761,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     }
     await ensureExtensionCatalogSchema(paths.catalogDbPath);
 
-    const matched = await findExistingCatalogSessionKeys(paths.catalogDbPath, collected.keys);
-    const matchedSet = new Set(matched.map((item) => `${item.provider}:${item.id}`));
-    const notFound = collected.keys
-      .filter((item) => !matchedSet.has(`${item.provider}:${item.id}`))
-      .map((item) => ({ provider: item.provider, sessionId: item.id }));
+    const { matched, notFound } = await resolveCatalogSessions(collected.keys);
 
     const changedCount =
       matched.length === 0
@@ -1059,16 +1084,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     }
     await ensureExtensionCatalogSchema(paths.catalogDbPath);
 
-    const existingIds: string[] = [];
-    const notFound: string[] = [];
-    for (const id of collected.ids) {
-      const note = await getNoteById(paths.catalogDbPath, id);
-      if (note) {
-        existingIds.push(note.noteId);
-      } else {
-        notFound.push(id);
-      }
-    }
+    const { existingIds, notFound } = await resolveCatalogNotes(collected.ids);
 
     if (mode === "archive") {
       if (existingIds.length > 0) {
@@ -1224,6 +1240,269 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         relDir: resolved.relDir,
         unarchivedDirectories: res.unarchivedDirs,
         unarchivedNoteIds: res.unarchivedNoteIds
+      });
+    }
+  );
+
+  server.registerTool(
+    "set_session_gtd_status",
+    {
+      title: "Set Session GTD Status",
+      description:
+        "Assign a GTD status (inbox, next, waiting, someday, reference, done) to one or more CLI agent sessions without modifying native session transcripts. ACP chat sessions ('chat') are not supported.",
+      inputSchema: {
+        status: z.enum(GTD_STATUSES).describe("Target GTD status."),
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Provider for single-session update."),
+        sessionId: z.string().optional().describe("Session ID for single-session update."),
+        sessions: z
+          .array(SessionTargetSchema)
+          .max(200)
+          .optional()
+          .describe("Batch of { provider, sessionId } pairs to update (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ status, provider, sessionId, sessions }) => {
+      const collected = collectSessionTargets({ provider, sessionId, sessions });
+      if (collected.error) {
+        return errorToolResult(collected.error);
+      }
+      if (collected.keys.some((item) => item.provider === "chat")) {
+        return errorToolResult("ACP chat sessions ('chat') do not support GTD status tags.");
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const { matched, notFound } = await resolveCatalogSessions(collected.keys);
+
+      const updatedCount =
+        matched.length > 0 ? await setSessionsGtdStatus(paths.catalogDbPath, matched, status) : 0;
+      if (matched.length > 0) {
+        await syncSearchIndexIfPresent(paths);
+      }
+
+      return jsonToolResult({
+        status,
+        updatedCount,
+        matchedCount: matched.length,
+        notFound
+      });
+    }
+  );
+
+  server.registerTool(
+    "clear_session_gtd_status",
+    {
+      title: "Clear Session GTD Status",
+      description:
+        "Clear GTD status tags either on specific sessions ({ provider, sessionId } or sessions[]) or in bulk for all sessions with a given GTD status (e.g. status='done', optionally scoped to projectPath). Never deletes native sessions.",
+      inputSchema: {
+        status: z
+          .enum(GTD_STATUSES)
+          .optional()
+          .describe("Bulk-clear all sessions with this GTD status (e.g. 'done'). Mutually exclusive with session targets."),
+        projectPath: z
+          .string()
+          .optional()
+          .describe("Optional project directory filter when clearing by status."),
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Provider for single-session clear."),
+        sessionId: z.string().optional().describe("Session ID for single-session clear."),
+        sessions: z
+          .array(SessionTargetSchema)
+          .max(200)
+          .optional()
+          .describe("Batch of { provider, sessionId } pairs to clear (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ status, projectPath, provider, sessionId, sessions }) => {
+      const hasTargetInput =
+        provider !== undefined || sessionId !== undefined || (sessions !== undefined && sessions.length > 0);
+      if (status !== undefined && hasTargetInput) {
+        return errorToolResult(
+          "Provide either { status } (with optional projectPath) or { provider, sessionId } / sessions, not both."
+        );
+      }
+      if (status === undefined && projectPath?.trim()) {
+        return errorToolResult("projectPath can only be used together with status.");
+      }
+
+      if (status !== undefined) {
+        if (!(await fileExists(paths.catalogDbPath))) {
+          return errorToolResult(
+            `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+          );
+        }
+        await ensureExtensionCatalogSchema(paths.catalogDbPath);
+        const clearedCount = await clearSessionGtdByStatus(paths.catalogDbPath, status, projectPath);
+        if (clearedCount > 0) {
+          await syncSearchIndexIfPresent(paths);
+        }
+        return jsonToolResult({
+          mode: "byStatus",
+          status,
+          projectPath: projectPath?.trim() || null,
+          clearedCount
+        });
+      }
+
+      const collected = collectSessionTargets({ provider, sessionId, sessions });
+      if (collected.error) {
+        return errorToolResult(collected.error);
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const { matched, notFound } = await resolveCatalogSessions(collected.keys);
+
+      const clearedCount =
+        matched.length > 0 ? await clearSessionsGtdStatus(paths.catalogDbPath, matched) : 0;
+      if (clearedCount > 0) {
+        await syncSearchIndexIfPresent(paths);
+      }
+
+      return jsonToolResult({
+        mode: "targets",
+        clearedCount,
+        matchedCount: matched.length,
+        notFound
+      });
+    }
+  );
+
+  server.registerTool(
+    "set_note_gtd_status",
+    {
+      title: "Set Note GTD Status",
+      description:
+        "Assign a GTD status (inbox, next, waiting, someday, reference, done) to one or more Markdown notes by noteId without modifying note files on disk.",
+      inputSchema: {
+        status: z.enum(GTD_STATUSES).describe("Target GTD status."),
+        noteId: z.string().optional().describe("Single note UUID to update."),
+        noteIds: z.array(z.string()).max(200).optional().describe("Batch of note UUIDs to update (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ status, noteId, noteIds }) => {
+      const collected = collectNoteIdTargets({ noteId, noteIds });
+      if (collected.error) {
+        return errorToolResult(collected.error);
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const { existingIds, notFound } = await resolveCatalogNotes(collected.ids);
+
+      const updatedCount =
+        existingIds.length > 0 ? await setNotesGtdStatus(paths.catalogDbPath, existingIds, status) : 0;
+      if (existingIds.length > 0) {
+        await syncSearchIndexIfPresent(paths);
+      }
+
+      return jsonToolResult({
+        status,
+        updatedCount,
+        notFound
+      });
+    }
+  );
+
+  server.registerTool(
+    "clear_note_gtd_status",
+    {
+      title: "Clear Note GTD Status",
+      description:
+        "Clear GTD status tags either on specific notes (noteId / noteIds) or in bulk for all notes with a given GTD status (e.g. status='done'). Never modifies Markdown files on disk.",
+      inputSchema: {
+        status: z
+          .enum(GTD_STATUSES)
+          .optional()
+          .describe("Bulk-clear all notes with this GTD status (e.g. 'done'). Mutually exclusive with noteId/noteIds."),
+        noteId: z.string().optional().describe("Single note UUID to clear."),
+        noteIds: z.array(z.string()).max(200).optional().describe("Batch of note UUIDs to clear (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ status, noteId, noteIds }) => {
+      const hasTargetInput = noteId !== undefined || (noteIds !== undefined && noteIds.length > 0);
+      if (status !== undefined && hasTargetInput) {
+        return errorToolResult("Provide either { status } or noteId / noteIds, not both.");
+      }
+
+      if (status !== undefined) {
+        if (!(await fileExists(paths.catalogDbPath))) {
+          return errorToolResult(
+            `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+          );
+        }
+        await ensureExtensionCatalogSchema(paths.catalogDbPath);
+        const clearedCount = await clearNotesGtdByStatus(paths.catalogDbPath, status);
+        if (clearedCount > 0) {
+          await syncSearchIndexIfPresent(paths);
+        }
+        return jsonToolResult({
+          mode: "byStatus",
+          status,
+          clearedCount
+        });
+      }
+
+      const collected = collectNoteIdTargets({ noteId, noteIds });
+      if (collected.error) {
+        return errorToolResult(collected.error);
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const { existingIds, notFound } = await resolveCatalogNotes(collected.ids);
+
+      const clearedCount =
+        existingIds.length > 0 ? await clearNotesGtdStatus(paths.catalogDbPath, existingIds) : 0;
+      if (clearedCount > 0) {
+        await syncSearchIndexIfPresent(paths);
+      }
+
+      return jsonToolResult({
+        mode: "targets",
+        clearedCount,
+        matchedCount: existingIds.length,
+        notFound
       });
     }
   );

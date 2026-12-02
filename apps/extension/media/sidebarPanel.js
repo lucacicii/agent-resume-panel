@@ -112,6 +112,7 @@
       terminal: '<rect x="2" y="3" width="12" height="10" rx="1.4" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M4.5 6.2L6.8 8l-2.3 1.8M7.8 10h3.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
       filter: '<path d="M2.5 3.5h11l-4.2 4.8v4l-2.6 1.2V8.3z" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linejoin="round"/>',
       clearFilter: '<path d="M3 4h10M4.5 8h7M6 12h4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>',
+      clearAll: '<path d="M2.5 4h11M4.5 7.5h9M6.5 11h7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>',
       importIcon: '<path d="M8 2.5v7.5M5 7l3 3 3-3M3 12.5h10" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
       collapseAll: '<path d="M4 6l4-3 4 3M4 10l4 3 4-3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
       arrowUp: '<path d="M8 12V4M4.5 7.5L8 4l3.5 3.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
@@ -1616,6 +1617,38 @@
       badges.appendChild(count);
       row.appendChild(badges);
 
+      if (bucket.status === "done" && bucket.count > 0) {
+        const actionsWrap = document.createElement("div");
+        actionsWrap.className = "row-actions";
+        actionsWrap.appendChild(
+          createIconBtn(
+            "clearAll",
+            uiStrings.clearDoneGtdStatus || "Clear @done GTD Status",
+            () => vscode.postMessage({ type: "clearGtdStatus", status: "done" }),
+            "row-action-btn"
+          )
+        );
+        row.appendChild(actionsWrap);
+
+        row.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          showContextMenu(
+            [
+              {
+                id: "clearDoneGtdStatus",
+                icon: "clearAll",
+                label: uiStrings.clearDoneGtdStatus || "Clear @done GTD Status",
+                onSelect: () => vscode.postMessage({ type: "clearGtdStatus", status: "done" })
+              }
+            ],
+            e.clientX,
+            e.clientY,
+            row
+          );
+        });
+      }
+
       if (bucket.count > 0) {
         row.addEventListener("click", () => {
           vscode.postMessage({
@@ -1628,8 +1661,12 @@
       treeRootEl.appendChild(row);
 
       if (bucket.expanded) {
-        for (const s of bucket.items || []) {
-          treeRootEl.appendChild(renderSessionRow(s, 1));
+        for (const entry of bucket.items || []) {
+          if (entry && entry.kind === "note" && entry.note) {
+            treeRootEl.appendChild(renderNoteRow(entry.note, 1));
+          } else if (entry && entry.kind === "session" && entry.session) {
+            treeRootEl.appendChild(renderSessionRow(entry.session, 1));
+          }
         }
         if (bucket.remaining > 0) {
           treeRootEl.appendChild(

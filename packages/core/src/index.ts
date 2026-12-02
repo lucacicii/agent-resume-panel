@@ -26,7 +26,10 @@ export {
   loadNoteGtdMap,
   getNoteGtdStatus,
   setNoteGtdStatus,
-  clearNoteGtdStatus
+  setNotesGtdStatus,
+  clearNoteGtdStatus,
+  clearNotesGtdStatus,
+  clearNotesGtdByStatus
 } from "./notes/gtd";
 export {
   loadNoteArchiveMap,
@@ -194,7 +197,10 @@ export { GTD_ACTIVE_STATUSES, GTD_STATUSES, isActiveGtdStatus, isGtdStatus } fro
 export {
   getSessionGtdStatus,
   setSessionGtdStatus,
+  setSessionsGtdStatus,
   clearSessionGtdStatus,
+  clearSessionsGtdStatus,
+  clearSessionGtdByStatus,
   loadSessionGtdMap,
   sessionGtdKey
 } from "./gtd/store";

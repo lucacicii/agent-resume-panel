@@ -140,6 +140,8 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
         "archive_note_directory",
         "archive_project",
         "archive_session",
+        "clear_note_gtd_status",
+        "clear_session_gtd_status",
         "create_note_directory",
         "get_session",
         "list_note_directories",
@@ -148,6 +150,8 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
         "list_sessions",
         "read_note",
         "search_agent_resume",
+        "set_note_gtd_status",
+        "set_session_gtd_status",
         "unarchive_note",
         "unarchive_note_directory",
         "unarchive_project",
@@ -388,6 +392,114 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
         })
       );
       assert.deepEqual(unarchDirRes.unarchivedDirectories, ["library/Specs"]);
+
+      // GTD write tools for sessions & notes (set, clear targets, clear by status, ACP rejection)
+      const acpGtdErr = await client.callTool({
+        name: "set_session_gtd_status",
+        arguments: { provider: "chat", sessionId: "acp-1", status: "next" }
+      });
+      assert.equal(acpGtdErr.isError, true);
+
+      const setSessDoneRes = parseToolJson(
+        await client.callTool({
+          name: "set_session_gtd_status",
+          arguments: {
+            status: "done",
+            sessions: [
+              { provider: "codex", sessionId: "sess-456" },
+              { provider: "codex", sessionId: "missing-sess" }
+            ]
+          }
+        })
+      );
+      assert.equal(setSessDoneRes.status, "done");
+      assert.equal(setSessDoneRes.updatedCount, 1);
+      assert.equal(setSessDoneRes.matchedCount, 1);
+      assert.deepEqual(setSessDoneRes.notFound, [{ provider: "codex", sessionId: "missing-sess" }]);
+
+      const searchDoneSessions = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "", types: ["session"], gtdStatus: "done" }
+        })
+      );
+      assert.equal(searchDoneSessions.sessions.total, 1);
+      assert.equal(searchDoneSessions.sessions.items[0].id, "sess-456");
+
+      const clearDoneByStatusRes = parseToolJson(
+        await client.callTool({
+          name: "clear_session_gtd_status",
+          arguments: { status: "done", projectPath: projectDir }
+        })
+      );
+      assert.equal(clearDoneByStatusRes.mode, "byStatus");
+      assert.equal(clearDoneByStatusRes.clearedCount, 1);
+
+      const searchDoneAfterClear = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "", types: ["session"], gtdStatus: "done" }
+        })
+      );
+      assert.equal(searchDoneAfterClear.sessions.total, 0);
+
+      const setNoteDoneRes = parseToolJson(
+        await client.callTool({
+          name: "set_note_gtd_status",
+          arguments: { noteId, status: "done" }
+        })
+      );
+      assert.equal(setNoteDoneRes.updatedCount, 1);
+
+      const listedDoneNotes = parseToolJson(
+        await client.callTool({ name: "list_notes", arguments: { scope: "all", gtdStatus: "done" } })
+      );
+      assert.equal(listedDoneNotes.total, 1);
+
+      const clearNoteDoneRes = parseToolJson(
+        await client.callTool({
+          name: "clear_note_gtd_status",
+          arguments: { status: "done" }
+        })
+      );
+      assert.equal(clearNoteDoneRes.mode, "byStatus");
+      assert.equal(clearNoteDoneRes.clearedCount, 1);
+
+      const resetNoteInboxRes = parseToolJson(
+        await client.callTool({
+          name: "set_note_gtd_status",
+          arguments: { noteId, status: "inbox" }
+        })
+      );
+      assert.equal(resetNoteInboxRes.updatedCount, 1);
+
+      // Also verify target-based clear for session & note
+      await client.callTool({
+        name: "set_session_gtd_status",
+        arguments: { provider: "codex", sessionId: "sess-456", status: "waiting" }
+      });
+      const clearTargetSessRes = parseToolJson(
+        await client.callTool({
+          name: "clear_session_gtd_status",
+          arguments: { provider: "codex", sessionId: "sess-456" }
+        })
+      );
+      assert.equal(clearTargetSessRes.mode, "targets");
+      assert.equal(clearTargetSessRes.clearedCount, 1);
+
+      const clearTargetNoteRes = parseToolJson(
+        await client.callTool({
+          name: "clear_note_gtd_status",
+          arguments: { noteId }
+        })
+      );
+      assert.equal(clearTargetNoteRes.mode, "targets");
+      assert.equal(clearTargetNoteRes.clearedCount, 1);
+
+      await client.callTool({
+        name: "set_note_gtd_status",
+        arguments: { noteId, status: "inbox" }
+      });
     } finally {
       await Promise.all([client.close(), server.close()]);
     }
@@ -404,7 +516,7 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
     await stdioClient.connect(stdioTransport);
     try {
       const stdioTools = await stdioClient.listTools();
-      assert.equal(stdioTools.tools.length, 16);
+      assert.equal(stdioTools.tools.length, 20);
       const stdioNotes = parseToolJson(
         await stdioClient.callTool({ name: "list_notes", arguments: { scope: "all" } })
       );

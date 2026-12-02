@@ -1,4 +1,5 @@
 import { AgentSession } from "../history/types";
+import { buildProjectRootsSqlWhere, type ProjectFilterScope } from "../filter/projectFilter";
 import { escapeSqlLiteral, runSqlite, runSqliteJson } from "../history/sqlite";
 import { CatalogSessionRow, toAgentSession } from "./types";
 import { GTD_STATUSES, isGtdStatus, type GtdStatus } from "@agent-resume/core/extension";
@@ -78,6 +79,39 @@ export async function clearSessionGtdStatus(
     `DELETE FROM session_gtd
      WHERE provider = '${escapeSqlLiteral(session.provider)}'
        AND agent_session_id = '${escapeSqlLiteral(session.id)}';`
+  );
+}
+
+export async function clearSessionGtdByStatus(
+  dbPath: string,
+  status: GtdStatus,
+  projectFilter?: ProjectFilterScope
+): Promise<void> {
+  const statusLit = escapeSqlLiteral(status);
+  if (projectFilter) {
+    const projectWhere = buildProjectRootsSqlWhere("s", projectFilter, escapeSqlLiteral);
+    await runSqlite(
+      dbPath,
+      `DELETE FROM session_gtd
+       WHERE status = '${statusLit}'
+         AND EXISTS (
+           SELECT 1
+           FROM sessions s
+           LEFT JOIN projects p ON p.project_id = s.project_id
+           WHERE s.provider = session_gtd.provider
+             AND s.agent_session_id = session_gtd.agent_session_id
+             AND s.hidden = 0
+             AND COALESCE(p.hidden, 0) = 0
+             AND (${projectWhere})
+         );`
+    );
+    return;
+  }
+
+  await runSqlite(
+    dbPath,
+    `DELETE FROM session_gtd
+     WHERE status = '${statusLit}';`
   );
 }
 

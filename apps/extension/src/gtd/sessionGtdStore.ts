@@ -1,5 +1,6 @@
 import { ensureCatalogSchema } from "../catalog/db";
 import {
+  clearSessionGtdByStatus,
   clearSessionGtdStatus,
   GTD_STATUSES,
   GtdStatus,
@@ -7,6 +8,7 @@ import {
   sessionGtdKey,
   setSessionGtdStatus
 } from "../catalog/gtd";
+import { type ProjectFilterScope } from "../filter/projectFilter";
 import { AgentSession } from "../history/types";
 
 export class SessionGtdStore {
@@ -35,6 +37,11 @@ export class SessionGtdStore {
   async clear(session: Pick<AgentSession, "provider" | "id">): Promise<void> {
     await clearSessionGtdStatus(this.dbPath, session);
     delete this.map[sessionGtdKey(session)];
+  }
+
+  async clearByStatus(status: GtdStatus, projectFilter?: ProjectFilterScope): Promise<void> {
+    await clearSessionGtdByStatus(this.dbPath, status, projectFilter);
+    await this.reload();
   }
 
   countByStatus(sessions: AgentSession[]): Record<GtdStatus, number> {
