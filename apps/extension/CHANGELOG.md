@@ -8,6 +8,16 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.30.0]
+
+#### 新增
+
+- **ACP 对话支持 GTD 状态与 AI 自动重命名**：ACP 对话（`provider === "chat"`）现已支持在悬停按钮与右键菜单中设置 GTD 状态及手动/后台 AI 自动重命名，并支持从 GTD 视图直接点击打开对应 ACP Chat 面板。
+
+#### 改进
+
+- **后台自动重命名时间窗口调整为 10 分钟**：`agentResume.llm.autoRenameBackground` 后台扫描范围由最近 24 小时调整为最近 10 分钟，并同步更新中/英/日文设置说明文案。
+
 ### [2.29.0]
 
 #### 新增
@@ -741,6 +751,16 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.30.0]
+
+#### Added
+
+- **GTD Status & AI Auto-Rename for ACP Chats**: ACP conversations (`provider === "chat"`) now support **Set GTD Status…** and **Auto Rename Session** (both inline hover / context menu and silent background auto-rename), and clicking an ACP chat from the GTD tab opens its ACP Chat panel directly.
+
+#### Improved
+
+- **10-Minute Window for Background Auto-Rename**: Narrowed the `agentResume.llm.autoRenameBackground` scan window from the last 24 hours to the last 10 minutes, and updated the localized setting descriptions (EN / ZH-CN / JA).
 
 ### [2.29.0]
 
