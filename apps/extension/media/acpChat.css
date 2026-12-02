@@ -626,6 +626,42 @@ body.chat-shell {
   color: var(--vscode-textLink-foreground);
 }
 
+.turn-card .text.markdown-body code.file-path-code {
+  color: var(--vscode-textLink-foreground);
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.turn-card .text.markdown-body code.file-path-code:hover,
+.turn-card .text.markdown-body code.file-path-code:focus-visible {
+  background: color-mix(in srgb, var(--vscode-textLink-foreground) 14%, transparent);
+  border-color: color-mix(in srgb, var(--vscode-textLink-foreground) 45%, transparent);
+  text-decoration: underline;
+  outline: none;
+}
+
+.inline-file-link {
+  display: inline;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  color: var(--vscode-textLink-foreground);
+  font-family: var(--vscode-editor-font-family);
+  font-size: 0.92em;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--vscode-textLink-foreground) 45%, transparent);
+  text-underline-offset: 2px;
+  word-break: break-all;
+}
+
+.inline-file-link:hover,
+.inline-file-link:focus-visible {
+  text-decoration-color: var(--vscode-textLink-foreground);
+  outline: none;
+}
+
 /* Thinking block */
 .thinking-block {
   margin-bottom: 8px;

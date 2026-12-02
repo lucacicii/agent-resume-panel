@@ -11,6 +11,7 @@ import {
   ensureExtensionCatalogSchema,
   newNoteId,
   noteRelMdPath,
+  reconcileProjectsFromSessions,
   runSqlite,
   searchIndexDbPath,
   setNoteGtdStatus,
@@ -61,6 +62,20 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
     );
 
     const refsJson = JSON.stringify({ kind: "jsonl", paths: [transcriptFile] }).replaceAll("'", "''");
+    const transcriptFile2 = path.join(tmpRoot, "codex-session-2.jsonl");
+    await fs.writeFile(
+      transcriptFile2,
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "Discuss follow-up archive cleanup workflow." }]
+        }
+      }),
+      "utf8"
+    );
+    const refsJson2 = JSON.stringify({ kind: "jsonl", paths: [transcriptFile2] }).replaceAll("'", "''");
     await runSqlite(
       dbPath,
       `INSERT INTO sessions (
@@ -71,8 +86,13 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
          'codex', 'sess-123', 'MCP Architecture Discussion', '${projectDir.replaceAll("'", "''")}', 1700000000000,
          0, 2, 'gpt-5', 'main', 'cli', 0,
          'jsonl', '${refsJson}', 'Discussed standalone MCP CLI package.', '${projectDir.replaceAll("'", "''")}'
+       ), (
+         'codex', 'sess-456', 'Follow-up MCP Archive Discussion', '${projectDir.replaceAll("'", "''")}', 1700000001000,
+         0, 1, 'gpt-5', 'main', 'cli', 0,
+         'jsonl', '${refsJson2}', 'Discussed non-destructive session archiving.', '${projectDir.replaceAll("'", "''")}'
        );`
     );
+    await reconcileProjectsFromSessions(dbPath);
     await setSessionGtdStatus(dbPath, "codex", "sess-123", "next");
 
     const noteId = newNoteId();
@@ -116,12 +136,16 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
       const listedTools = await client.listTools();
       const toolNames = listedTools.tools.map((t) => t.name).sort();
       assert.deepEqual(toolNames, [
+        "archive_project",
+        "archive_session",
         "get_session",
         "list_notes",
         "list_projects",
         "list_sessions",
         "read_note",
-        "search_agent_resume"
+        "search_agent_resume",
+        "unarchive_project",
+        "unarchive_session"
       ]);
 
       const notesRes = parseToolJson(
@@ -163,6 +187,123 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
       );
       assert.equal(searchRes.sessions.total, 1);
       assert.equal(searchRes.sessions.items[0].id, "sess-123");
+
+      // Archive single session + verify active/archived scopes and search index sync
+      const archiveSessionRes = parseToolJson(
+        await client.callTool({
+          name: "archive_session",
+          arguments: { provider: "codex", sessionId: "sess-123" }
+        })
+      );
+      assert.equal(archiveSessionRes.archivedCount, 1);
+      assert.equal(archiveSessionRes.matchedCount, 1);
+      assert.equal(archiveSessionRes.nativeHistoryDeleted, false);
+
+      const activeAfterArchive = parseToolJson(
+        await client.callTool({ name: "list_sessions", arguments: { provider: "codex" } })
+      );
+      assert.equal(activeAfterArchive.total, 1);
+      assert.equal(activeAfterArchive.sessions[0].id, "sess-456");
+
+      const archivedList = parseToolJson(
+        await client.callTool({
+          name: "list_sessions",
+          arguments: { provider: "codex", archiveScope: "archived" }
+        })
+      );
+      assert.equal(archivedList.total, 1);
+      assert.equal(archivedList.sessions[0].id, "sess-123");
+      assert.equal(archivedList.sessions[0].panelArchived, true);
+
+      const searchAfterArchive = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "standalone stdio" }
+        })
+      );
+      assert.equal(searchAfterArchive.sessions.total, 0);
+
+      // Transcript file must remain intact on disk
+      const transcriptText = await fs.readFile(transcriptFile, "utf8");
+      assert.match(transcriptText, /standalone stdio CLI package/);
+
+      // Unarchive single session
+      const unarchiveSessionRes = parseToolJson(
+        await client.callTool({
+          name: "unarchive_session",
+          arguments: { provider: "codex", sessionId: "sess-123" }
+        })
+      );
+      assert.equal(unarchiveSessionRes.unarchivedCount, 1);
+
+      const searchAfterUnarchive = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "standalone stdio" }
+        })
+      );
+      assert.equal(searchAfterUnarchive.sessions.total, 1);
+
+      // Archive project & validate restoreSessions: false vs true + unknown project error
+      const unknownProjRes = await client.callTool({
+        name: "archive_project",
+        arguments: { projectId: "proj_does_not_exist" }
+      });
+      assert.equal(unknownProjRes.isError, true);
+
+      const archiveProjRes = parseToolJson(
+        await client.callTool({
+          name: "archive_project",
+          arguments: { projectPath: projectDir }
+        })
+      );
+      assert.ok(typeof archiveProjRes.projectId === "string" && archiveProjRes.projectId.length > 0);
+      assert.equal(archiveProjRes.archivedSessions, 2);
+      assert.equal(archiveProjRes.nativeHistoryDeleted, false);
+
+      const activeProjects = parseToolJson(
+        await client.callTool({ name: "list_projects", arguments: { archiveScope: "active" } })
+      );
+      assert.equal(activeProjects.total, 0);
+
+      const archivedProjects = parseToolJson(
+        await client.callTool({ name: "list_projects", arguments: { archiveScope: "archived" } })
+      );
+      assert.equal(archivedProjects.total, 1);
+      assert.equal(archivedProjects.projects[0].sessionCount, 2);
+
+      const restoreProjectOnly = parseToolJson(
+        await client.callTool({
+          name: "unarchive_project",
+          arguments: { projectId: archiveProjRes.projectId, restoreSessions: false }
+        })
+      );
+      assert.equal(restoreProjectOnly.unarchivedSessions, 0);
+      const stillArchivedSessions = parseToolJson(
+        await client.callTool({
+          name: "list_sessions",
+          arguments: { archiveScope: "archived" }
+        })
+      );
+      assert.equal(stillArchivedSessions.total, 2);
+
+      // Re-archive project then unarchive with default restoreSessions=true
+      await client.callTool({
+        name: "archive_project",
+        arguments: { projectId: archiveProjRes.projectId }
+      });
+      const restoreAll = parseToolJson(
+        await client.callTool({
+          name: "unarchive_project",
+          arguments: { projectId: archiveProjRes.projectId }
+        })
+      );
+      assert.equal(restoreAll.unarchivedSessions, 2);
+      assert.equal(restoreAll.restoreSessions, true);
+      const restoredActive = parseToolJson(
+        await client.callTool({ name: "list_sessions", arguments: { archiveScope: "active" } })
+      );
+      assert.equal(restoredActive.total, 2);
     } finally {
       await Promise.all([client.close(), server.close()]);
     }
@@ -179,12 +320,23 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
     await stdioClient.connect(stdioTransport);
     try {
       const stdioTools = await stdioClient.listTools();
-      assert.equal(stdioTools.tools.length, 6);
+      assert.equal(stdioTools.tools.length, 10);
       const stdioNotes = parseToolJson(
         await stdioClient.callTool({ name: "list_notes", arguments: { scope: "all" } })
       );
       assert.equal(stdioNotes.total, 1);
       assert.equal(stdioNotes.notes[0].noteId, noteId);
+      const stdioArchiveRes = parseToolJson(
+        await stdioClient.callTool({
+          name: "archive_session",
+          arguments: { sessions: [{ provider: "codex", sessionId: "sess-456" }] }
+        })
+      );
+      assert.equal(stdioArchiveRes.archivedCount, 1);
+      await stdioClient.callTool({
+        name: "unarchive_session",
+        arguments: { sessions: [{ provider: "codex", sessionId: "sess-456" }] }
+      });
     } finally {
       await stdioClient.close();
     }

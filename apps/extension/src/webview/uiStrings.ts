@@ -179,7 +179,13 @@ export function getSessionManagerUiStrings(): Record<string, string> {
     archivedBadge: t("webview.manager.archivedBadge"),
     gtdFilterLabel: t("webview.manager.gtdFilterLabel"),
     gtdFilterAll: t("webview.manager.gtdFilterAll"),
-    gtdFilterUntagged: t("webview.manager.gtdFilterUntagged")
+    gtdFilterUntagged: t("webview.manager.gtdFilterUntagged"),
+    pageInfo: t("webview.manager.pageInfo"),
+    pageSizeLabel: t("webview.manager.pageSizeLabel"),
+    pageFirst: t("webview.manager.pageFirst"),
+    pagePrev: t("webview.manager.pagePrev"),
+    pageNext: t("webview.manager.pageNext"),
+    pageLast: t("webview.manager.pageLast")
   };
 }
 

@@ -302,12 +302,18 @@
       .join("\n");
   }
 
+  const SAFE_URI_REGEXP =
+    /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|file):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i;
+
   function renderMarkdown(text) {
     if (typeof marked === "undefined" || typeof DOMPurify === "undefined") {
       return null;
     }
     const html = marked.parse(text || "");
-    return DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
+    return DOMPurify.sanitize(html, {
+      USE_PROFILES: { html: true },
+      ALLOWED_URI_REGEXP: SAFE_URI_REGEXP
+    });
   }
 
   function copyWithFeedback(text, button) {
@@ -369,6 +375,132 @@
       header.append(langLabel, copyBtn);
       pre.parentNode?.insertBefore(wrap, pre);
       wrap.append(header, pre);
+    }
+  }
+
+  const FILE_LINE_SUFFIX_RE =
+    /(?::\d+(?:-\d+|:\d+)?|#L\d+(?:C\d+)?(?:-L\d+(?:C\d+)?)?|\(\d+(?:,\d+)?\))$/i;
+  const FILE_EXT_RE = /\.[A-Za-z0-9]{1,10}(?=$|[:#(])/;
+  const KNOWN_BARE_FILENAMES_RE =
+    /(?:^|[\\/])(?:Makefile|Dockerfile|Jenkinsfile|Procfile|README|LICENSE|Cargo\.lock|Gemfile|Rakefile|\.[A-Za-z0-9._-]+)(?=$|[:#(])/;
+  const PLAIN_FILE_PATH_RE =
+    /(?:file:\/\/[^\s"'`<>()[\]]+|(?:~|\.\.?|\/[A-Za-z0-9._-]+)\/[A-Za-z0-9._@\-/]+(?:\.[A-Za-z0-9]{1,10})?(?::\d+(?:-\d+|:\d+)?|#L\d+(?:C\d+)?(?:-L\d+(?:C\d+)?)?)?|(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}(?::\d+(?:-\d+|:\d+)?|#L\d+(?:C\d+)?(?:-L\d+(?:C\d+)?)?)?)/g;
+
+  function looksLikeFileReference(raw) {
+    const text = (raw || "").trim();
+    if (!text || text.length > 400 || /[\r\n\t]/.test(text)) {
+      return false;
+    }
+    if (/[|&;<>`$=]/.test(text) || /\s{2,}/.test(text)) {
+      return false;
+    }
+    if (/^(?:https?|mailto|ftp|tel|vscode|vscode-insiders|data|javascript):/i.test(text)) {
+      return false;
+    }
+    if (/^file:\/\//i.test(text)) {
+      return true;
+    }
+    if (/^(?:~\/|\.\/|\.\.\/|[A-Za-z]:[\\/])/.test(text)) {
+      return !/\s/.test(text) || FILE_EXT_RE.test(text) || FILE_LINE_SUFFIX_RE.test(text);
+    }
+    // POSIX absolute path with at least 2 segments (avoid matching slash commands like /plan)
+    if (/^\/[^/\s]+\/[^/\s]+/.test(text)) {
+      return !/\s/.test(text) || FILE_EXT_RE.test(text) || FILE_LINE_SUFFIX_RE.test(text);
+    }
+    if (/\s/.test(text)) {
+      return false;
+    }
+    // Relative path with directory separator and file extension, known filename, or line suffix
+    if (text.includes("/") && !text.startsWith("//")) {
+      return (
+        FILE_EXT_RE.test(text) ||
+        KNOWN_BARE_FILENAMES_RE.test(text) ||
+        FILE_LINE_SUFFIX_RE.test(text)
+      );
+    }
+    // Bare filename with extension AND explicit line/range suffix (e.g. acpChatPanel.ts:728)
+    if (FILE_EXT_RE.test(text) && FILE_LINE_SUFFIX_RE.test(text)) {
+      return !/^v?\d+\.\d+/i.test(text);
+    }
+    return false;
+  }
+
+  function enhanceFileReferences(container) {
+    // 1. Inline <code> elements containing file paths
+    const inlineCodes = container.querySelectorAll("code");
+    for (const code of inlineCodes) {
+      if (code.closest("pre, a, button") || code.classList.contains("file-path-code")) {
+        continue;
+      }
+      const raw = (code.textContent || "").trim();
+      if (!looksLikeFileReference(raw)) {
+        continue;
+      }
+      code.classList.add("file-path-code");
+      code.dataset.fileRef = raw;
+      code.setAttribute("role", "button");
+      code.setAttribute("tabindex", "0");
+      code.title = formatUi(uiStrings.openFileTooltip || "Open {0}", raw);
+    }
+
+    // 2. Plain text nodes inside paragraphs / list items
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    const textNodes = [];
+    let current;
+    while ((current = walker.nextNode())) {
+      const parent = current.parentElement;
+      if (!parent || parent.closest("pre, code, a, button, script, style")) {
+        continue;
+      }
+      if (current.nodeValue && (current.nodeValue.includes("/") || current.nodeValue.includes("file://"))) {
+        textNodes.push(current);
+      }
+    }
+
+    for (const node of textNodes) {
+      const text = node.nodeValue || "";
+      PLAIN_FILE_PATH_RE.lastIndex = 0;
+      let match;
+      let lastIndex = 0;
+      let fragment = null;
+
+      while ((match = PLAIN_FILE_PATH_RE.exec(text)) !== null) {
+        let candidate = match[0];
+        const start = match.index;
+        const prevChar = start > 0 ? text[start - 1] : "";
+        // Skip URL path segments (e.g. https://example.com/a/b.ts) or word-joined tokens
+        if (prevChar === ":" || (prevChar && /[A-Za-z0-9_]/.test(prevChar))) {
+          continue;
+        }
+        // Trim trailing sentence punctuation
+        while (/[.,;:!?'"）)】]$/.test(candidate)) {
+          candidate = candidate.slice(0, -1);
+        }
+        if (!looksLikeFileReference(candidate)) {
+          continue;
+        }
+        if (!fragment) {
+          fragment = document.createDocumentFragment();
+        }
+        if (start > lastIndex) {
+          fragment.appendChild(document.createTextNode(text.slice(lastIndex, start)));
+        }
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "inline-file-link";
+        btn.dataset.fileRef = candidate;
+        btn.textContent = candidate;
+        btn.title = formatUi(uiStrings.openFileTooltip || "Open {0}", candidate);
+        fragment.appendChild(btn);
+        lastIndex = start + candidate.length;
+      }
+
+      if (fragment) {
+        if (lastIndex < text.length) {
+          fragment.appendChild(document.createTextNode(text.slice(lastIndex)));
+        }
+        node.parentNode?.replaceChild(fragment, node);
+      }
     }
   }
 
@@ -547,6 +679,7 @@
       textEl.innerHTML = html;
       textEl.classList.add("markdown-body");
       enhanceCodeBlocks(textEl);
+      enhanceFileReferences(textEl);
     } else {
       textEl.textContent = text;
       textEl.classList.remove("markdown-body");
@@ -1366,12 +1499,31 @@
   });
 
   messagesInner.addEventListener("click", (event) => {
+    const fileEl = event.target.closest("[data-file-ref]");
+    if (fileEl && fileEl.dataset.fileRef) {
+      event.preventDefault();
+      event.stopPropagation();
+      vscode.postMessage({ type: "openFile", path: fileEl.dataset.fileRef });
+      return;
+    }
     const link = event.target.closest("a[href]");
     if (!link) {
       return;
     }
     event.preventDefault();
     vscode.postMessage({ type: "openLink", href: link.getAttribute("href") });
+  });
+
+  messagesInner.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") {
+      return;
+    }
+    const fileEl = event.target.closest("code.file-path-code[data-file-ref]");
+    if (!fileEl || !fileEl.dataset.fileRef) {
+      return;
+    }
+    event.preventDefault();
+    vscode.postMessage({ type: "openFile", path: fileEl.dataset.fileRef });
   });
 
   lightboxEl?.addEventListener("click", closeLightbox);

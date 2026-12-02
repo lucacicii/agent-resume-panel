@@ -673,22 +673,29 @@ export async function resolveProjectCwdForPath(
 
 export async function listProjects(
   dbPath: string,
-  options?: { includeHidden?: boolean }
+  options?: { includeHidden?: boolean; archiveScope?: "active" | "archived" | "all" }
 ): Promise<ProjectRow[]> {
   await ensureProjectsCatalogSchema(dbPath);
-  const includeHidden = options?.includeHidden === true;
+  const scope = options?.archiveScope ?? (options?.includeHidden === true ? "all" : "active");
+  const projectWhere =
+    scope === "archived"
+      ? "WHERE hidden = 1"
+      : scope === "all"
+        ? ""
+        : "WHERE hidden = 0";
   const rows = await runSqliteJson<ProjectSqlRow>(
     dbPath,
     `SELECT project_id, portable_key, alias, hidden, pinned, kept_visible, last_seen_at_ms, updated_at_ms, archived_at_ms
      FROM projects
-     ${includeHidden ? "" : "WHERE hidden = 0"}
-     ORDER BY pinned DESC, COALESCE(last_seen_at_ms, updated_at_ms) DESC;`
+     ${projectWhere}
+     ORDER BY pinned DESC, COALESCE(archived_at_ms, last_seen_at_ms, updated_at_ms) DESC;`
   );
 
+  const countHiddenFilter = scope === "archived" ? "hidden = 1" : scope === "all" ? "1=1" : "hidden = 0";
   const counts = await runSqliteJson<{ project_id: string; c: number }>(
     dbPath,
     `SELECT project_id, COUNT(*) AS c FROM sessions
-     WHERE hidden = 0 AND project_id IS NOT NULL AND TRIM(project_id) != ''
+     WHERE ${countHiddenFilter} AND project_id IS NOT NULL AND TRIM(project_id) != ''
      GROUP BY project_id;`
   );
   const countMap = new Map(counts.map((row) => [row.project_id, Number(row.c) || 0]));
@@ -697,7 +704,7 @@ export async function listProjects(
   const pathCounts = await runSqliteJson<{ project_path: string; c: number }>(
     dbPath,
     `SELECT project_path, COUNT(*) AS c FROM sessions
-     WHERE hidden = 0 AND (project_id IS NULL OR TRIM(project_id) = '')
+     WHERE ${countHiddenFilter} AND (project_id IS NULL OR TRIM(project_id) = '')
      GROUP BY project_path;`
   );
 
@@ -938,20 +945,46 @@ export async function archiveProjectInCatalog(
 }
 
 /**
- * Manually unarchive a project and restore its archived sessions in the panel catalog.
+ * Resolve an already-indexed project by project_id or path (portable key / local path / absorbed key)
+ * without creating a new project row on miss.
+ */
+export async function resolveIndexedProjectId(
+  dbPath: string,
+  projectIdOrPath: string
+): Promise<string | undefined> {
+  await ensureProjectsCatalogSchema(dbPath);
+  const trimmed = projectIdOrPath.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const byId = await findProjectById(dbPath, trimmed);
+  if (byId) {
+    return byId.project_id;
+  }
+  const absolute = normalizeProjectPath(expandHome(trimmed));
+  const byLocal = await findProjectIdForAbsolutePath(dbPath, absolute);
+  if (byLocal) {
+    return byLocal;
+  }
+  const portableKey = toPortableKey(absolute);
+  const byKey = await findProjectByPortableKey(dbPath, portableKey);
+  if (byKey) {
+    return byKey.project_id;
+  }
+  return findAbsorberProjectId(dbPath, portableKey);
+}
+
+/**
+ * Manually unarchive a project and optionally restore its archived sessions in the panel catalog.
  */
 export async function unarchiveProjectInCatalog(
   dbPath: string,
-  projectIdOrPath: string
+  projectIdOrPath: string,
+  options?: { restoreSessions?: boolean }
 ): Promise<{ projectId: string; unarchivedSessions: number }> {
   await ensureProjectsCatalogSchema(dbPath);
-  let project = await findProjectById(dbPath, projectIdOrPath);
-  if (!project) {
-    const resolvedId = await findProjectIdForAbsolutePath(dbPath, projectIdOrPath);
-    if (resolvedId) {
-      project = await findProjectById(dbPath, resolvedId);
-    }
-  }
+  const resolvedId = await resolveIndexedProjectId(dbPath, projectIdOrPath);
+  const project = resolvedId ? await findProjectById(dbPath, resolvedId) : undefined;
   if (!project) {
     throw new Error("Project not found.");
   }
@@ -966,6 +999,10 @@ export async function unarchiveProjectInCatalog(
          updated_at_ms = ${now}
      WHERE project_id = '${escapeSqlLiteral(projectId)}';`
   );
+
+  if (options?.restoreSessions === false) {
+    return { projectId, unarchivedSessions: 0 };
+  }
 
   const byProject = await runSqliteJson<{ changes: number }>(
     dbPath,

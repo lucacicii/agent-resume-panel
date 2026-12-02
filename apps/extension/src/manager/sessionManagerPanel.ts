@@ -50,13 +50,14 @@ interface ManagerStats {
   byProvider: Record<string, number>;
 }
 
-const WEBVIEW_ASSET_VERSION = "8";
-const MANAGER_PAGE_SIZE = 200;
+const WEBVIEW_ASSET_VERSION = "9";
+const MANAGER_PAGE_SIZE = 50;
 let managerPanel: vscode.WebviewPanel | undefined;
 let activeManagerTree: SessionTreeProvider | undefined;
 let activeManagerBuildLoadOptions: (() => HistoryLoadOptions) | undefined;
 let activeManagerExtensionUri: vscode.Uri | undefined;
 let activeManagerArchiveScope: CatalogArchiveScope = "active";
+let activeManagerPageSize = MANAGER_PAGE_SIZE;
 
 export async function openSessionManagerPanel(
   context: vscode.ExtensionContext,
@@ -129,7 +130,12 @@ function attachSessionManagerPanel(
   managerPanel.iconPath = vscode.Uri.joinPath(context.extensionUri, "resources", "agent-resume.svg");
 
   managerPanel.webview.onDidReceiveMessage(async (message) => {
-    if (message.type === "ready" || message.type === "resync") {
+    if (message.type === "ready") {
+      await postManagerInit(managerPanel!.webview, tree, buildLoadOptions, context.extensionUri, activeManagerArchiveScope);
+      return;
+    }
+
+    if (message.type === "resync") {
       await refreshTree();
       await postManagerInit(managerPanel!.webview, tree, buildLoadOptions, context.extensionUri, activeManagerArchiveScope);
       return;
@@ -177,7 +183,6 @@ function attachSessionManagerPanel(
   });
 
   managerPanel.webview.html = getWebviewHtml(managerPanel.webview, context.extensionUri);
-  void postManagerInit(managerPanel.webview, tree, buildLoadOptions, context.extensionUri);
 }
 
 async function handleExportFromManager(
@@ -318,7 +323,7 @@ async function postManagerInit(
       queryManagerStats(catalog.dbPath, archiveScope),
       queryGtdCountsFromCatalog(catalog.dbPath, undefined, archiveScope),
       queryFilteredSessionsPage(catalog.dbPath, {
-        limit: MANAGER_PAGE_SIZE,
+        limit: activeManagerPageSize,
         offset: 0,
         archiveScope,
         outputLanguage,
@@ -330,6 +335,8 @@ async function postManagerInit(
     webview.postMessage({
       type: "init",
       archiveScope,
+      pageSize: activeManagerPageSize,
+      page: 1,
       uiStrings: getSessionManagerUiStrings(),
       ...(extensionUri ? { providerIcons: buildWebviewAgentIconMap(webview, extensionUri) } : {}),
       sessions,
@@ -363,8 +370,9 @@ async function handleManagerQueryPage(
   }
 ): Promise<void> {
   const catalog = loadCatalogSettings();
-  const offset = Math.max(0, Math.floor(message.offset ?? 0));
-  const limit = Math.max(1, Math.min(Math.floor(message.limit ?? MANAGER_PAGE_SIZE), 500));
+  const limit = Math.max(1, Math.min(Math.floor(message.limit ?? activeManagerPageSize), 500));
+  activeManagerPageSize = limit;
+  let offset = Math.max(0, Math.floor(message.offset ?? 0));
   const days = message.ageDays && message.ageDays !== "all" ? Number(message.ageDays) : 0;
   const olderThanMs = days > 0 ? Date.now() - days * 24 * 60 * 60 * 1000 : undefined;
   const archiveScope = message.archiveScope ? normalizeArchiveScope(message.archiveScope) : activeManagerArchiveScope;
@@ -374,6 +382,8 @@ async function handleManagerQueryPage(
     webview.postMessage({
       type: "pageResult",
       offset: 0,
+      page: 1,
+      pageSize: limit,
       append: false,
       total: 0,
       hasMore: false,
@@ -381,7 +391,7 @@ async function handleManagerQueryPage(
     });
     return;
   }
-  const page = await queryFilteredSessionsPage(catalog.dbPath, {
+  const queryOptions = {
     limit,
     offset,
     search: message.search,
@@ -390,13 +400,21 @@ async function handleManagerQueryPage(
     gtdFilter: message.gtdFilter,
     archiveScope,
     outputLanguage: getLlmOutputLanguage(),
-    summaryPolicy: "any"
-  });
+    summaryPolicy: "any" as const
+  };
+  let page = await queryFilteredSessionsPage(catalog.dbPath, queryOptions);
+  if (page.total > 0 && offset >= page.total) {
+    const lastPage = Math.max(1, Math.ceil(page.total / limit));
+    offset = (lastPage - 1) * limit;
+    page = await queryFilteredSessionsPage(catalog.dbPath, { ...queryOptions, offset });
+  }
   const sessions = serializeManagerSessions(page.sessions, tree);
   webview.postMessage({
     type: "pageResult",
     offset,
-    append: offset > 0,
+    page: Math.floor(offset / limit) + 1,
+    pageSize: limit,
+    append: false,
     total: page.total,
     hasMore: offset + sessions.length < page.total,
     sessions

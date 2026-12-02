@@ -139,10 +139,17 @@ function attachSearchPanel(
   registerLlmConfigRefresh(context);
   searchPanel.iconPath = vscode.Uri.joinPath(getExtensionUri(), "resources", "agent-resume.svg");
   searchPanel.webview.html = getWebviewHtml(searchPanel.webview);
+  // Preload initial search payload in parallel while the webview boots its scripts.
+  let pendingInitPayload: ReturnType<typeof buildInitPayload> | undefined = buildInitPayload(
+    searchPanel.webview,
+    tree
+  );
 
   searchPanel.webview.onDidReceiveMessage(async (message: WebviewMessage) => {
     if (message.type === "ready") {
-      await postInitMessage(searchPanel!.webview, tree);
+      const preloaded = pendingInitPayload;
+      pendingInitPayload = undefined;
+      await postInitMessage(searchPanel!.webview, tree, preloaded);
       return;
     }
 
@@ -458,7 +465,7 @@ async function findSession(
   return resolveSessionById(tree, provider, id);
 }
 
-async function postInitMessage(webview: vscode.Webview, tree: SessionTreeProvider): Promise<void> {
+async function buildInitPayload(webview: vscode.Webview, tree: SessionTreeProvider) {
   const catalog = loadCatalogSettings();
   const favoriteProjects = tree.getFavoriteProjects();
   const [projectGroups, totalSessions, gtdCounts, initialSearch] = await Promise.all([
@@ -470,7 +477,7 @@ async function postInitMessage(webview: vscode.Webview, tree: SessionTreeProvide
   cachedSearchProjectGroups = projectGroups;
   const taggedCount = GTD_STATUSES.reduce((sum, status) => sum + (gtdCounts[status] ?? 0), 0);
 
-  const payload = {
+  return {
     type: "init",
     uiStrings: getSessionSearchUiStrings(),
     previewUiStrings: getSessionPreviewUiStrings(),
@@ -499,11 +506,22 @@ async function postInitMessage(webview: vscode.Webview, tree: SessionTreeProvide
       count: gtdCounts[status] ?? 0
     }))
   };
+}
+
+async function postInitMessage(
+  webview: vscode.Webview,
+  tree: SessionTreeProvider,
+  preloaded?: ReturnType<typeof buildInitPayload>
+): Promise<void> {
+  const payload = await (preloaded ?? buildInitPayload(webview, tree));
+  if (!searchPanel || searchPanel.webview !== webview) {
+    return;
+  }
 
   webview.postMessage(payload);
 
   // Kick off incremental full-text index sync in background without blocking initial render.
-  void runBackgroundIndexSync(webview, Boolean(initialSearch.usingFallback));
+  void runBackgroundIndexSync(webview, Boolean(payload.usingFallback));
 }
 
 async function runBackgroundIndexSync(

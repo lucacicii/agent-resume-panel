@@ -7,6 +7,12 @@ import { expandHome } from "../history/pathUtils";
 import { agentUriIconPath, buildWebviewAgentIconMap } from "../icons/agentIcons";
 import { AcpAgentConnection, AcpPromptBlock, normalizeConfigOptionsArray } from "./agentConnection";
 import { sortConfigOptions } from "./configNormalization";
+import {
+  extractToolCallLocationsFromInput,
+  isPathInWorkspace,
+  parseFileReference,
+  resolveTargetFilePath
+} from "./fileNavigation";
 import { subscribeSessionUpdates, clearSessionUpdateListeners } from "./sessionUpdateBus";
 import {
   appendAcpMessage,
@@ -51,6 +57,8 @@ interface WebviewSendPayload {
   href?: string;
   path?: string;
   line?: number;
+  endLine?: number;
+  column?: number;
 }
 
 interface AcpMode {
@@ -709,12 +717,25 @@ export class AcpChatPanel {
         return;
       case "openLink":
         if (message.href) {
-          await vscode.env.openExternal(vscode.Uri.parse(message.href));
+          const fileRef = parseFileReference(message.href);
+          if (fileRef) {
+            await this.openFileReference(fileRef.rawPath, {
+              line: fileRef.line,
+              endLine: fileRef.endLine,
+              column: fileRef.column
+            });
+          } else {
+            await vscode.env.openExternal(vscode.Uri.parse(message.href));
+          }
         }
         return;
       case "openFile":
         if (message.path) {
-          await this.openWorkspaceFile(message.path, message.line);
+          await this.openFileReference(message.path, {
+            line: message.line,
+            endLine: message.endLine,
+            column: message.column
+          });
         }
         return;
       case "copyText":
@@ -725,20 +746,81 @@ export class AcpChatPanel {
     }
   }
 
-  private async openWorkspaceFile(filePath: string, line?: number): Promise<void> {
+  private async openFileReference(
+    filePath: string,
+    position?: { line?: number; endLine?: number; column?: number }
+  ): Promise<void> {
     try {
+      const parsed = parseFileReference(filePath);
+      const rawPath = parsed?.rawPath ?? filePath;
+      const line = position?.line ?? parsed?.line;
+      const endLine = position?.endLine ?? parsed?.endLine;
+      const column = position?.column ?? parsed?.column;
+
       const { cwd } = this.resolveWorkingDirectory();
-      const resolved = path.isAbsolute(filePath)
-        ? filePath
-        : path.resolve(cwd, filePath);
-      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(resolved));
-      const zeroLine = Math.max(0, (typeof line === "number" ? line : 1) - 1);
-      const pos = new vscode.Position(zeroLine, 0);
-      await vscode.window.showTextDocument(doc, {
-        viewColumn: vscode.ViewColumn.One,
-        selection: new vscode.Range(pos, pos),
-        preserveFocus: false
+      const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map(
+        (folder) => folder.uri.fsPath
+      );
+      const target = resolveTargetFilePath(rawPath, {
+        sessionCwd: cwd,
+        workspaceRoots
       });
+
+      if (!target) {
+        void vscode.window.showWarningMessage(`File not found: ${filePath}`);
+        return;
+      }
+
+      const uri = vscode.Uri.file(target.resolvedPath);
+      const inWorkspace = isPathInWorkspace(target.resolvedPath, workspaceRoots);
+
+      if (!inWorkspace) {
+        await vscode.commands.executeCommand("revealFileInOS", uri);
+        return;
+      }
+
+      if (target.isDirectory) {
+        await vscode.commands.executeCommand("revealInExplorer", uri);
+        return;
+      }
+
+      const viewColumn =
+        this.panel.viewColumn === vscode.ViewColumn.One
+          ? vscode.ViewColumn.Beside
+          : vscode.ViewColumn.One;
+
+      try {
+        const doc = await vscode.workspace.openTextDocument(uri);
+        const maxLine = Math.max(0, doc.lineCount - 1);
+        const startLine = Math.min(
+          maxLine,
+          Math.max(0, (typeof line === "number" ? line : 1) - 1)
+        );
+        const startCol = Math.max(0, (typeof column === "number" ? column : 1) - 1);
+        const startPos = new vscode.Position(startLine, startCol);
+        let selection: vscode.Range;
+
+        if (typeof endLine === "number" && endLine > (line ?? 1)) {
+          const clampedEndLine = Math.min(maxLine, Math.max(startLine, endLine - 1));
+          const endCol = doc.lineAt(clampedEndLine).text.length;
+          selection = new vscode.Range(startPos, new vscode.Position(clampedEndLine, endCol));
+        } else {
+          selection = new vscode.Range(startPos, startPos);
+        }
+
+        const editor = await vscode.window.showTextDocument(doc, {
+          viewColumn,
+          preview: false,
+          selection,
+          preserveFocus: false
+        });
+        editor.revealRange(selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+      } catch {
+        await vscode.commands.executeCommand("vscode.open", uri, {
+          viewColumn,
+          preview: false
+        });
+      }
     } catch (error) {
       this.post({ type: "error", message: `Failed to open ${filePath}: ${formatError(error)}` });
     }
@@ -1276,12 +1358,15 @@ function parseToolCallFromUpdate(
     typeof update.status === "string" ? update.status : defaultStatus ?? "in_progress"
   );
 
+  const locations =
+    parseLocations(update.locations) ?? extractToolCallLocationsFromInput(update.rawInput);
+
   return {
     toolCallId,
     title,
     kind,
     status,
-    locations: parseLocations(update.locations),
+    locations,
     content: Array.isArray(update.content) ? update.content : undefined,
     rawInput: update.rawInput,
     rawOutput: update.rawOutput

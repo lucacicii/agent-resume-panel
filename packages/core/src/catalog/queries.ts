@@ -25,12 +25,15 @@ export interface CatalogSessionWithMeta extends AgentSession {
   gtdStatus?: GtdStatus;
 }
 
+export type CatalogArchiveScope = "active" | "archived" | "all";
+
 export interface CatalogSessionQueryOptions {
   provider?: AgentProvider;
   projectPath?: string;
   gtdStatus?: GtdStatus | "untagged" | "any-tagged";
   search?: string;
   includeHidden?: boolean;
+  archiveScope?: CatalogArchiveScope;
   includeArchived?: boolean;
   limit?: number;
   offset?: number;
@@ -65,12 +68,22 @@ function sqlLikeContains(columnExpr: string, term: string): string {
   return `LOWER(COALESCE(${columnExpr}, '')) LIKE '%${escaped}%' ESCAPE '\\'`;
 }
 
+function resolveArchiveScope(options: Pick<CatalogSessionQueryOptions, "includeHidden" | "archiveScope">): CatalogArchiveScope {
+  if (options.archiveScope) {
+    return options.archiveScope;
+  }
+  return options.includeHidden ? "all" : "active";
+}
+
 function buildSessionWhereClauses(options: CatalogSessionQueryOptions): string[] {
   const clauses: string[] = [];
+  const archiveScope = resolveArchiveScope(options);
 
-  if (!options.includeHidden) {
+  if (archiveScope === "active") {
     clauses.push("s.hidden = 0");
     clauses.push("COALESCE(p.hidden, 0) = 0");
+  } else if (archiveScope === "archived") {
+    clauses.push("(s.hidden = 1 OR COALESCE(p.hidden, 0) = 1)");
   }
   if (options.includeArchived === false) {
     clauses.push("s.archived = 0");
@@ -162,7 +175,8 @@ export async function queryCatalogSessions(
   const rows = await runSqliteReadOnlyJson<SessionQueryRow>(
     dbPath,
     `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
-            s.message_count, s.model, s.branch, s.source, s.acp_provider, s.user_title, s.hidden,
+            s.message_count, s.model, s.branch, s.source, s.acp_provider, s.user_title,
+            CASE WHEN s.hidden = 1 OR COALESCE(p.hidden, 0) = 1 THEN 1 ELSE 0 END AS hidden,
             s.panel_archived_at_ms,
             s.last_synced_at_ms, s.session_summary, s.session_summary_language,
             s.session_summary_at_ms, s.project_id, s.native_project_path, s.last_exit_waiting,
@@ -183,6 +197,24 @@ export async function queryCatalogSessions(
     total,
     hasMore: offset + sessions.length < total
   };
+}
+
+export async function findExistingCatalogSessionKeys(
+  dbPath: string,
+  keys: ReadonlyArray<{ provider: AgentProvider; id: string }>
+): Promise<Array<{ provider: AgentProvider; id: string }>> {
+  if (!keys.length) {
+    return [];
+  }
+  const clauses = keys.map(
+    (item) =>
+      `(provider = '${escapeSqlLiteral(item.provider)}' AND agent_session_id = '${escapeSqlLiteral(item.id)}')`
+  );
+  const rows = await runSqliteReadOnlyJson<{ provider: AgentProvider; agent_session_id: string }>(
+    dbPath,
+    `SELECT provider, agent_session_id FROM sessions WHERE ${clauses.join(" OR ")};`
+  );
+  return rows.map((row) => ({ provider: row.provider, id: row.agent_session_id }));
 }
 
 export async function getCatalogSessionDetail(

@@ -2,22 +2,27 @@
   const vscode = acquireVsCodeApi();
 
   const ROW_HEIGHT = 64;
-  const PAGE_SIZE = 200;
+  const DEFAULT_PAGE_SIZE = 50;
   let uiStrings = {};
   /** @type {Record<string, string | { light: string, dark: string }>} */
   let providerIcons = {};
-  /** @type {{ sessions: Array<{provider:string,id:string,title:string,projectPath:string,projectName:string,updatedAtMs:number,updatedAtLabel:string,subtitle:string,gtdStatus?:string,gtdStatusLabel?:string}>, stats: {total:number, withSummary:number, byProvider: Record<string, number>}, gtdStatuses: Array<{status:string,label:string,count?:number}>, untaggedCount: number, filteredTotal: number, hasMore: boolean }} */
+  /** @type {{ sessions: Array<{provider:string,id:string,title:string,projectPath:string,projectName:string,updatedAtMs:number,updatedAtLabel:string,subtitle:string,gtdStatus?:string,gtdStatusLabel?:string,archived?:boolean}>, stats: {total:number, withSummary:number, byProvider: Record<string, number>}, gtdStatuses: Array<{status:string,label:string,count?:number}>, untaggedCount: number, filteredTotal: number, hasMore: boolean }} */
   let state = { sessions: [], stats: { total: 0, withSummary: 0, byProvider: {} }, gtdStatuses: [], untaggedCount: 0, filteredTotal: 0, hasMore: false };
 
-  const selected = new Set();
+  /** @type {Map<string, {provider:string,id:string,archived?:boolean}>} */
+  const selected = new Map();
   const enabledProviders = new Set();
+  const disabledProviders = new Set();
+  let hasInitialized = false;
   let query = "";
   let ageDays = "all";
   let archiveScope = "active";
   /** @type {null | "untagged" | string} */
   let selectedGtdFilter = null;
   let searchDebounceTimer = null;
-  let loadingMore = false;
+  let currentPage = 1;
+  let pageSize = DEFAULT_PAGE_SIZE;
+  let loadingPage = false;
   const searchInput = document.getElementById("search");
   const archiveFilter = document.getElementById("archive-filter");
   const ageFilter = document.getElementById("age-filter");
@@ -27,6 +32,14 @@
   const viewport = document.getElementById("list-viewport");
   const spacer = document.getElementById("list-spacer");
   const rowsEl = document.getElementById("list-rows");
+  const paginationInfoEl = document.getElementById("pagination-info");
+  const pageSizeLabelEl = document.getElementById("page-size-label");
+  const pageSizeSelect = document.getElementById("page-size");
+  const pageFirstBtn = document.getElementById("page-first");
+  const pagePrevBtn = document.getElementById("page-prev");
+  const pageNumbersEl = document.getElementById("page-numbers");
+  const pageNextBtn = document.getElementById("page-next");
+  const pageLastBtn = document.getElementById("page-last");
   const selectAllEl = document.getElementById("select-all");
   const refreshBtn = document.getElementById("refresh");
   const exportBtn = document.getElementById("export-selected");
@@ -107,13 +120,39 @@
     if (colTime) {
       colTime.textContent = uiStrings.columnUpdated || "Updated";
     }
+    if (pageSizeLabelEl) {
+      pageSizeLabelEl.textContent = uiStrings.pageSizeLabel || "Per page";
+    }
+    if (pageSizeSelect) {
+      pageSizeSelect.setAttribute("aria-label", uiStrings.pageSizeLabel || "Per page");
+    }
+    if (pageFirstBtn) {
+      const tip = uiStrings.pageFirst || "First page";
+      pageFirstBtn.title = tip;
+      pageFirstBtn.setAttribute("aria-label", tip);
+    }
+    if (pagePrevBtn) {
+      const tip = uiStrings.pagePrev || "Previous page";
+      pagePrevBtn.title = tip;
+      pagePrevBtn.setAttribute("aria-label", tip);
+    }
+    if (pageNextBtn) {
+      const tip = uiStrings.pageNext || "Next page";
+      pageNextBtn.title = tip;
+      pageNextBtn.setAttribute("aria-label", tip);
+    }
+    if (pageLastBtn) {
+      const tip = uiStrings.pageLast || "Last page";
+      pageLastBtn.title = tip;
+      pageLastBtn.setAttribute("aria-label", tip);
+    }
   }
 
   searchInput.addEventListener("input", () => {
     query = searchInput.value;
     clearTimeout(searchDebounceTimer);
     searchDebounceTimer = setTimeout(() => {
-      requestPage(0);
+      requestPage(1);
     }, 150);
   });
 
@@ -126,8 +165,52 @@
 
   ageFilter.addEventListener("change", () => {
     ageDays = ageFilter.value;
-    requestPage(0);
+    requestPage(1);
   });
+
+  if (pageSizeSelect) {
+    pageSizeSelect.addEventListener("change", () => {
+      const parsed = Number(pageSizeSelect.value);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        pageSize = parsed;
+        requestPage(1);
+      }
+    });
+  }
+
+  if (pageFirstBtn) {
+    pageFirstBtn.addEventListener("click", () => {
+      if (currentPage > 1 && !loadingPage) {
+        requestPage(1);
+      }
+    });
+  }
+
+  if (pagePrevBtn) {
+    pagePrevBtn.addEventListener("click", () => {
+      if (currentPage > 1 && !loadingPage) {
+        requestPage(currentPage - 1);
+      }
+    });
+  }
+
+  if (pageNextBtn) {
+    pageNextBtn.addEventListener("click", () => {
+      const totalPages = getTotalPages();
+      if (currentPage < totalPages && !loadingPage) {
+        requestPage(currentPage + 1);
+      }
+    });
+  }
+
+  if (pageLastBtn) {
+    pageLastBtn.addEventListener("click", () => {
+      const totalPages = getTotalPages();
+      if (currentPage < totalPages && !loadingPage) {
+        requestPage(totalPages);
+      }
+    });
+  }
 
   document.getElementById("refresh").addEventListener("click", () => {
     vscode.postMessage({ type: "resync" });
@@ -153,7 +236,11 @@
     const filtered = state.sessions;
     if (selectAllEl.checked) {
       for (const session of filtered) {
-        selected.add(sessionKey(session));
+        selected.set(sessionKey(session), {
+          provider: session.provider,
+          id: session.id,
+          archived: Boolean(session.archived)
+        });
       }
     } else {
       for (const session of filtered) {
@@ -166,21 +253,21 @@
 
   viewport.addEventListener("scroll", () => {
     renderRows();
-    if (
-      state.hasMore &&
-      !loadingMore &&
-      viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - ROW_HEIGHT * 6
-    ) {
-      requestPage(state.sessions.length);
-    }
   });
 
-  function requestPage(offset) {
-    loadingMore = true;
+  function getTotalPages() {
+    return Math.max(1, Math.ceil((state.filteredTotal || 0) / pageSize));
+  }
+
+  function requestPage(page) {
+    const targetPage = Math.max(1, Math.floor(page || 1));
+    currentPage = targetPage;
+    loadingPage = true;
+    renderPagination();
     vscode.postMessage({
       type: "queryPage",
-      offset,
-      limit: PAGE_SIZE,
+      offset: (targetPage - 1) * pageSize,
+      limit: pageSize,
       search: query,
       ageDays,
       archiveScope,
@@ -192,11 +279,19 @@
   window.addEventListener("message", (event) => {
     const message = event.data;
     if (message.type === "init") {
+      const prevPage = hasInitialized ? currentPage : 1;
       uiStrings = message.uiStrings || {};
       providerIcons = message.providerIcons || {};
       if (message.archiveScope) {
         archiveScope = message.archiveScope;
       }
+      if (typeof message.pageSize === "number" && message.pageSize > 0) {
+        pageSize = message.pageSize;
+        if (pageSizeSelect) {
+          pageSizeSelect.value = String(pageSize);
+        }
+      }
+      currentPage = typeof message.page === "number" && message.page > 0 ? message.page : 1;
       applyStaticUi();
       const incoming = message.sessions || [];
       const stats = message.stats || { total: 0, withSummary: 0, byProvider: {} };
@@ -209,27 +304,64 @@
           : incoming.filter((session) => !session.gtdStatus).length;
       state.filteredTotal = typeof message.filteredTotal === "number" ? message.filteredTotal : incoming.length;
       state.hasMore = Boolean(message.hasMore);
-      loadingMore = false;
+      loadingPage = false;
+
+      const availableProviders = Object.keys(state.stats.byProvider || {});
       enabledProviders.clear();
-      for (const provider of Object.keys(state.stats.byProvider || {})) {
-        enabledProviders.add(provider);
+      if (!hasInitialized) {
+        disabledProviders.clear();
+        for (const provider of availableProviders) {
+          enabledProviders.add(provider);
+        }
+        selectedGtdFilter = null;
+      } else {
+        for (const provider of availableProviders) {
+          if (!disabledProviders.has(provider)) {
+            enabledProviders.add(provider);
+          }
+        }
       }
-      selectedGtdFilter = null;
+
+      const hasActiveFilter =
+        hasInitialized &&
+        (Boolean(query.trim()) ||
+          ageDays !== "all" ||
+          selectedGtdFilter !== null ||
+          availableProviders.some((provider) => !enabledProviders.has(provider)));
+
+      hasInitialized = true;
       selected.clear();
       selectAllEl.checked = false;
+      viewport.scrollTop = 0;
       updateBulkActionState();
       renderProviderFilters();
       renderGtdFilters();
-      render();
+      if (hasActiveFilter || prevPage > 1) {
+        requestPage(prevPage);
+      } else {
+        render();
+      }
       return;
     }
 
     if (message.type === "pageResult") {
-      loadingMore = false;
+      loadingPage = false;
       const next = message.sessions || [];
-      state.sessions = message.append ? state.sessions.concat(next) : next;
+      state.sessions = next;
       state.filteredTotal = typeof message.total === "number" ? message.total : state.sessions.length;
       state.hasMore = Boolean(message.hasMore);
+      if (typeof message.pageSize === "number" && message.pageSize > 0) {
+        pageSize = message.pageSize;
+        if (pageSizeSelect) {
+          pageSizeSelect.value = String(pageSize);
+        }
+      }
+      if (typeof message.page === "number" && message.page > 0) {
+        currentPage = message.page;
+      } else {
+        currentPage = Math.min(currentPage, getTotalPages());
+      }
+      viewport.scrollTop = 0;
       updateBulkActionState();
       render();
       return;
@@ -284,7 +416,7 @@
   }
 
   function getSelectedSessions() {
-    return state.sessions.filter((session) => selected.has(sessionKey(session)));
+    return Array.from(selected.values());
   }
 
   function sessionKey(session) {
@@ -387,7 +519,7 @@
     button.addEventListener("click", () => {
       selectedGtdFilter = filterValue;
       renderGtdFilters();
-      requestPage(0);
+      requestPage(1);
     });
     return button;
   }
@@ -407,11 +539,13 @@
       input.addEventListener("change", () => {
         if (input.checked) {
           enabledProviders.add(provider);
+          disabledProviders.delete(provider);
         } else {
           enabledProviders.delete(provider);
+          disabledProviders.add(provider);
         }
         label.classList.toggle("active", input.checked);
-        requestPage(0);
+        requestPage(1);
       });
 
       label.appendChild(input);
@@ -430,10 +564,83 @@
     }
   }
 
+  function buildPageNumbers(current, total) {
+    if (total <= 7) {
+      return Array.from({ length: total }, (_, idx) => idx + 1);
+    }
+    const pages = [1];
+    const start = Math.max(2, current - 1);
+    const end = Math.min(total - 1, current + 1);
+    if (start > 2) {
+      pages.push("...");
+    }
+    for (let p = start; p <= end; p++) {
+      pages.push(p);
+    }
+    if (end < total - 1) {
+      pages.push("...");
+    }
+    pages.push(total);
+    return pages;
+  }
+
+  function renderPagination() {
+    const total = state.filteredTotal || 0;
+    const totalPages = getTotalPages();
+    const safePage = Math.min(Math.max(1, currentPage), totalPages);
+    currentPage = safePage;
+
+    if (paginationInfoEl) {
+      paginationInfoEl.textContent = formatUi(
+        uiStrings.pageInfo || "Page {0} of {1} · {2} items",
+        safePage,
+        totalPages,
+        total
+      );
+    }
+    if (pageFirstBtn) {
+      pageFirstBtn.disabled = loadingPage || safePage <= 1;
+    }
+    if (pagePrevBtn) {
+      pagePrevBtn.disabled = loadingPage || safePage <= 1;
+    }
+    if (pageNextBtn) {
+      pageNextBtn.disabled = loadingPage || safePage >= totalPages;
+    }
+    if (pageLastBtn) {
+      pageLastBtn.disabled = loadingPage || safePage >= totalPages;
+    }
+    if (pageNumbersEl) {
+      pageNumbersEl.innerHTML = "";
+      for (const token of buildPageNumbers(safePage, totalPages)) {
+        if (token === "...") {
+          const ellipsis = document.createElement("span");
+          ellipsis.className = "page-ellipsis";
+          ellipsis.textContent = "…";
+          pageNumbersEl.appendChild(ellipsis);
+          continue;
+        }
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "page-btn" + (token === safePage ? " active" : "");
+        btn.textContent = String(token);
+        btn.disabled = loadingPage;
+        if (token === safePage) {
+          btn.setAttribute("aria-current", "page");
+        } else {
+          btn.addEventListener("click", () => {
+            requestPage(token);
+          });
+        }
+        pageNumbersEl.appendChild(btn);
+      }
+    }
+  }
+
   function render() {
     const filtered = state.sessions;
     const summaryCount = state.stats.withSummary ?? 0;
-    const shownCount = state.filteredTotal || filtered.length;
+    const shownCount = state.filteredTotal;
     statsEl.textContent = formatUi(
       uiStrings.stats || "Showing {0} of {1} catalog sessions · {2} with LLM summary",
       shownCount,
@@ -442,6 +649,7 @@
     );
     spacer.style.height = `${Math.max(filtered.length, 1) * ROW_HEIGHT}px`;
     renderRows();
+    renderPagination();
   }
 
   function renderRows() {
@@ -480,7 +688,11 @@
       check.checked = isSelected;
       check.addEventListener("change", () => {
         if (check.checked) {
-          selected.add(key);
+          selected.set(key, {
+            provider: session.provider,
+            id: session.id,
+            archived: Boolean(session.archived)
+          });
         } else {
           selected.delete(key);
         }

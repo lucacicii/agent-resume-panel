@@ -2,11 +2,15 @@ import * as fs from "node:fs/promises";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   type AgentProvider,
+  type CatalogArchiveScope,
   GTD_STATUSES,
   type GtdStatus,
   type NoteRecord,
   absFromRelMdPath,
+  archiveProjectInCatalog,
+  archiveSessionsInCatalog,
   ensureExtensionCatalogSchema,
+  findExistingCatalogSessionKeys,
   getCatalogSessionDetail,
   getNoteById,
   getNoteByRelPath,
@@ -24,7 +28,10 @@ import {
   queryUnifiedSearch,
   readNoteFile,
   readSessionTranscriptText,
-  syncSearchIndex
+  resolveIndexedProjectId,
+  syncSearchIndex,
+  unarchiveProjectInCatalog,
+  unarchiveSessionsInCatalog
 } from "@agent-resume/core";
 import { z } from "zod";
 import type { McpResolvedPaths } from "./config.js";
@@ -48,6 +55,80 @@ const PROVIDER_VALUES = [
 ] as const satisfies readonly AgentProvider[];
 
 const GTD_FILTER_VALUES = [...GTD_STATUSES, "untagged", "any-tagged"] as const;
+const ARCHIVE_SCOPE_VALUES = ["active", "archived", "all"] as const satisfies readonly CatalogArchiveScope[];
+
+const SessionTargetSchema = z.object({
+  provider: z.enum(PROVIDER_VALUES).describe("Agent provider."),
+  sessionId: z.string().min(1).describe("Agent session ID.")
+});
+
+function collectSessionTargets(input: {
+  provider?: AgentProvider;
+  sessionId?: string;
+  sessions?: Array<{ provider: AgentProvider; sessionId: string }>;
+}): { keys: Array<{ provider: AgentProvider; id: string }>; error?: string } {
+  const raw: Array<{ provider: AgentProvider; id: string }> = [];
+  const hasProvider = input.provider !== undefined;
+  const trimmedSessionId = input.sessionId?.trim();
+  const hasSessionId = Boolean(trimmedSessionId);
+  if (hasProvider !== hasSessionId) {
+    return {
+      keys: [],
+      error: "Both provider and non-empty sessionId are required when specifying a single session."
+    };
+  }
+  if (hasProvider && trimmedSessionId) {
+    raw.push({ provider: input.provider!, id: trimmedSessionId });
+  }
+  for (const item of input.sessions ?? []) {
+    const id = item.sessionId.trim();
+    if (!id) {
+      return { keys: [], error: "Each entry in sessions must include a non-empty sessionId." };
+    }
+    raw.push({ provider: item.provider, id });
+  }
+  const deduped = new Map<string, { provider: AgentProvider; id: string }>();
+  for (const item of raw) {
+    deduped.set(`${item.provider}:${item.id}`, item);
+  }
+  const keys = [...deduped.values()];
+  if (keys.length === 0) {
+    return {
+      keys: [],
+      error: "Provide either { provider, sessionId } or a non-empty sessions array."
+    };
+  }
+  if (keys.length > 200) {
+    return {
+      keys: [],
+      error: "At most 200 sessions can be updated in a single call."
+    };
+  }
+  return { keys };
+}
+
+function resolveProjectTargetInput(input: { projectId?: string; projectPath?: string }): string | undefined {
+  const id = input.projectId?.trim();
+  if (id) {
+    return id;
+  }
+  const dir = input.projectPath?.trim();
+  return dir || undefined;
+}
+
+async function syncSearchIndexIfPresent(paths: McpResolvedPaths): Promise<void> {
+  if (!(await fileExists(paths.searchIndexDbPath))) {
+    return;
+  }
+  await syncSearchIndex({
+    catalogDbPath: paths.catalogDbPath,
+    indexDbPath: paths.searchIndexDbPath,
+    panelHome: paths.panelHome,
+    antigravityHome: paths.antigravityHome,
+    opencodeHome: paths.opencodeHome,
+    almaHome: paths.almaHome
+  });
+}
 
 function jsonToolResult(payload: unknown) {
   return {
@@ -168,7 +249,8 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           indexDbPath: paths.searchIndexDbPath,
           panelHome: paths.panelHome,
           antigravityHome: paths.antigravityHome,
-          opencodeHome: paths.opencodeHome
+          opencodeHome: paths.opencodeHome,
+          almaHome: paths.almaHome
         });
       }
 
@@ -372,7 +454,11 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         includeArchived: z
           .boolean()
           .optional()
-          .describe("Include archived sessions (default true)."),
+          .describe("Include provider-native archived sessions such as Codex/Cursor native archive flags (default true)."),
+        archiveScope: z
+          .enum(ARCHIVE_SCOPE_VALUES)
+          .optional()
+          .describe("Filter by Agent Resume Panel archive status: 'active' (default), 'archived', or 'all'."),
         limit: z.number().int().min(1).max(200).optional().describe("Page size (default 30)."),
         offset: z.number().int().min(0).optional().describe("Pagination offset (default 0).")
       },
@@ -383,7 +469,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         openWorldHint: false
       }
     },
-    async ({ provider, projectPath, gtdStatus, search, includeArchived, limit, offset }) => {
+    async ({ provider, projectPath, gtdStatus, search, includeArchived, archiveScope, limit, offset }) => {
       if (!(await fileExists(paths.catalogDbPath))) {
         return jsonToolResult({ sessions: [], total: 0, hasMore: false });
       }
@@ -395,6 +481,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         gtdStatus,
         search,
         includeArchived,
+        archiveScope: archiveScope ?? "active",
         limit,
         offset
       });
@@ -473,7 +560,14 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       description:
         "List logical projects tracked by Agent Resume Panel along with aliases, paths, and session counts.",
       inputSchema: {
-        includeHidden: z.boolean().optional().describe("Include hidden projects (default false).")
+        includeHidden: z
+          .boolean()
+          .optional()
+          .describe("Legacy flag: when true and archiveScope is omitted, lists all projects ('all')."),
+        archiveScope: z
+          .enum(ARCHIVE_SCOPE_VALUES)
+          .optional()
+          .describe("Filter by panel project archive status: 'active' (default), 'archived', or 'all'.")
       },
       annotations: {
         readOnlyHint: true,
@@ -482,15 +576,216 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         openWorldHint: false
       }
     },
-    async ({ includeHidden }) => {
+    async ({ includeHidden, archiveScope }) => {
       if (!(await fileExists(paths.catalogDbPath))) {
-        return jsonToolResult({ projects: [] });
+        return jsonToolResult({ total: 0, projects: [] });
       }
       await ensureExtensionCatalogSchema(paths.catalogDbPath);
+      const effectiveScope: CatalogArchiveScope = archiveScope ?? (includeHidden ? "all" : "active");
       const projects = await listProjects(paths.catalogDbPath, {
-        includeHidden: includeHidden ?? false
+        includeHidden: includeHidden ?? false,
+        archiveScope: effectiveScope
       });
       return jsonToolResult({ total: projects.length, projects });
+    }
+  );
+
+  async function runSessionArchiveMutation(
+    mode: "archive" | "unarchive",
+    input: {
+      provider?: AgentProvider;
+      sessionId?: string;
+      sessions?: Array<{ provider: AgentProvider; sessionId: string }>;
+    }
+  ) {
+    const collected = collectSessionTargets(input);
+    if (collected.error) {
+      return errorToolResult(collected.error);
+    }
+    if (!(await fileExists(paths.catalogDbPath))) {
+      return errorToolResult(
+        `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+      );
+    }
+    await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+    const matched = await findExistingCatalogSessionKeys(paths.catalogDbPath, collected.keys);
+    const matchedSet = new Set(matched.map((item) => `${item.provider}:${item.id}`));
+    const notFound = collected.keys
+      .filter((item) => !matchedSet.has(`${item.provider}:${item.id}`))
+      .map((item) => ({ provider: item.provider, sessionId: item.id }));
+
+    const changedCount =
+      matched.length === 0
+        ? 0
+        : mode === "archive"
+          ? await archiveSessionsInCatalog(paths.catalogDbPath, matched)
+          : await unarchiveSessionsInCatalog(paths.catalogDbPath, matched);
+
+    if (matched.length > 0) {
+      await syncSearchIndexIfPresent(paths);
+    }
+
+    if (mode === "archive") {
+      return jsonToolResult({
+        archivedCount: changedCount,
+        matchedCount: matched.length,
+        notFound,
+        nativeHistoryDeleted: false
+      });
+    }
+    return jsonToolResult({
+      unarchivedCount: changedCount,
+      matchedCount: matched.length,
+      notFound
+    });
+  }
+
+  server.registerTool(
+    "archive_session",
+    {
+      title: "Archive Agent Sessions",
+      description:
+        "Hide one or more indexed sessions from recent session lists in Agent Resume Panel without deleting native agent transcripts or files.",
+      inputSchema: {
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Provider for single-session archive."),
+        sessionId: z.string().optional().describe("Session ID for single-session archive."),
+        sessions: z
+          .array(SessionTargetSchema)
+          .max(200)
+          .optional()
+          .describe("Batch of { provider, sessionId } pairs to archive (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => runSessionArchiveMutation("archive", input)
+  );
+
+  server.registerTool(
+    "unarchive_session",
+    {
+      title: "Unarchive Agent Sessions",
+      description:
+        "Restore one or more archived sessions back to active session lists (also restores their parent project if archived).",
+      inputSchema: {
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Provider for single-session restore."),
+        sessionId: z.string().optional().describe("Session ID for single-session restore."),
+        sessions: z
+          .array(SessionTargetSchema)
+          .max(200)
+          .optional()
+          .describe("Batch of { provider, sessionId } pairs to unarchive (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => runSessionArchiveMutation("unarchive", input)
+  );
+
+  server.registerTool(
+    "archive_project",
+    {
+      title: "Archive Indexed Project",
+      description:
+        "Archive an indexed project and its sessions in Agent Resume Panel without deleting any native history files. Automatically unarchives when a new session appears from the same project directory.",
+      inputSchema: {
+        projectId: z.string().optional().describe("Logical project ID (e.g. 'proj_...')."),
+        projectPath: z.string().optional().describe("Indexed project directory path.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => {
+      const target = resolveProjectTargetInput(input);
+      if (!target) {
+        return errorToolResult("Provide either projectId or projectPath.");
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const resolvedProjectId = await resolveIndexedProjectId(paths.catalogDbPath, target);
+      if (!resolvedProjectId) {
+        return errorToolResult(`Indexed project not found for '${target}'.`);
+      }
+
+      const result = await archiveProjectInCatalog(paths.catalogDbPath, resolvedProjectId);
+      await syncSearchIndexIfPresent(paths);
+
+      return jsonToolResult({
+        projectId: result.projectId,
+        archivedSessions: result.archivedSessions,
+        nativeHistoryDeleted: false,
+        autoUnarchiveOnNewSession: true
+      });
+    }
+  );
+
+  server.registerTool(
+    "unarchive_project",
+    {
+      title: "Unarchive Indexed Project",
+      description:
+        "Restore an archived project in Agent Resume Panel and optionally restore its archived sessions.",
+      inputSchema: {
+        projectId: z.string().optional().describe("Logical project ID (e.g. 'proj_...')."),
+        projectPath: z.string().optional().describe("Indexed project directory path."),
+        restoreSessions: z
+          .boolean()
+          .optional()
+          .describe("Also restore archived sessions under this project (default true).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => {
+      const target = resolveProjectTargetInput(input);
+      if (!target) {
+        return errorToolResult("Provide either projectId or projectPath.");
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const resolvedProjectId = await resolveIndexedProjectId(paths.catalogDbPath, target);
+      if (!resolvedProjectId) {
+        return errorToolResult(`Indexed project not found for '${target}'.`);
+      }
+
+      const restoreSessions = input.restoreSessions ?? true;
+      const result = await unarchiveProjectInCatalog(paths.catalogDbPath, resolvedProjectId, {
+        restoreSessions
+      });
+      await syncSearchIndexIfPresent(paths);
+
+      return jsonToolResult({
+        projectId: result.projectId,
+        unarchivedSessions: result.unarchivedSessions,
+        restoreSessions
+      });
     }
   );
 

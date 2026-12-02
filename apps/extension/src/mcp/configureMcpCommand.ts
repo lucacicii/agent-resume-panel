@@ -191,7 +191,11 @@ export function getMcpToolsCatalog(): McpToolInfo[] {
     { name: "read_note", description: t("webview.settings.mcpToolReadNoteDesc") },
     { name: "list_sessions", description: t("webview.settings.mcpToolListSessionsDesc") },
     { name: "get_session", description: t("webview.settings.mcpToolGetSessionDesc") },
-    { name: "list_projects", description: t("webview.settings.mcpToolListProjectsDesc") }
+    { name: "list_projects", description: t("webview.settings.mcpToolListProjectsDesc") },
+    { name: "archive_session", description: t("webview.settings.mcpToolArchiveSessionDesc") },
+    { name: "unarchive_session", description: t("webview.settings.mcpToolUnarchiveSessionDesc") },
+    { name: "archive_project", description: t("webview.settings.mcpToolArchiveProjectDesc") },
+    { name: "unarchive_project", description: t("webview.settings.mcpToolUnarchiveProjectDesc") }
   ];
 }
 

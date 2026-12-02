@@ -16,7 +16,7 @@ Once enabled, any MCP-compatible coding agent on your machine can query your loc
 - **Pick up GTD work immediately**: *"List my `@next` GTD tasks and read any linked notes for this project."*
 - **Onboard an agent to project context**: *"Read the project notes and latest conversation transcript for `my-repo` before drafting the implementation plan."*
 
-All 6 exposed tools are **local-first and read-only**, and continue working even when VS Code is closed.
+All **query tools** are **local-first and read-only**. The 4 **archive / unarchive tools** are non-destructive and reversible — they only update Agent Resume Panel's `catalog.db` (and sync `search_index.db` if present) and never delete native coding-agent transcripts or files, working even when VS Code is closed.
 
 ### Supported Clients
 
@@ -54,16 +54,20 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 > **Uninstall / Cleanup**  
 > Run **`Agent Resume: Configure Local MCP Server…` → `Unregister from Clients…`** to cleanly remove the `agent-resume` entry from selected clients (and remove `~/.agent-resume-panel/bin/agent-resume-mcp.cjs` once no clients remain registered).
 
-### Available MCP Tools (Read-Only)
+### Available MCP Tools
 
 | Tool | Purpose |
 |------|---------|
 | `search_agent_resume` | Full-text and fuzzy search across sessions, ACP chats, and notes/tasks |
 | `list_notes` | List notes or GTD tasks filtered by scope (`library` / `project` / `session`), project, session, or GTD status |
 | `read_note` | Read full Markdown content, parsed frontmatter, and parent/child note links |
-| `list_sessions` | List indexed sessions filtered by provider, project, GTD status, or keywords |
+| `list_sessions` | List indexed sessions filtered by provider, project, GTD status, keywords, or `archiveScope` (`active` / `archived` / `all`) |
 | `get_session` | Get session metadata, linked notes, and conversation transcript text |
-| `list_projects` | List indexed projects, aliases, and session counts |
+| `list_projects` | List indexed projects, aliases, and session counts with optional `archiveScope` (`active` / `archived` / `all`) |
+| `archive_session` | Archive one or more sessions in the panel catalog without deleting native agent transcripts |
+| `unarchive_session` | Restore archived sessions (and any archived parent project) back to active lists |
+| `archive_project` | Archive an indexed project and its sessions cleanly (auto-unarchives if a new session starts in that directory) |
+| `unarchive_project` | Restore an archived project and optionally its archived sessions (`restoreSessions`, default `true`) |
 
 ---
 
@@ -79,7 +83,7 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 - **直接承接 GTD 待办**：*“列出我当前项目的 `@next` GTD 任务，并读取关联笔记。”*
 - **快速对齐项目背景**：*“先读取这个项目的笔记和最近一次对话内容，再帮我制定改动方案。”*
 
-提供的 6 个工具均为**纯本地只读**，且不依赖 VS Code 处于打开状态。
+所有**查询类工具**均为**纯本地只读**；新增的 4 个**归档 / 恢复工具**均为非破坏性可逆操作，仅更新 Agent Resume Panel 的 `catalog.db` 状态（并同步已存在的 `search_index.db`），**绝不删除任何原生会话文件**，且同样不依赖 VS Code 处于打开状态。
 
 ### 支持的客户端
 
@@ -117,13 +121,17 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 > **注销与清理**  
 > 在 **`Agent Resume: Configure Local MCP Server…` → `从客户端注销 MCP…`** 中可一键从指定客户端移除 `agent-resume` 条目；当所有客户端都注销后，扩展会自动清理本地释放的运行时文件。
 
-### 提供的 MCP 工具（只读）
+### 提供的 MCP 工具
 
 | 工具名 | 说明 |
 |--------|------|
 | `search_agent_resume` | 跨会话、ACP 对话与笔记/任务的全文及模糊搜索 |
 | `list_notes` | 按范围（独立/项目/会话）、项目路径、会话或 GTD 状态列出笔记或任务 |
 | `read_note` | 读取指定笔记的完整 Markdown 正文、Frontmatter 与父子关联链接 |
-| `list_sessions` | 按 Provider、项目、GTD 状态或关键字筛选已索引会话 |
+| `list_sessions` | 按 Provider、项目、GTD 状态、关键字或 `archiveScope`（`active` / `archived` / `all`）筛选已索引会话 |
 | `get_session` | 获取单个会话的元数据、关联笔记及对话转录内容 |
-| `list_projects` | 列出已索引项目、别名与会话统计 |
+| `list_projects` | 列出已索引项目、别名与会话统计，支持按 `archiveScope`（`active` / `archived` / `all`）筛选 |
+| `archive_session` | 将指定单条或批量会话在面板目录中归档隐藏，绝不删除磁盘原生对话记录 |
+| `unarchive_session` | 取消归档指定单条或批量会话（若所属项目处于归档状态会联动恢复） |
+| `archive_project` | 归档已索引项目及其会话（后续同一目录新增会话时会自动取消项目归档） |
+| `unarchive_project` | 恢复已归档项目，并可选是否连带恢复其下已归档会话（`restoreSessions`，默认 `true`） |

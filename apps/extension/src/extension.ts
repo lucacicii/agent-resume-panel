@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { defaultAlmaHome } from "@agent-resume/core/extension";
+import { defaultAlmaHome, runSqliteReadOnlyJson } from "@agent-resume/core/extension";
 import { AcpChatManager, refreshAcpChatPanels } from "./acp/acpChatManager";
 import { AcpChatTreeProvider } from "./acp/acpChatTree";
 import { createAcpChatSession, panelHomeFromConfig, pickAcpAgentProvider } from "./acp/newSession";
@@ -196,6 +196,32 @@ let notesTreeView: vscode.TreeView<import("./notes/notesTree").NotesTreeNode> | 
 let recentApiSessions: AgentSession[] = [];
 let onDidChangeSessionsEmitter: vscode.EventEmitter<void> | undefined;
 let backgroundAutoRename: BackgroundAutoRenameController | undefined;
+let lastCatalogArchiveSignature: string | undefined;
+
+async function readCatalogArchiveSignature(dbPath: string): Promise<string | undefined> {
+  if (!fs.existsSync(dbPath)) {
+    return undefined;
+  }
+  try {
+    const [sessionRows, projectRows] = await Promise.all([
+      runSqliteReadOnlyJson<{ c: number; maxMs: number; sumRow: number }>(
+        dbPath,
+        `SELECT COUNT(*) AS c, COALESCE(MAX(panel_archived_at_ms), 0) AS maxMs, COALESCE(TOTAL(rowid), 0) AS sumRow
+         FROM sessions WHERE hidden = 1;`
+      ),
+      runSqliteReadOnlyJson<{ c: number; maxMs: number; sumRow: number }>(
+        dbPath,
+        `SELECT COUNT(*) AS c, COALESCE(MAX(archived_at_ms), 0) AS maxMs, COALESCE(TOTAL(rowid), 0) AS sumRow
+         FROM projects WHERE hidden = 1;`
+      )
+    ]);
+    const s = sessionRows[0] ?? { c: 0, maxMs: 0, sumRow: 0 };
+    const p = projectRows[0] ?? { c: 0, maxMs: 0, sumRow: 0 };
+    return `${s.c}:${s.maxMs}:${s.sumRow}|${p.c}:${p.maxMs}:${p.sumRow}`;
+  } catch {
+    return undefined;
+  }
+}
 
 export interface AgentResumeSessionSummary {
   provider: AgentProvider;
@@ -299,6 +325,47 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     acpStoreWatcherHome = panelHome;
   };
   replaceAcpStoreWatcher();
+  let catalogDbWatcher: vscode.Disposable | undefined;
+  let catalogDbWatcherPath: string | undefined;
+  let catalogDbRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  const checkCatalogDbExternalChange = () => {
+    if (catalogDbRefreshTimer) {
+      clearTimeout(catalogDbRefreshTimer);
+    }
+    catalogDbRefreshTimer = setTimeout(() => {
+      catalogDbRefreshTimer = undefined;
+      void (async () => {
+        const currentDbPath = loadCatalogSettings().dbPath;
+        const nextSignature = await readCatalogArchiveSignature(currentDbPath);
+        if (!nextSignature || nextSignature === lastCatalogArchiveSignature) {
+          return;
+        }
+        lastCatalogArchiveSignature = nextSignature;
+        await refresh(tree, false);
+        await Promise.all([refreshSessionSearchPanel(), refreshSessionManagerPanel()]);
+      })();
+    }, 350);
+  };
+  const replaceCatalogDbWatcher = () => {
+    const currentDbPath = loadCatalogSettings().dbPath;
+    if (catalogDbWatcher && catalogDbWatcherPath === currentDbPath) {
+      return;
+    }
+    catalogDbWatcher?.dispose();
+    const dbDir = path.dirname(currentDbPath);
+    const dbBase = path.basename(currentDbPath);
+    const watcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(vscode.Uri.file(dbDir), `{${dbBase},${dbBase}-wal}`)
+    );
+    catalogDbWatcher = vscode.Disposable.from(
+      watcher,
+      watcher.onDidCreate(checkCatalogDbExternalChange),
+      watcher.onDidChange(checkCatalogDbExternalChange),
+      watcher.onDidDelete(checkCatalogDbExternalChange)
+    );
+    catalogDbWatcherPath = currentDbPath;
+  };
+  replaceCatalogDbWatcher();
   tree.setFavoriteProjects(loadFavoriteProjects(context));
   tree.setSectionOrder(loadSectionOrder(context));
   tree.setProjectSessionSortMode((projectPath) => getProjectSessionSortMode(context, projectPath));
@@ -464,6 +531,10 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
           clearTimeout(acpStoreRefreshTimer);
         }
         acpStoreWatcher?.dispose();
+        if (catalogDbRefreshTimer) {
+          clearTimeout(catalogDbRefreshTimer);
+        }
+        catalogDbWatcher?.dispose();
       }
     },
     vscode.commands.registerCommand("agentResume.refresh", () => refresh(tree, true)),
@@ -818,8 +889,12 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
           herdrTracker.setSocketPath(cfg.get<string>("herdrSocketPath", ""));
         }
       }
-      if (event.affectsConfiguration("agentResume.panelHome")) {
+      if (
+        event.affectsConfiguration("agentResume.panelHome") ||
+        event.affectsConfiguration("agentResume.catalog.dbPath")
+      ) {
         replaceAcpStoreWatcher();
+        replaceCatalogDbWatcher();
       }
       if (event.affectsConfiguration("agentResume.uiLanguage")) {
         void refreshAllLocalizedUi(false).then(() => {
@@ -1035,6 +1110,7 @@ async function refresh(tree: SessionTreeProvider, showToast: boolean): Promise<v
     await projectAliasStore?.reload();
     await sessionGtdStore?.reload();
     await notesStore?.reload();
+    lastCatalogArchiveSignature = await readCatalogArchiveSignature(catalog.dbPath);
     tree.setCatalogSource({
       dbPath: catalog.dbPath,
       maxCap,
@@ -1130,14 +1206,8 @@ async function searchAndOpen(
   refreshTree: () => Promise<void>,
   acpChatManager: AcpChatManager
 ): Promise<void> {
-  await refresh(tree, false);
-  const catalog = loadCatalogSettings();
-  const hasNotes = (notesStore?.getAllNotes().length ?? 0) > 0;
-  if ((await queryVisibleSessionCount(catalog.dbPath)) === 0 && !hasNotes) {
-    vscode.window.showInformationMessage(t("notification.noAgentSessionsFound"));
-    return;
-  }
   await searchAndOpenSessions(context, tree, refreshTree, acpChatManager);
+  void refresh(tree, false);
 }
 
 async function autoRenameSessionCommand(

@@ -65,10 +65,12 @@ export type { AgentProvider, AgentSession, CatalogSessionRow } from "./catalog/t
 export { toAgentSession } from "./catalog/types";
 export {
   queryCatalogSessions,
+  findExistingCatalogSessionKeys,
   getCatalogSessionDetail,
   readSessionTranscriptText
 } from "./catalog/queries";
 export type {
+  CatalogArchiveScope,
   CatalogSessionWithMeta,
   CatalogSessionQueryOptions,
   CatalogSessionQueryResult,
@@ -132,6 +134,7 @@ export {
   listProjects,
   resolveProjectCwd,
   resolveProjectCwdForPath,
+  resolveIndexedProjectId,
   setProjectLocalPath,
   setProjectPinnedInCatalog,
   archiveProjectInCatalog,
