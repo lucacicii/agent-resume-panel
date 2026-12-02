@@ -8,6 +8,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.26.1]
+
+#### 改进
+
+- **项目「打开文件夹」支持自定义菜单与行内悬停**：将 Project 的「打开文件夹」（`openFolder`）纳入「自定义项目菜单」（`projectMenu.mainActions` / `projectMenu.itemOrder`），默认选中且位于第一位，支持与其他项目操作一样拖动排序、配置到项目行上 hover 显示，或取消勾选后收纳进「显示更多」（已归档项目仍保留在右键菜单顶部）。
+
 ### [2.26.0]
 
 #### 新增
@@ -696,6 +702,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.26.1]
+
+#### Improved
+
+- **Customizable Project "Open Folder" & Inline Hover Action**: Added `openFolder` to the **Customize Project Menu** (`projectMenu.mainActions` / `projectMenu.itemOrder`), checked by default and ordered first so it can be reordered, toggled for project-row hover quick actions, or folded into **Show More** when unchecked (archived projects still keep **Open Folder** at the top of their context menu).
 
 ### [2.26.0]
 
