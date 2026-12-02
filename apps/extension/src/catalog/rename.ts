@@ -12,11 +12,15 @@ export async function renameSessionWithCatalog(
   newTitle: string,
   homes: RenameHomes
 ): Promise<void> {
-  if (session.provider !== "chat") {
+  if (session.provider === "chat") {
+    await renameSession(session, newTitle, homes);
     const catalog = loadCatalogSettings();
     await setUserTitleInCatalog(catalog.dbPath, session.provider, session.id, newTitle);
+    return;
   }
 
+  const catalog = loadCatalogSettings();
+  await setUserTitleInCatalog(catalog.dbPath, session.provider, session.id, newTitle);
   await renameSession(session, newTitle, homes);
 }
 
@@ -28,10 +32,6 @@ export async function renameSessionIfUnsetWithCatalog(
   newTitle: string,
   homes: RenameHomes
 ): Promise<boolean> {
-  if (session.provider === "chat") {
-    return false;
-  }
-
   const catalog = loadCatalogSettings();
   const updated = await setUserTitleIfUnsetInCatalog(catalog.dbPath, session.provider, session.id, newTitle);
   if (!updated) {

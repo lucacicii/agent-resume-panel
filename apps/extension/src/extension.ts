@@ -293,6 +293,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     await refreshAcpChats(acpTree, false);
     tree.refresh();
     gtdTree?.refresh();
+    backgroundAutoRename?.scheduleScan(loadCatalogSettings().dbPath);
   };
   const acpChatManager = new AcpChatManager(context, refreshAfterAcpChange);
   backgroundAutoRename = new BackgroundAutoRenameController({
@@ -301,6 +302,8 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       void refresh(tree, false);
     },
     onSessionRenamed: () => {
+      void refreshAcpChats(acpTree, false);
+      void acpChatManager.refreshExternalStore();
       tree.refresh();
       gtdTree?.refresh();
       onDidChangeSessionsEmitter?.fire();
@@ -624,6 +627,11 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       void openAcpChat(acpTree, nodeOrRecord, acpChatManager);
     }),
     vscode.commands.registerCommand("agentResume.openChatSession", (nodeOrSession?: unknown) => {
+      const session = resolveSession(tree, nodeOrSession);
+      if (session?.provider === "chat") {
+        void openAcpChatById(session.id, acpChatManager);
+        return;
+      }
       void openAcpChat(acpTree, nodeOrSession, acpChatManager);
     }),
     ...menuCommand("agentResume.newChatSession", (node?: unknown, acpProvider?: unknown) => {
@@ -718,7 +726,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       vscode.env.openExternal(vscode.Uri.parse(PANEL_DOC_ISSUES))
     ),
     ...menuCommand("agentResume.autoRenameSession", (nodeOrSession?: unknown) =>
-      autoRenameSessionCommand(tree, nodeOrSession, context, () => refresh(tree, false))
+      autoRenameSessionCommand(tree, nodeOrSession, context, () => refresh(tree, false), acpTree, acpChatManager)
     ),
     ...menuCommand("agentResume.openSessionNote", (nodeOrSession?: unknown) => {
       if (!notesStore) {
@@ -1280,12 +1288,28 @@ async function autoRenameSessionCommand(
   tree: SessionTreeProvider,
   nodeOrSession: unknown,
   context: vscode.ExtensionContext,
-  refreshTree: () => Promise<void>
+  refreshTree: () => Promise<void>,
+  acpTree?: AcpChatTreeProvider,
+  acpChatManager?: AcpChatManager
 ): Promise<void> {
   const session = resolveSession(tree, nodeOrSession);
   if (!session) {
     return;
   }
+
+  const refreshAfterAutoRename = async () => {
+    if (session.provider === "chat") {
+      if (acpTree) {
+        await refreshAcpChats(acpTree, false);
+      }
+      await acpChatManager?.refreshExternalStore();
+      tree.refresh();
+      gtdTree?.refresh();
+      await Promise.all([refreshSessionSearchPanel(), refreshSessionManagerPanel()]);
+      return;
+    }
+    await refreshTree();
+  };
 
   await vscode.window.withProgress(
     {
@@ -1294,7 +1318,7 @@ async function autoRenameSessionCommand(
       cancellable: false
     },
     async () => {
-      await runAutoRename(session, tree, refreshTree, context);
+      await runAutoRename(session, tree, refreshAfterAutoRename, context);
     }
   );
 }
@@ -1893,7 +1917,7 @@ async function setSessionGtdStatusCommand(
   nodeOrSession: unknown
 ): Promise<void> {
   const session = resolveSession(tree, nodeOrSession);
-  if (!session || session.provider === "chat" || !sessionGtdStore) {
+  if (!session || !sessionGtdStore) {
     return;
   }
 
@@ -2187,7 +2211,7 @@ async function renameAcpChatCommand(
   }
 
   try {
-    await renameSession(acpRecordToAgentSession(record), nextTitle, loadRenameHomes());
+    await renameSessionWithCatalog(acpRecordToAgentSession(record), nextTitle, loadRenameHomes());
     await refreshAcpTree();
     vscode.window.showInformationMessage(t("notification.acpChatRenamed"));
   } catch (error) {

@@ -23,7 +23,7 @@ function truncateError(message: string): string {
 }
 
 /**
- * List recent unrenamed CLI sessions eligible for background auto-renaming.
+ * List recent unrenamed sessions eligible for background auto-renaming.
  */
 export async function listBackgroundAutoRenameCandidates(
   dbPath: string,
@@ -47,7 +47,6 @@ export async function listBackgroundAutoRenameCandidates(
        ON r.provider = s.provider AND r.agent_session_id = s.agent_session_id
      WHERE s.hidden = 0
        AND s.archived = 0
-       AND s.provider != 'chat'
        AND (s.user_title IS NULL OR TRIM(s.user_title) = '')
        AND s.updated_at_ms >= ${sinceMs}
        AND COALESCE(s.message_count, 0) >= ${minMessages}

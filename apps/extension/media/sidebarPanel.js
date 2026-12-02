@@ -664,9 +664,7 @@
     "copyResumeCommand",
     "openProject",
     "openInGhostty",
-    "previewSession",
-    "autoRenameSession",
-    "setGtdStatus"
+    "previewSession"
   ]);
 
   function isSessionActionSupported(session, action) {

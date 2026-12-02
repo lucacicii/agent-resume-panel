@@ -76,7 +76,7 @@ test("listBackgroundAutoRenameCandidates filters by time window, message count, 
 
   assert.deepEqual(
     candidates.map((s) => s.id),
-    ["eligible"]
+    ["acp-chat", "eligible"]
   );
 
   await fs.rm(dir, { recursive: true, force: true });

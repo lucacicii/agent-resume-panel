@@ -14,7 +14,7 @@ import { loadRenameHomes } from "../history/rename/homes";
 import { isLlmConfigured } from "./config";
 import { suggestSessionTitle } from "./sessionAssist";
 
-const BACKGROUND_AUTO_RENAME_WINDOW_MS = 24 * 60 * 60 * 1000;
+const BACKGROUND_AUTO_RENAME_WINDOW_MS = 10 * 60 * 1000;
 const BACKGROUND_AUTO_RENAME_MIN_MESSAGES = 2;
 const BACKGROUND_AUTO_RENAME_SCAN_LIMIT = 10;
 const HERDR_IDLE_DEBOUNCE_MS = 1500;

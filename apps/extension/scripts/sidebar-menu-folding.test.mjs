@@ -828,8 +828,18 @@ function menuButtonLabels(menuEl) {
   const subLabels = menuButtonLabels(h.elements.get("context-submenu")).map((i) => i.label);
   assert.deepEqual(
     subLabels,
-    ["Archive Session", "Open Note…", "Delete Notes"],
-    "ACP Show More submenu should exclude Set GTD Status and Auto Rename"
+    ["Archive Session", "Auto Rename Session", "Set GTD Status…", "Open Note…", "Delete Notes"],
+    "ACP Show More submenu should include Auto Rename Session and Set GTD Status"
+  );
+
+  // When customized onto mainActions, Auto Rename and Set GTD Status appear on ACP row hover
+  state.menuConfig.session.mainActions = ["renameSession", "autoRenameSession", "setGtdStatus"];
+  h.sendState(state);
+  const customAcpRow = h.elements.get("tree-root").querySelectorAll(".session-row")[0];
+  assert.deepEqual(
+    customAcpRow.querySelectorAll(".row-action-btn").map((btn) => btn.dataset.tooltip),
+    ["Rename ACP Chat", "Auto Rename Session", "Set GTD Status…", "More actions"],
+    "ACP row hover actions should include Auto Rename Session and Set GTD Status when configured"
   );
 }
 

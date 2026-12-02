@@ -1,5 +1,6 @@
 import { AgentSession } from "../types";
 import { RenameHomes } from "../rename";
+import { previewAcpSession } from "./acp";
 import { previewAgySession } from "./agy";
 import { previewAlmaSession } from "./alma";
 import { previewClaudeSession } from "./claude";
@@ -37,6 +38,8 @@ export async function loadSessionPreview(
       return previewCursorSession(session, homes);
     case "alma":
       return previewAlmaSession(session, homes);
+    case "chat":
+      return previewAcpSession(session, homes);
     default:
       throw new Error(`Preview is not supported for provider ${session.provider}.`);
   }

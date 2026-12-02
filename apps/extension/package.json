@@ -632,7 +632,7 @@
         "agentResume.llm.autoRenameBackground": {
           "type": "boolean",
           "default": false,
-          "description": "Automatically rename unnamed sessions from the last 24 hours in the background after refresh or when a Herdr session becomes idle. Requires LLM configuration."
+          "description": "Automatically rename unnamed sessions from the last 10 minutes in the background after refresh or when a Herdr session becomes idle. Requires LLM configuration."
         },
         "agentResume.projectMenu.mainActions": {
           "type": "array",
