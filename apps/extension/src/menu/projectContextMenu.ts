@@ -4,6 +4,7 @@ import { t } from "../i18n";
 export type ProjectMenuAction =
   | "favorite"
   | "setProjectAlias"
+  | "openFolder"
   | "openProject"
   | "openInGhostty"
   | "newChatSession"
@@ -22,6 +23,7 @@ export type ProjectMenuAction =
   | "archiveProject";
 
 export const ALL_PROJECT_MENU_ACTIONS: ProjectMenuAction[] = [
+  "openFolder",
   "favorite",
   "setProjectAlias",
   "openProject",
@@ -42,7 +44,7 @@ export const ALL_PROJECT_MENU_ACTIONS: ProjectMenuAction[] = [
   "archiveProject"
 ];
 
-const DEFAULT_MAIN_ACTIONS: ProjectMenuAction[] = ["newCodexSession", "newClaudeSession"];
+const DEFAULT_MAIN_ACTIONS: ProjectMenuAction[] = ["openFolder", "newCodexSession", "newClaudeSession"];
 
 const CONFIG_KEY = "projectMenu.mainActions";
 const ORDER_CONFIG_KEY = "projectMenu.itemOrder";
@@ -51,6 +53,7 @@ export function getProjectMenuActionLabels(): Record<ProjectMenuAction, string> 
   return {
     favorite: t("menu.project.favorite"),
     setProjectAlias: t("menu.project.setProjectAlias"),
+    openFolder: t("menu.openFolder"),
     openProject: t("menu.project.openProject"),
     openInGhostty: t("menu.project.openInGhostty"),
     newChatSession: t("menu.project.newChatSession"),

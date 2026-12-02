@@ -620,6 +620,7 @@
           "items": {
             "type": "string",
             "enum": [
+              "openFolder",
               "favorite",
               "setProjectAlias",
               "openProject",
@@ -641,16 +642,18 @@
             ]
           },
           "default": [
+            "openFolder",
             "newCodexSession",
             "newClaudeSession"
           ],
-          "description": "Project context menu items shown outside Show More. Array order is the preferred sequence. Open Folder is always visible."
+          "description": "Project context menu items shown outside Show More and as hover actions on project rows. Array order is the preferred sequence."
         },
         "agentResume.projectMenu.itemOrder": {
           "type": "array",
           "items": {
             "type": "string",
             "enum": [
+              "openFolder",
               "favorite",
               "setProjectAlias",
               "openProject",
@@ -671,6 +674,7 @@
             ]
           },
           "default": [
+            "openFolder",
             "favorite",
             "setProjectAlias",
             "openProject",

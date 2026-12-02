@@ -4,6 +4,7 @@ const PROJECT_VIEW_WHEN =
   "view == agentResume.sessions && viewItem =~ /agentResume\\.project/ && viewItem != agentResume.project.archived";
 
 const ACTIONS = [
+  "openFolder",
   "favorite",
   "setProjectAlias",
   "openProject",
@@ -36,6 +37,7 @@ const COMMANDS = {
     }
   ],
   setProjectAlias: [{ command: "agentResume.setProjectAlias" }],
+  openFolder: [{ command: "agentResume.openFolder" }],
   openProject: [{ command: "agentResume.openProject" }],
   openInGhostty: [{ command: "agentResume.openInGhostty" }],
   newChatSession: [{ command: "agentResume.newChatSession" }],

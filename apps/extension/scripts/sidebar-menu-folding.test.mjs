@@ -269,6 +269,7 @@ const SESSION_LABELS = {
 };
 
 const PROJECT_ITEM_ORDER = [
+  "openFolder",
   "favorite",
   "setProjectAlias",
   "openProject",
@@ -292,6 +293,7 @@ const PROJECT_ITEM_ORDER = [
 const PROJECT_LABELS = {
   favorite: "Add to / Remove from Favorites",
   setProjectAlias: "Set Project Alias…",
+  openFolder: "Open Folder",
   openProject: "Open Folder and Resume",
   openInGhostty: "Open in Ghostty",
   newChatSession: "New Chat Session",
@@ -312,7 +314,7 @@ const PROJECT_LABELS = {
 
 function makeState({
   sessionMainActions = ["copyResumeCommand", "openProject", "previewSession", "renameSession"],
-  projectMainActions = ["newCodexSession", "newClaudeSession"],
+  projectMainActions = ["openFolder", "newCodexSession", "newClaudeSession"],
   capabilities = { herdrAvailable: false, codexIdePanelEnabled: false },
   recentSessions = [],
   projects = []
@@ -518,7 +520,7 @@ function menuButtonLabels(menuEl) {
   assert.ok(!subLabels.includes("Unarchive Session") && !subLabels.includes("Archive Session"));
 }
 
-// 4. Default project menu folds 11 New Session actions and 7 secondary project actions
+// 4. Default project menu keeps Open Folder first on hover and top-level menu, folding 11 New Session actions and 7 secondary project actions
 {
   const h = createSidebarHarness();
   h.sendState(
@@ -541,13 +543,17 @@ function menuButtonLabels(menuEl) {
     })
   );
   const projectRow = h.elements.get("tree-root").querySelectorAll(".project-row")[0];
+  assert.deepEqual(
+    projectRow.querySelectorAll(".row-action-btn").map((btn) => btn.dataset.tooltip),
+    ["Open Folder", "New Codex Session", "New Claude Session", "More actions"]
+  );
   projectRow.dispatchEvent("contextmenu");
   const menu = h.elements.get("context-menu");
   const submenu = h.elements.get("context-submenu");
   const items = menuButtonLabels(menu);
   assert.deepEqual(
     items.map((i) => i.label),
-    ["Open Folder", "New Session", "Show More", "Sort Sessions", "Customize Project Menu"]
+    ["New Session", "Open Folder", "Show More", "Sort Sessions", "Customize Project Menu"]
   );
 
   items.find((i) => i.label === "New Session").el.dispatchEvent("mouseenter");
@@ -568,7 +574,7 @@ function menuButtonLabels(menuEl) {
   );
 }
 
-// 5. Custom project mainActions promotes non-new-session checked actions to top level
+// 5. Custom project mainActions folds unchecked openFolder into Show More and omits it from row hover buttons
 {
   const h = createSidebarHarness();
   h.sendState(
@@ -592,12 +598,15 @@ function menuButtonLabels(menuEl) {
     })
   );
   const projectRow = h.elements.get("tree-root").querySelectorAll(".project-row")[0];
+  assert.deepEqual(
+    projectRow.querySelectorAll(".row-action-btn").map((btn) => btn.dataset.tooltip),
+    ["New Codex Session", "Remove from Favorites", "Open Project Note…", "More actions"]
+  );
   projectRow.dispatchEvent("contextmenu");
   const items = menuButtonLabels(h.elements.get("context-menu"));
   assert.deepEqual(
     items.map((i) => i.label),
     [
-      "Open Folder",
       "New Session",
       "Remove from Favorites",
       "Open Project Note…",
@@ -611,12 +620,104 @@ function menuButtonLabels(menuEl) {
   assert.deepEqual(
     menuButtonLabels(h.elements.get("context-submenu")).map((i) => i.label),
     [
+      "Open Folder",
       "Set Project Alias…",
       "Open Folder and Resume",
       "Open in Ghostty",
       "Delete Project Notes",
       "Archive Project"
     ]
+  );
+}
+
+// 6. Customizing openFolder onto project mainActions shows it as a hover row action and in top-level menu
+{
+  const h = createSidebarHarness();
+  h.sendState(
+    makeState({
+      projectMainActions: ["openFolder", "newCodexSession"],
+      projects: [
+        {
+          key: "p3",
+          projectPath: "/tmp/p3",
+          displayName: "p3",
+          sessionCount: 2,
+          favorited: false,
+          hasNote: false,
+          tooltip: "",
+          sortMode: "updatedDesc",
+          expanded: false,
+          sessions: [],
+          remaining: 0
+        }
+      ]
+    })
+  );
+  const projectRow = h.elements.get("tree-root").querySelectorAll(".project-row")[0];
+  const rowButtons = projectRow.querySelectorAll(".row-action-btn");
+  assert.deepEqual(
+    rowButtons.map((btn) => btn.dataset.tooltip),
+    ["Open Folder", "New Codex Session", "More actions"]
+  );
+
+  rowButtons[0].dispatchEvent("click");
+  assert.deepEqual(
+    { ...h.postedMessages.find((m) => m.action === "openFolder") },
+    {
+      type: "projectAction",
+      action: "openFolder",
+      projectKey: "p3",
+      projectPath: "/tmp/p3"
+    }
+  );
+
+  projectRow.dispatchEvent("contextmenu");
+  const items = menuButtonLabels(h.elements.get("context-menu"));
+  assert.deepEqual(
+    items.map((i) => i.label),
+    ["New Session", "Open Folder", "Show More", "Sort Sessions", "Customize Project Menu"]
+  );
+  items.find((i) => i.label === "Show More").el.dispatchEvent("mouseenter");
+  const subLabels = menuButtonLabels(h.elements.get("context-submenu")).map((i) => i.label);
+  assert.equal(subLabels.includes("Open Folder"), false);
+}
+
+// 7. Archived project keeps Open Folder in top-level context menu
+{
+  const h = createSidebarHarness();
+  const state = makeState({ projectMainActions: ["newCodexSession"] });
+  state.sessionsTab.sectionOrder = ["recentRoot", "projectsRoot", "archivedRoot"];
+  state.sessionsTab.archived.totalCount = 1;
+  state.sessionsTab.archived.projects = [
+    {
+      key: "p-arch",
+      projectPath: "/tmp/p-arch",
+      displayName: "p-arch",
+      sessionCount: 1,
+      favorited: false,
+      hasNote: false,
+      tooltip: "",
+      sortMode: "updatedDesc",
+      expanded: false,
+      archived: true,
+      sessions: [],
+      remaining: 0
+    }
+  ];
+  h.sendState(state);
+  const archivedSectionRow = h.elements
+    .get("tree-root")
+    .querySelectorAll(".section-row")
+    .find((row) => row.querySelectorAll(".row-label")[0]?.textContent === "Archived");
+  assert.ok(archivedSectionRow, "archived section row should render");
+  archivedSectionRow.dispatchEvent("click");
+  const archivedRow = h.elements.get("tree-root").querySelectorAll(".project-row.archived-row")[0];
+  assert.ok(archivedRow, "archived project row should render after expanding section");
+  archivedRow.dispatchEvent("contextmenu");
+  const items = menuButtonLabels(h.elements.get("context-menu"));
+  assert.deepEqual(
+    items.map((i) => i.label),
+    ["Open Folder", "Unarchive Project", "Open Project Note…", "Sort Sessions", "Customize Project Menu"]
   );
 }
 

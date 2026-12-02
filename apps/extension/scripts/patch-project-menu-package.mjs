@@ -80,13 +80,12 @@ function patchManifest() {
     group: "navigation@50"
   };
 
-  const openFolderProjectEntry = {
-    command: "agentResume.openFolder",
-    when: "view == agentResume.sessions && viewItem =~ /agentResume\\.project/",
-    group: "navigation@0"
-  };
-
   const archivedProjectEntries = [
+    {
+      command: "agentResume.openFolder",
+      when: "view == agentResume.sessions && viewItem == agentResume.project.archived",
+      group: "navigation@0"
+    },
     {
       command: "agentResume.unarchiveProject",
       when: "view == agentResume.sessions && viewItem == agentResume.project.archived",
@@ -167,7 +166,6 @@ function patchManifest() {
     ...handoffBlocks.sessionHandoffTrigger,
     ...handoffBlocks.acpContextEntries,
     ...handoffBlocks.acpHandoffTrigger,
-    ...expandBlock([openFolderProjectEntry]),
     ...expandBlock(archivedProjectEntries),
     ...expandBlock(projectBlocks.mainProjectMenu),
     ...expandBlock(sessionBlocks.projectSortExtras),

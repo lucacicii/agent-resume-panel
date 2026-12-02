@@ -184,6 +184,7 @@
     const map = {
       favorite: "star",
       setProjectAlias: "edit",
+      openFolder: "folderOpen",
       openProject: "folderOpen",
       openInGhostty: "terminal",
       newChatSession: "chat",
@@ -845,22 +846,20 @@
     const mainSet = new Set(cfg.mainActions || []);
     const items = [];
 
-    items.push({
-      id: "openFolder",
-      icon: "folderOpen",
-      label: uiStrings.openFolder || "Open Folder",
-      onSelect: () =>
-        vscode.postMessage({
-          type: "projectAction",
-          action: "openFolder",
-          projectKey: project.key,
-          projectPath: project.projectPath
-        })
-    });
-
-    items.push({ separator: true });
-
     if (project.archived) {
+      items.push({
+        id: "openFolder",
+        icon: "folderOpen",
+        label: labels.openFolder || uiStrings.openFolder || "Open Folder",
+        onSelect: () =>
+          vscode.postMessage({
+            type: "projectAction",
+            action: "openFolder",
+            projectKey: project.key,
+            projectPath: project.projectPath
+          })
+      });
+      items.push({ separator: true });
       items.push({
         id: "unarchiveProject",
         icon: "archive",
