@@ -3,6 +3,7 @@ import type { GtdStatus } from "../gtd/types";
 import type { NoteScope } from "../notes/paths";
 
 export type SearchDocType = "session" | "acp" | "note";
+export type SearchArchiveScope = "active" | "archived" | "all";
 
 export interface SearchProjectScopeInput {
   projectPath?: string;
@@ -20,8 +21,22 @@ export interface SearchPageSpec {
 export interface UnifiedSearchRequest {
   indexDbPath: string;
   query?: string;
+  /** Optional multi-query synonym/alias list (up to 6) fused via RRF. */
+  queries?: string[];
   projectScope?: SearchProjectScopeInput;
+  /** Optional provider filter (matches session provider or ACP acp_provider). */
+  providers?: string[];
   gtdFilter?: string | null;
+  /** Filter docs updated at or after this Unix ms timestamp. */
+  sinceMs?: number;
+  /** Filter docs updated at or before this Unix ms timestamp. */
+  untilMs?: number;
+  /** Archive filter: 'active' (archived=0), 'archived' (archived=1), or 'all'. */
+  archiveScope?: SearchArchiveScope;
+  /** Max characters per extracted snippet (default 140). */
+  snippetChars?: number;
+  /** Max context snippets returned per hit (default 2, max 5). */
+  maxSnippets?: number;
   sessionsPage?: SearchPageSpec;
   acpPage?: SearchPageSpec;
   notesPage?: SearchPageSpec;
@@ -45,12 +60,22 @@ export interface UnifiedSearchHit {
   relMdPath?: string;
   filename?: string;
   linkedSessionKey?: string;
+  createdAt?: number;
   updatedAt: number;
+  updatedAtIso?: string;
   archived?: boolean;
-  /** Context snippet extracted around a matched term in body/summary. */
+  /** Primary context snippet extracted around the highest-density matched region. */
   snippet?: string;
+  /** Top non-overlapping context snippets for body/content hits. */
+  snippets?: string[];
+  /** Compact snippet from the final assistant reply (helps assess task completion). */
+  lastAssistantSnippet?: string;
+  /** Total conversation turns indexed for this session/ACP thread. */
+  turnCount?: number;
   /** Which field primarily drove the match. */
   matchSource?: "title" | "summary" | "project" | "branch" | "filename" | "body" | "fuzzy";
+  /** Which sub-queries matched this document when multi-query RRF was used. */
+  matchedQueries?: string[];
   score: number;
 }
 
@@ -113,6 +138,10 @@ export interface SearchDocRowInput {
   filename: string;
   linkedSessionKey: string;
   body: string;
+  cjkBigrams: string;
+  lastAssistantSnippet: string;
+  turnCount: number;
+  createdAtMs: number;
   updatedAtMs: number;
   archived: number;
   sourceSig: string;

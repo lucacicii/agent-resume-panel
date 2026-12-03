@@ -5,8 +5,11 @@ import path from "node:path";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import {
+  closeSearchReadConnections,
   ensureExtensionCatalogSchema,
   queryUnifiedSearch,
+  readSessionTranscriptSlice,
+  resetSearchIndexSchemaCache,
   runSqliteTransaction,
   searchIndexDbPath,
   syncSearchIndex
@@ -230,6 +233,272 @@ test("unified search indexes sessions, ACP, and notes incrementally and supports
     });
     assert.equal(agyAfterHide.sessions.total, 0);
   } finally {
+    closeSearchReadConnections(indexDb);
+    await fs.rm(panelHome, { recursive: true, force: true });
+  }
+});
+
+test("unified search v2: schema upgrade, CJK 2-gram, BM25 relaxed OR, multi-query RRF, filters, and turn slicing", async () => {
+  const panelHome = await fs.mkdtemp(path.join(os.tmpdir(), "agent-resume-search-v2-"));
+  const catalogDb = path.join(panelHome, "catalog.db");
+  const indexDb = searchIndexDbPath(panelHome);
+  const agyHome = path.join(panelHome, "agy");
+
+  try {
+    await ensureExtensionCatalogSchema(catalogDb);
+
+    // Simulate a legacy schema_version='1' search_index.db missing v2 columns
+    execFileSync("sqlite3", [
+      indexDb,
+      `CREATE TABLE search_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+       INSERT INTO search_meta(key, value) VALUES ('schema_version', '1');
+       CREATE TABLE search_docs (id INTEGER PRIMARY KEY AUTOINCREMENT, doc_type TEXT NOT NULL, doc_key TEXT NOT NULL UNIQUE, title TEXT NOT NULL DEFAULT '');`
+    ]);
+    resetSearchIndexSchemaCache(indexDb);
+
+    const projectA = "/tmp/proj-v2-a";
+    const claudeFile = path.join(panelHome, "claude-v2.jsonl");
+    const filler = "背景日志说明 ".repeat(120);
+    await fs.writeFile(
+      claudeFile,
+      [
+        JSON.stringify({
+          type: "user",
+          timestamp: "2026-11-28T09:00:00.000Z",
+          message: { role: "user", content: "请排查表格导出超时的问题" }
+        }),
+        JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-11-28T09:05:00.000Z",
+          message: { role: "assistant", content: `${filler}我们在 exportXlsx 里定位到了流式写入瓶颈。` }
+        }),
+        JSON.stringify({
+          type: "user",
+          timestamp: "2026-11-28T09:10:00.000Z",
+          message: { role: "user", content: "修完记得跑单测并提交" }
+        }),
+        JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-11-28T09:20:00.000Z",
+          message: {
+            role: "assistant",
+            content: "已完成 Excel 导出优化，单测全部通过，并提交到 feat/export-stream 分支。"
+          }
+        })
+      ].join("\n"),
+      "utf8"
+    );
+
+    const codexFile = path.join(panelHome, "codex-v2.jsonl");
+    await fs.writeFile(
+      codexFile,
+      [
+        JSON.stringify({
+          type: "response_item",
+          timestamp: "2026-11-20T08:00:00.000Z",
+          payload: {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "修复登录鉴权 token 刷新逻辑" }]
+          }
+        }),
+        JSON.stringify({
+          type: "response_item",
+          timestamp: "2026-11-20T08:15:00.000Z",
+          payload: {
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: "登录鉴权修复完成，已验证通过。" }]
+          }
+        })
+      ].join("\n"),
+      "utf8"
+    );
+
+    const tRecent = Date.parse("2026-11-28T09:20:00.000Z");
+    const tOlder = Date.parse("2026-11-20T08:15:00.000Z");
+
+    await runSqliteTransaction(catalogDb, [
+      `INSERT INTO sessions (provider, agent_session_id, title, project_path, updated_at_ms, archived, branch, hidden, transcript_kind, transcript_refs)
+       VALUES ('claude', 's-export', '表格导出优化', '${projectA}', ${tRecent}, 0, 'feat/export-stream', 0, 'jsonl', '${JSON.stringify({ kind: "jsonl", paths: [claudeFile] })}')`,
+      `INSERT INTO sessions (provider, agent_session_id, title, project_path, updated_at_ms, archived, branch, hidden, transcript_kind, transcript_refs)
+       VALUES ('codex', 's-auth', '登录鉴权修复', '${projectA}', ${tOlder}, 1, 'fix/auth', 0, 'jsonl', '${JSON.stringify({ kind: "jsonl", paths: [codexFile] })}')`,
+      `INSERT INTO session_gtd (provider, agent_session_id, status, updated_at_ms)
+       VALUES ('claude', 's-export', 'next', ${tRecent})`
+    ]);
+
+    // 1. Legacy v1 DB automatically upgrades to v2 and indexes new metadata
+    const syncStats = await syncSearchIndex({
+      catalogDbPath: catalogDb,
+      indexDbPath: indexDb,
+      panelHome,
+      antigravityHome: agyHome
+    });
+    assert.equal(syncStats.indexedSessions, 2);
+
+    // 2. CJK 2-gram FTS search ("登录", "导出")
+    const cjk2Res = await queryUnifiedSearch({
+      indexDbPath: indexDb,
+      query: "登录"
+    });
+    assert.equal(cjk2Res.sessions.total, 1);
+    assert.equal(cjk2Res.sessions.items[0].id, "s-auth");
+    assert.ok(cjk2Res.sessions.items[0].lastAssistantSnippet?.includes("登录鉴权修复完成"));
+    assert.equal(cjk2Res.sessions.items[0].turnCount, 2);
+    assert.equal(cjk2Res.sessions.items[0].updatedAtIso, "2026-11-20T08:15:00.000Z");
+
+    // 3. Relaxed multi-term OR fallback when one term does not exist
+    const relaxedRes = await queryUnifiedSearch({
+      indexDbPath: indexDb,
+      query: "exportXlsx 不存在的关键词"
+    });
+    assert.equal(relaxedRes.sessions.total, 1);
+    assert.equal(relaxedRes.sessions.items[0].id, "s-export");
+    assert.ok(relaxedRes.sessions.items[0].lastAssistantSnippet?.includes("feat/export-stream"));
+    assert.ok((relaxedRes.sessions.items[0].snippets?.length ?? 0) >= 1);
+
+    // 4. Multi-query RRF fusion
+    const rrfRes = await queryUnifiedSearch({
+      indexDbPath: indexDb,
+      queries: ["exportXlsx", "导出", "不存在的别名"]
+    });
+    assert.equal(rrfRes.sessions.total, 1);
+    assert.equal(rrfRes.sessions.items[0].id, "s-export");
+    assert.deepEqual(rrfRes.sessions.items[0].matchedQueries, ["exportXlsx", "导出"]);
+
+    // 5. gtdFilter="any-tagged", providers, sinceMs/untilMs, archiveScope
+    const anyTagged = await queryUnifiedSearch({
+      indexDbPath: indexDb,
+      gtdFilter: "any-tagged"
+    });
+    assert.equal(anyTagged.sessions.total, 1);
+    assert.equal(anyTagged.sessions.items[0].id, "s-export");
+
+    const providerOnly = await queryUnifiedSearch({
+      indexDbPath: indexDb,
+      providers: ["codex"]
+    });
+    assert.equal(providerOnly.sessions.total, 1);
+    assert.equal(providerOnly.sessions.items[0].id, "s-auth");
+
+    const timeFiltered = await queryUnifiedSearch({
+      indexDbPath: indexDb,
+      sinceMs: Date.parse("2026-11-25T00:00:00.000Z")
+    });
+    assert.equal(timeFiltered.sessions.total, 1);
+    assert.equal(timeFiltered.sessions.items[0].id, "s-export");
+
+    const activeOnly = await queryUnifiedSearch({
+      indexDbPath: indexDb,
+      archiveScope: "active"
+    });
+    assert.equal(activeOnly.sessions.total, 1);
+    assert.equal(activeOnly.sessions.items[0].id, "s-export");
+
+    const archivedOnly = await queryUnifiedSearch({
+      indexDbPath: indexDb,
+      archiveScope: "archived"
+    });
+    assert.equal(archivedOnly.sessions.total, 1);
+    assert.equal(archivedOnly.sessions.items[0].id, "s-auth");
+
+    // 6. Structured turn slicing: head (default), tail, around, range
+    const refsRaw = JSON.stringify({ kind: "jsonl", paths: [claudeFile] });
+
+    const headSlice = await readSessionTranscriptSlice({
+      panelHome,
+      provider: "claude",
+      sessionId: "s-export",
+      transcriptRefsRaw: refsRaw,
+      maxTurns: 2
+    });
+    assert.equal(headSlice.view, "head");
+    assert.equal(headSlice.totalTurns, 4);
+    assert.equal(headSlice.returnedTurns, 2);
+    assert.equal(headSlice.startTurn, 1);
+    assert.equal(headSlice.endTurn, 2);
+    assert.equal(headSlice.truncated, true);
+    assert.match(headSlice.transcript, /\[Turn #1 \| 2026-11-28T09:00:00\.000Z \| user\]/);
+
+    const tailSlice = await readSessionTranscriptSlice({
+      panelHome,
+      provider: "claude",
+      sessionId: "s-export",
+      transcriptRefsRaw: refsRaw,
+      view: "tail",
+      maxTurns: 2,
+      maxChars: 500
+    });
+    assert.equal(tailSlice.view, "tail");
+    assert.equal(tailSlice.endTurn, 4);
+    assert.match(tailSlice.transcript, /feat\/export-stream/);
+
+    const aroundSlice = await readSessionTranscriptSlice({
+      panelHome,
+      provider: "claude",
+      sessionId: "s-export",
+      transcriptRefsRaw: refsRaw,
+      view: "around",
+      aroundQuery: "exportXlsx",
+      contextTurns: 0
+    });
+    assert.equal(aroundSlice.view, "around");
+    assert.deepEqual(aroundSlice.matchedTurnIndices, [2]);
+    assert.equal(aroundSlice.returnedTurns, 1);
+    assert.equal(aroundSlice.turns[0].index, 2);
+
+    const rangeSlice = await readSessionTranscriptSlice({
+      panelHome,
+      provider: "claude",
+      sessionId: "s-export",
+      transcriptRefsRaw: refsRaw,
+      view: "range",
+      fromTurn: 3,
+      toTurn: 4
+    });
+    assert.equal(rangeSlice.startTurn, 3);
+    assert.equal(rangeSlice.endTurn, 4);
+    assert.equal(rangeSlice.returnedTurns, 2);
+
+    // 7. Agy brain logs must take precedence even when transcript_refs points to history.jsonl
+    const agyLogsDir = path.join(agyHome, "brain", "agy-v2", ".system_generated", "logs");
+    await fs.mkdir(agyLogsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(agyLogsDir, "transcript_full.jsonl"),
+      [
+        JSON.stringify({
+          type: "USER_INPUT",
+          step_index: 1,
+          timestamp: "2026-11-28T10:00:00.000Z",
+          content: "<USER_REQUEST>检查 AGY 完整日志读取</USER_REQUEST>"
+        }),
+        JSON.stringify({
+          type: "PLANNER_RESPONSE",
+          step_index: 2,
+          timestamp: "2026-11-28T10:01:00.000Z",
+          content: "AGY 回复正文已完整解析，包含关键词 agy-brain-marker。"
+        })
+      ].join("\n"),
+      "utf8"
+    );
+    const agySlice = await readSessionTranscriptSlice({
+      panelHome,
+      antigravityHome: agyHome,
+      provider: "agy",
+      sessionId: "agy-v2",
+      transcriptRefsRaw: JSON.stringify({
+        kind: "jsonl",
+        paths: [path.join(agyHome, "history.jsonl")]
+      }),
+      view: "around",
+      aroundQuery: "agy-brain-marker",
+      contextTurns: 0
+    });
+    assert.equal(agySlice.totalTurns, 2);
+    assert.deepEqual(agySlice.matchedTurnIndices, [2]);
+    assert.match(agySlice.transcript, /\[Turn #2 \| 2026-11-28T10:01:00\.000Z \| assistant\]/);
+  } finally {
+    closeSearchReadConnections(indexDb);
     await fs.rm(panelHome, { recursive: true, force: true });
   }
 });

@@ -1,4 +1,3 @@
-import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { parseStringListJson } from "../notes/work";
 import { runSqliteJson } from "../sqlite";
@@ -10,15 +9,20 @@ import {
 } from "./db";
 import {
   DEFAULT_MAX_BODY_CHARS,
-  extractAgyConversationText,
-  extractAlmaConversationTextMap,
-  extractJsonlFilesConversationText,
+  extractAgyTurns,
+  extractAlmaTurnsMap,
+  extractEarliestTurnTimestampMs,
+  extractJsonlFilesTurns,
+  extractLastAssistantSnippet,
   extractNoteBodyText,
-  extractOpenCodeConversationTextMap,
+  extractOpenCodeTurnsMap,
+  extractUniqueCjkBigrams,
   loadAgyHistoryFallbackMap,
   parseTranscriptRefsJson,
   resolveAgySessionLogFiles,
-  statSignature
+  statSignature,
+  turnsToBodyText,
+  type SessionTurn
 } from "./extract";
 import type { SearchDocRowInput, SearchIndexSyncStats, SyncSearchIndexOptions } from "./types";
 
@@ -50,6 +54,7 @@ interface CatalogNoteSyncRow {
   rel_md_path: string;
   title: string | null;
   content_preview: string | null;
+  created_at_ms: number | null;
   updated_at_ms: number;
   gtd_status: string | null;
   next_action: string | null;
@@ -166,7 +171,7 @@ async function performSyncSearchIndex(
       jsonlPaths = [refs.threadPath];
       fileSig = await statSignature(jsonlPaths);
     } else {
-      fileSig = `meta-only`;
+      fileSig = "meta-only";
     }
 
     const fullSig = JSON.stringify([metaSig, fileSig]);
@@ -185,18 +190,34 @@ async function performSyncSearchIndex(
     }
 
     let body = "";
+    let lastAssistantSnippet = "";
+    let turnCount = 0;
+    let createdAtMs = 0;
+
     if (row.provider === "agy") {
       if (agyLogs.length > 0) {
-        body = await extractAgyConversationText(agyLogs, maxBodyChars);
+        const turns = await extractAgyTurns(agyLogs);
+        body = turnsToBodyText(turns, maxBodyChars);
+        lastAssistantSnippet = extractLastAssistantSnippet(turns);
+        turnCount = turns.length;
+        createdAtMs = extractEarliestTurnTimestampMs(turns);
       } else {
         if (!agyHistoryFallback) {
           agyHistoryFallback = await loadAgyHistoryFallbackMap(options.antigravityHome);
         }
-        body = agyHistoryFallback.get(row.agent_session_id) ?? "";
+        body = (agyHistoryFallback.get(row.agent_session_id) ?? "").slice(0, maxBodyChars);
       }
     } else if (jsonlPaths.length > 0) {
-      body = await extractJsonlFilesConversationText(jsonlPaths, row.provider, maxBodyChars);
+      const turns = await extractJsonlFilesTurns(jsonlPaths, row.provider);
+      body = turnsToBodyText(turns, maxBodyChars);
+      lastAssistantSnippet = extractLastAssistantSnippet(turns);
+      turnCount = turns.length;
+      createdAtMs = extractEarliestTurnTimestampMs(turns);
     }
+
+    const cjkBigrams = extractUniqueCjkBigrams(
+      [displayTitle, summary, branch, body].filter(Boolean).join("\n")
+    );
 
     pendingUpserts.push({
       docType,
@@ -216,6 +237,10 @@ async function performSyncSearchIndex(
       filename: "",
       linkedSessionKey: "",
       body,
+      cjkBigrams,
+      lastAssistantSnippet,
+      turnCount,
+      createdAtMs: createdAtMs || Number(row.updated_at_ms) || 0,
       updatedAtMs: Number(row.updated_at_ms) || 0,
       archived: row.archived ? 1 : 0,
       sourceSig: fullSig
@@ -225,12 +250,21 @@ async function performSyncSearchIndex(
   // Batch extract dirty SQLite sessions (OpenCode & Alma)
   for (const { dialect, dbPath, entries } of dirtySqliteByDb.values()) {
     const ids = entries.map((e) => e.row.agent_session_id);
-    const bodyMap =
+    const turnsMap: Map<string, SessionTurn[]> =
       dialect === "alma"
-        ? await extractAlmaConversationTextMap(dbPath, ids, maxBodyChars)
-        : await extractOpenCodeConversationTextMap(dbPath, ids, maxBodyChars);
+        ? await extractAlmaTurnsMap(dbPath, ids)
+        : await extractOpenCodeTurnsMap(dbPath, ids);
     for (const { row, docKey, sig } of entries) {
       const displayTitle = (row.user_title?.trim() || row.title || row.agent_session_id).trim();
+      const summary = (row.session_summary ?? "").trim();
+      const branch = (row.branch ?? "").trim();
+      const turns = turnsMap.get(row.agent_session_id) ?? [];
+      const body = turnsToBodyText(turns, maxBodyChars);
+      const lastAssistantSnippet = extractLastAssistantSnippet(turns);
+      const createdAtMs = extractEarliestTurnTimestampMs(turns) || Number(row.updated_at_ms) || 0;
+      const cjkBigrams = extractUniqueCjkBigrams(
+        [displayTitle, summary, branch, body].filter(Boolean).join("\n")
+      );
       pendingUpserts.push({
         docType: "session",
         docKey,
@@ -238,17 +272,21 @@ async function performSyncSearchIndex(
         acpProvider: "",
         itemId: row.agent_session_id,
         title: displayTitle,
-        summary: (row.session_summary ?? "").trim(),
+        summary,
         projectPath: (row.project_path ?? "").trim(),
         projectId: (row.project_id ?? "").trim(),
         projectsText: "",
-        branch: (row.branch ?? "").trim(),
+        branch,
         gtdStatus: (row.gtd_status ?? "").trim(),
         scope: "",
         relMdPath: "",
         filename: "",
         linkedSessionKey: "",
-        body: bodyMap.get(row.agent_session_id) ?? "",
+        body,
+        cjkBigrams,
+        lastAssistantSnippet,
+        turnCount: turns.length,
+        createdAtMs,
         updatedAtMs: Number(row.updated_at_ms) || 0,
         archived: row.archived ? 1 : 0,
         sourceSig: sig
@@ -305,6 +343,9 @@ async function performSyncSearchIndex(
     }
 
     const body = await extractNoteBodyText(absPath, maxBodyChars);
+    const cjkBigrams = extractUniqueCjkBigrams(
+      [title, summary, note.filename, body].filter(Boolean).join("\n")
+    );
 
     pendingUpserts.push({
       docType: "note",
@@ -324,6 +365,10 @@ async function performSyncSearchIndex(
       filename: note.filename,
       linkedSessionKey: linkedKey,
       body,
+      cjkBigrams,
+      lastAssistantSnippet: "",
+      turnCount: 0,
+      createdAtMs: Number(note.created_at_ms) || Number(note.updated_at_ms) || 0,
       updatedAtMs: Number(note.updated_at_ms) || 0,
       archived: note.archived_at_ms != null ? 1 : 0,
       sourceSig: fullSig
@@ -379,7 +424,7 @@ async function loadCatalogNotesForIndex(catalogDbPath: string): Promise<CatalogN
     return await runSqliteJson<CatalogNoteSyncRow>(
       catalogDbPath,
       `SELECT n.note_id, n.scope, n.provider, n.agent_session_id, n.project_path,
-              n.filename, n.rel_md_path, n.title, n.content_preview, n.updated_at_ms,
+              n.filename, n.rel_md_path, n.title, n.content_preview, n.created_at_ms, n.updated_at_ms,
               g.status AS gtd_status, w.next_action, w.decision, w.projects_json,
               w.primary_project, a.archived_at_ms
        FROM notes n

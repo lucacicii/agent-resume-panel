@@ -1,4 +1,5 @@
 export type {
+  SearchArchiveScope,
   SearchDocType,
   SearchProjectScopeInput,
   SearchPageSpec,
@@ -10,14 +11,23 @@ export type {
   SearchIndexSyncStats
 } from "./types";
 export {
+  SEARCH_SCHEMA_VERSION,
   SEARCH_INDEX_SCHEMA_SQL,
   ensureSearchIndexSchema,
   resetSearchIndexSchemaCache,
+  closeSearchReadConnections,
   hasInProcessSqlite
 } from "./db";
+export {
+  extractUniqueCjkBigrams,
+  extractLastAssistantSnippet,
+  isCjkBigramTerm,
+  type SessionTurn
+} from "./extract";
 export { syncSearchIndex } from "./indexer";
 export {
   queryUnifiedSearch,
   fuzzySubsequenceScore,
-  extractBestSnippet
+  extractBestSnippet,
+  extractTopSnippets
 } from "./query";

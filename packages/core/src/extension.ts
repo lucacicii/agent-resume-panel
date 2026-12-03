@@ -193,16 +193,20 @@ export {
 } from "./catalog/autoRenameState";
 export type { AutoRenameCandidateQueryOptions } from "./catalog/autoRenameState";
 export {
+  SEARCH_SCHEMA_VERSION,
   SEARCH_INDEX_SCHEMA_SQL,
   ensureSearchIndexSchema,
   resetSearchIndexSchemaCache,
+  closeSearchReadConnections,
   hasInProcessSqlite,
   syncSearchIndex,
   queryUnifiedSearch,
   fuzzySubsequenceScore,
-  extractBestSnippet
+  extractBestSnippet,
+  extractTopSnippets
 } from "./search";
 export type {
+  SearchArchiveScope,
   SearchDocType,
   SearchProjectScopeInput,
   SearchPageSpec,

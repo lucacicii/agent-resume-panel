@@ -30,6 +30,7 @@ import {
   listChildLinks,
   listLibraryNotes,
   listProjectNotes,
+  listProjectPathVariants,
   listProjects,
   listSessionNotes,
   listTasks,
@@ -39,16 +40,19 @@ import {
   queryCatalogSessions,
   queryUnifiedSearch,
   readNoteFile,
-  readSessionTranscriptText,
+  readSessionTranscriptSlice,
   reconcileNotesIndex,
   resolveIndexedProjectId,
   setNotesGtdStatus,
   setSessionsGtdStatus,
+  syncAgentSessions,
   syncSearchIndex,
   unarchiveNoteDirectories,
   unarchiveNotesWithAncestors,
   unarchiveProjectInCatalog,
-  unarchiveSessionsInCatalog
+  unarchiveSessionsInCatalog,
+  type SearchProjectScopeInput,
+  type UnifiedSearchHit
 } from "@agent-resume/core";
 import { z } from "zod";
 import type { McpResolvedPaths } from "./config.js";
@@ -152,10 +156,61 @@ function jsonToolResult(payload: unknown) {
     content: [
       {
         type: "text" as const,
-        text: JSON.stringify(payload, null, 2)
+        text: JSON.stringify(payload)
       }
     ]
   };
+}
+
+const CATALOG_SYNC_TTL_MS = 60_000;
+const CATALOG_MTIME_AVOID_MS = 30_000;
+const SEARCH_SYNC_TTL_MS = 30_000;
+const RELATIVE_TIME_RE = /^(\d+(?:\.\d+)?)\s*(m|min|h|hr|d|w)$/i;
+
+function parseTimeFilterMs(
+  raw: string | undefined,
+  nowMs = Date.now()
+): { ms?: number; error?: string } {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return {};
+  }
+  const rel = RELATIVE_TIME_RE.exec(trimmed);
+  if (rel) {
+    const amount = Number(rel[1]);
+    const unit = rel[2].toLowerCase();
+    const unitMs =
+      unit === "m" || unit === "min"
+        ? 60_000
+        : unit === "h" || unit === "hr"
+          ? 3_600_000
+          : unit === "d"
+            ? 86_400_000
+            : 7 * 86_400_000;
+    return { ms: Math.floor(nowMs - amount * unitMs) };
+  }
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (Number.isFinite(num) && num > 0) {
+      return { ms: num > 1e12 ? Math.floor(num) : Math.floor(num * 1000) };
+    }
+  }
+  const parsed = Date.parse(trimmed);
+  if (Number.isFinite(parsed) && parsed > 0) {
+    return { ms: Math.floor(parsed) };
+  }
+  return {
+    error: `Invalid time filter '${raw}'. Use relative duration (e.g. '24h', '7d', '30m') or ISO-8601 date/timestamp.`
+  };
+}
+
+async function fileMtimeMsSafe(filePath: string): Promise<number> {
+  try {
+    const st = await fs.stat(filePath);
+    return Math.floor(st.mtimeMs);
+  } catch {
+    return 0;
+  }
 }
 
 function errorToolResult(message: string) {
@@ -297,58 +352,57 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     version: MCP_SERVER_VERSION
   });
 
-  server.registerTool(
-    "search_agent_resume",
-    {
-      title: "Search Notes & Agent Sessions",
-      description:
-        "Full-text and fuzzy search across Agent Resume Panel coding sessions, ACP chats, and Markdown notes/tasks.",
-      inputSchema: {
-        query: z
-          .string()
-          .optional()
-          .describe("Search keywords (empty returns most recently updated items)."),
-        types: z
-          .array(z.enum(["session", "acp", "note"]))
-          .optional()
-          .describe("Document columns to search. Defaults to all: ['session', 'acp', 'note']."),
-        projectPath: z
-          .string()
-          .optional()
-          .describe("Optional project directory path to filter results."),
-        gtdStatus: z
-          .enum(GTD_FILTER_VALUES)
-          .optional()
-          .describe("Optional GTD status filter (e.g. inbox, next, waiting, done, untagged)."),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .max(100)
-          .optional()
-          .describe("Max results per column (default 20)."),
-        offset: z.number().int().min(0).optional().describe("Pagination offset per column.")
-      },
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false
+  let lastCatalogSyncMs = 0;
+  let lastSearchSyncMs = 0;
+  let lastSyncedAtIso: string | undefined;
+  let activeFreshSync: Promise<void> | undefined;
+
+  async function ensureFreshSearchIndex(forceRefresh = false): Promise<string | undefined> {
+    if (activeFreshSync) {
+      await activeFreshSync;
+      return lastSyncedAtIso;
+    }
+
+    const run = async () => {
+      const now = Date.now();
+      let catalogMtime = await fileMtimeMsSafe(paths.catalogDbPath);
+
+      // Refresh catalog from native agent homes when configured (skip if VS Code recently wrote catalog.db)
+      if (paths.catalogSyncOptions) {
+        const shouldSyncCatalog =
+          forceRefresh ||
+          catalogMtime === 0 ||
+          (now - lastCatalogSyncMs > CATALOG_SYNC_TTL_MS &&
+            now - catalogMtime > CATALOG_MTIME_AVOID_MS);
+        if (shouldSyncCatalog) {
+          try {
+            await ensureExtensionCatalogSchema(paths.catalogDbPath);
+            await syncAgentSessions({
+              ...paths.catalogSyncOptions,
+              dbPath: paths.catalogDbPath,
+              panelHome: paths.panelHome,
+              stalePolicy: "off"
+            });
+            lastCatalogSyncMs = Date.now();
+            catalogMtime = await fileMtimeMsSafe(paths.catalogDbPath);
+          } catch {
+            // Keep serving existing catalog data if a provider directory is unavailable
+          }
+        }
       }
-    },
-    async ({ query, types, projectPath, gtdStatus, limit, offset }) => {
-      const hasCatalog = await fileExists(paths.catalogDbPath);
-      if (!hasCatalog) {
-        return jsonToolResult({
-          warning: `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`,
-          sessions: { items: [], total: 0, hasMore: false },
-          acp: { items: [], total: 0, hasMore: false },
-          notes: { items: [], total: 0, hasMore: false }
-        });
+
+      if (catalogMtime === 0) {
+        return;
       }
 
       const hasSearchIndex = await fileExists(paths.searchIndexDbPath);
-      if (!hasSearchIndex) {
+      const shouldSyncSearch =
+        forceRefresh ||
+        !hasSearchIndex ||
+        Date.now() - lastSearchSyncMs > SEARCH_SYNC_TTL_MS ||
+        catalogMtime > lastSearchSyncMs;
+
+      if (shouldSyncSearch) {
         await ensureExtensionCatalogSchema(paths.catalogDbPath);
         await syncSearchIndex({
           catalogDbPath: paths.catalogDbPath,
@@ -358,21 +412,241 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           opencodeHome: paths.opencodeHome,
           almaHome: paths.almaHome
         });
+        lastSearchSyncMs = Date.now();
+        lastSyncedAtIso = new Date(lastSearchSyncMs).toISOString();
+      }
+    };
+
+    activeFreshSync = run().finally(() => {
+      activeFreshSync = undefined;
+    });
+    await activeFreshSync;
+    return lastSyncedAtIso;
+  }
+
+  async function resolveSearchProjectScope(
+    rawProjectPath?: string
+  ): Promise<SearchProjectScopeInput | undefined> {
+    const trimmed = rawProjectPath?.trim();
+    if (!trimmed) {
+      return undefined;
+    }
+    try {
+      const resolvedId = await resolveIndexedProjectId(paths.catalogDbPath, trimmed);
+      if (resolvedId) {
+        const variants = await listProjectPathVariants(paths.catalogDbPath, resolvedId);
+        return {
+          projectPath: trimmed,
+          projectId: resolvedId,
+          candidatePaths: variants.map((v) => v.absolutePath)
+        };
+      }
+    } catch {
+      // Fall back to raw path scope
+    }
+    return { projectPath: trimmed };
+  }
+
+  server.registerTool(
+    "search_agent_resume",
+    {
+      title: "Search Notes & Agent Sessions",
+      description:
+        "Full-text (BM25 + CJK 2-gram) and fuzzy search across Agent Resume Panel coding sessions, ACP chats, and Markdown notes/tasks. Returns project path, branch, timestamps, multi-window snippets, and final assistant conclusion so the calling agent can inspect details via get_session or local git/code. For fuzzy or ambiguous topics, pass 2-6 synonym/alias variants (Chinese/English/code/branch keywords) in `queries` for RRF-fused recall.",
+      inputSchema: {
+        query: z
+          .string()
+          .optional()
+          .describe("Search keywords (empty returns most recently updated items)."),
+        queries: z
+          .array(z.string().min(1))
+          .max(6)
+          .optional()
+          .describe(
+            "Optional 2-6 synonym/alias keyword variants (e.g. ['导出', 'excel', 'xlsx', 'export']) fused via RRF for higher recall on fuzzy topics."
+          ),
+        types: z
+          .array(z.enum(["session", "acp", "note"]))
+          .optional()
+          .describe("Document columns to search. Defaults to all: ['session', 'acp', 'note']."),
+        providers: z
+          .array(z.enum(PROVIDER_VALUES))
+          .optional()
+          .describe("Optional agent provider filter (e.g. ['claude', 'codex', 'agy'])."),
+        projectPath: z
+          .string()
+          .optional()
+          .describe("Optional project directory path or logical projectId (automatically resolves aliases/worktrees)."),
+        gtdStatus: z
+          .enum(GTD_FILTER_VALUES)
+          .optional()
+          .describe("Optional GTD status filter (e.g. inbox, next, waiting, done, untagged, any-tagged)."),
+        since: z
+          .string()
+          .optional()
+          .describe("Filter items updated at or after this time (e.g. '24h', '7d', '2026-12-01', or ISO-8601)."),
+        until: z
+          .string()
+          .optional()
+          .describe("Filter items updated at or before this time (relative duration or ISO-8601)."),
+        archiveScope: z
+          .enum(ARCHIVE_SCOPE_VALUES)
+          .optional()
+          .describe("Archive filter: 'active' (archived=0), 'archived' (archived=1), or 'all'."),
+        mode: z
+          .enum(["columns", "merged"])
+          .optional()
+          .describe("Result layout: 'columns' (default, split by sessions/acp/notes) or 'merged' (single relevance-ranked Top-K list across types)."),
+        snippetChars: z
+          .number()
+          .int()
+          .min(80)
+          .max(800)
+          .optional()
+          .describe("Max characters per context snippet (default 180)."),
+        maxSnippets: z
+          .number()
+          .int()
+          .min(1)
+          .max(5)
+          .optional()
+          .describe("Max non-overlapping context snippets per body hit (default 2)."),
+        refresh: z
+          .boolean()
+          .optional()
+          .describe("Force incremental catalog & search index sync before querying (default false; auto-syncs on TTL)."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe("Max results per column in 'columns' mode (default 20), or total results in 'merged' mode (default 15)."),
+        offset: z.number().int().min(0).optional().describe("Pagination offset.")
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({
+      query,
+      queries,
+      types,
+      providers,
+      projectPath,
+      gtdStatus,
+      since,
+      until,
+      archiveScope,
+      mode,
+      snippetChars,
+      maxSnippets,
+      refresh,
+      limit,
+      offset
+    }) => {
+      const nowMs = Date.now();
+      const sinceParsed = parseTimeFilterMs(since, nowMs);
+      if (sinceParsed.error) {
+        return errorToolResult(sinceParsed.error);
+      }
+      const untilParsed = parseTimeFilterMs(until, nowMs);
+      if (untilParsed.error) {
+        return errorToolResult(untilParsed.error);
       }
 
-      const page = { limit: limit ?? 20, offset: offset ?? 0 };
+      const syncedAt = await ensureFreshSearchIndex(Boolean(refresh));
+
+      const hasCatalog = await fileExists(paths.catalogDbPath);
+      if (!hasCatalog) {
+        const empty =
+          mode === "merged"
+            ? {
+                mode: "merged" as const,
+                warning: `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`,
+                items: [],
+                total: 0,
+                hasMore: false
+              }
+            : {
+                warning: `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`,
+                sessions: { items: [], total: 0, hasMore: false },
+                acp: { items: [], total: 0, hasMore: false },
+                notes: { items: [], total: 0, hasMore: false }
+              };
+        return jsonToolResult(empty);
+      }
+
+      const projectScope = await resolveSearchProjectScope(projectPath);
+      const effectiveMode = mode ?? "columns";
+      const safeOffset = Math.max(0, Math.floor(offset ?? 0));
+
+      if (effectiveMode === "merged") {
+        const mergedLimit = Math.max(1, Math.min(Math.floor(limit ?? 15), 100));
+        const perColumnFetch = Math.min(200, safeOffset + mergedLimit);
+        const result = await queryUnifiedSearch({
+          indexDbPath: paths.searchIndexDbPath,
+          query: query ?? "",
+          queries,
+          columns: types,
+          providers,
+          projectScope,
+          gtdFilter: gtdStatus ?? null,
+          sinceMs: sinceParsed.ms,
+          untilMs: untilParsed.ms,
+          archiveScope,
+          snippetChars: snippetChars ?? 180,
+          maxSnippets: maxSnippets ?? 2,
+          sessionsPage: { offset: 0, limit: perColumnFetch },
+          acpPage: { offset: 0, limit: perColumnFetch },
+          notesPage: { offset: 0, limit: perColumnFetch }
+        });
+
+        const combined: UnifiedSearchHit[] = [
+          ...result.sessions.items,
+          ...result.acp.items,
+          ...result.notes.items
+        ].sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
+
+        const total = result.sessions.total + result.acp.total + result.notes.total;
+        const items = combined.slice(safeOffset, safeOffset + mergedLimit);
+        return jsonToolResult({
+          mode: "merged",
+          items,
+          total,
+          hasMore: safeOffset + items.length < total,
+          indexedCounts: result.indexedCounts,
+          queryTimeMs: result.queryTimeMs,
+          ...(syncedAt ? { lastSyncedAt: syncedAt } : {})
+        });
+      }
+
+      const page = { limit: limit ?? 20, offset: safeOffset };
       const result = await queryUnifiedSearch({
         indexDbPath: paths.searchIndexDbPath,
         query: query ?? "",
+        queries,
         columns: types,
-        projectScope: projectPath?.trim() ? { projectPath: projectPath.trim() } : undefined,
+        providers,
+        projectScope,
         gtdFilter: gtdStatus ?? null,
+        sinceMs: sinceParsed.ms,
+        untilMs: untilParsed.ms,
+        archiveScope,
+        snippetChars: snippetChars ?? 180,
+        maxSnippets: maxSnippets ?? 2,
         sessionsPage: page,
         acpPage: page,
         notesPage: page
       });
 
-      return jsonToolResult(result);
+      return jsonToolResult({
+        ...result,
+        ...(syncedAt ? { lastSyncedAt: syncedAt } : {})
+      });
     }
   );
 
@@ -623,14 +897,50 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     {
       title: "Get Session Detail & Transcript",
       description:
-        "Fetch metadata, linked notes, and conversation transcript text for a specific session.",
+        "Fetch metadata, linked notes, and timestamped role-labeled conversation turns for a specific session. Defaults to view='head'. Use view='tail' to check final outcome/completion status, view='around' with aroundQuery to jump straight to where a topic was discussed, or view='range' with fromTurn/toTurn to page through turns.",
       inputSchema: {
         provider: z.enum(PROVIDER_VALUES).describe("Agent provider (e.g. codex, claude, agy, chat)."),
         sessionId: z.string().min(1).describe("Session ID."),
         includeTranscript: z
           .boolean()
           .optional()
-          .describe("Whether to load conversation transcript text (default true)."),
+          .describe("Whether to load conversation transcript turns (default true)."),
+        view: z
+          .enum(["head", "tail", "around", "range"])
+          .optional()
+          .describe(
+            "Slice mode: 'head' (default, from start), 'tail' (latest turns/conclusion), 'around' (context around aroundQuery), or 'range' (fromTurn..toTurn)."
+          ),
+        maxTurns: z
+          .number()
+          .int()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Max conversation turns to return (default 40)."),
+        fromTurn: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe("1-based start turn index (used with view='range')."),
+        toTurn: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe("1-based inclusive end turn index (used with view='range')."),
+        aroundQuery: z
+          .string()
+          .optional()
+          .describe("Keyword(s) to locate matching turns when view='around'."),
+        contextTurns: z
+          .number()
+          .int()
+          .min(0)
+          .max(20)
+          .optional()
+          .describe("Turns before and after each matched turn in view='around' (default 3)."),
         maxChars: z
           .number()
           .int()
@@ -646,7 +956,18 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         openWorldHint: false
       }
     },
-    async ({ provider, sessionId, includeTranscript, maxChars }) => {
+    async ({
+      provider,
+      sessionId,
+      includeTranscript,
+      view,
+      maxTurns,
+      fromTurn,
+      toTurn,
+      aroundQuery,
+      contextTurns,
+      maxChars
+    }) => {
       if (!(await fileExists(paths.catalogDbPath))) {
         return errorToolResult(`Catalog database not found at ${paths.catalogDbPath}.`);
       }
@@ -658,15 +979,21 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       }
 
       const linkedNotes = await listSessionNotes(paths.catalogDbPath, provider, sessionId);
-      const transcript =
+      const slice =
         includeTranscript === false
           ? undefined
-          : await readSessionTranscriptText({
+          : await readSessionTranscriptSlice({
               panelHome: paths.panelHome,
               antigravityHome: paths.antigravityHome,
               provider,
               sessionId,
               transcriptRefsRaw: detail.transcriptRefsRaw,
+              view,
+              maxTurns,
+              fromTurn,
+              toTurn,
+              aroundQuery,
+              contextTurns,
               maxChars
             });
 
@@ -677,7 +1004,21 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           ...n,
           absPath: absFromRelMdPath(paths.panelHome, n.relMdPath)
         })),
-        transcript
+        ...(slice
+          ? {
+              transcript: slice.transcript,
+              transcriptMeta: {
+                view: slice.view,
+                totalTurns: slice.totalTurns,
+                returnedTurns: slice.returnedTurns,
+                startTurn: slice.startTurn,
+                endTurn: slice.endTurn,
+                truncated: slice.truncated,
+                ...(slice.matchedTurnIndices ? { matchedTurnIndices: slice.matchedTurnIndices } : {})
+              },
+              turns: slice.turns
+            }
+          : {})
       });
     }
   );

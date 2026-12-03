@@ -4,13 +4,15 @@ import { acpThreadPath } from "../acp/store";
 import { isGtdStatus, type GtdStatus } from "../gtd/types";
 import { normalizeProjectPath, toPortableKey, expandHome } from "../pathUtils";
 import {
-  extractAgyConversationText,
-  extractAlmaConversationTextMap,
-  extractJsonlFilesConversationText,
-  extractOpenCodeConversationTextMap,
+  extractAgyTurns,
+  extractAlmaTurnsMap,
+  extractJsonlFilesTurns,
+  extractOpenCodeTurnsMap,
   loadAgyHistoryFallbackMap,
   parseTranscriptRefsJson,
-  resolveAgySessionLogFiles
+  resolveAgySessionLogFiles,
+  turnsToBodyText,
+  type SessionTurn
 } from "../search/extract";
 import { escapeSqlLiteral, runSqliteReadOnlyJson } from "../sqlite";
 import { DEFAULT_AGENT_HOMES } from "../transcript/homes";
@@ -49,6 +51,42 @@ export interface CatalogSessionDetail {
   session: CatalogSessionWithMeta;
   transcriptKind?: string;
   transcriptRefsRaw?: string;
+}
+
+export type SessionTranscriptView = "head" | "tail" | "around" | "range";
+
+export interface SessionTranscriptSliceOptions {
+  panelHome: string;
+  antigravityHome?: string;
+  provider: AgentProvider;
+  sessionId: string;
+  transcriptRefsRaw?: string;
+  view?: SessionTranscriptView;
+  maxChars?: number;
+  maxTurns?: number;
+  fromTurn?: number;
+  toTurn?: number;
+  aroundQuery?: string;
+  contextTurns?: number;
+}
+
+export interface FormattedSessionTurn {
+  index: number;
+  role: "user" | "assistant";
+  timestamp?: string;
+  text: string;
+}
+
+export interface SessionTranscriptSliceResult {
+  transcript: string;
+  view: SessionTranscriptView;
+  totalTurns: number;
+  returnedTurns: number;
+  startTurn: number;
+  endTurn: number;
+  truncated: boolean;
+  matchedTurnIndices?: number[];
+  turns: FormattedSessionTurn[];
 }
 
 interface SessionQueryRow extends CatalogSessionRow {
@@ -249,6 +287,69 @@ export async function getCatalogSessionDetail(
   };
 }
 
+async function loadSessionTurns(options: {
+  panelHome: string;
+  antigravityHome?: string;
+  provider: AgentProvider;
+  sessionId: string;
+  transcriptRefsRaw?: string;
+}): Promise<SessionTurn[]> {
+  const refs = parseTranscriptRefsJson(options.transcriptRefsRaw);
+
+  if (options.provider === "chat") {
+    const threadFile = refs?.threadPath || acpThreadPath(options.panelHome, options.sessionId);
+    try {
+      await fs.access(threadFile);
+      return await extractJsonlFilesTurns([threadFile], "chat");
+    } catch {
+      return [];
+    }
+  }
+
+  if (refs?.kind === "sqlite" && refs.dbPath) {
+    const isAlma = refs.dialect === "alma" || options.provider === "alma";
+    const map = isAlma
+      ? await extractAlmaTurnsMap(refs.dbPath, [options.sessionId])
+      : await extractOpenCodeTurnsMap(refs.dbPath, [options.sessionId]);
+    return map.get(options.sessionId) ?? [];
+  }
+
+  if (options.provider === "agy") {
+    const agyHome = options.antigravityHome ?? expandHome(DEFAULT_AGENT_HOMES.antigravityHome);
+    const resolvedLogs = await resolveAgySessionLogFiles(agyHome, options.sessionId);
+    const logFiles =
+      resolvedLogs.length > 0
+        ? resolvedLogs
+        : (refs?.paths ?? []).filter((p) => path.basename(p) !== "history.jsonl");
+    if (logFiles.length > 0) {
+      const turns = await extractAgyTurns(logFiles);
+      if (turns.length > 0) {
+        return turns;
+      }
+    }
+    const fallbackMap = await loadAgyHistoryFallbackMap(agyHome);
+    const rawFallback = fallbackMap.get(options.sessionId) ?? "";
+    if (!rawFallback) {
+      return [];
+    }
+    return rawFallback
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((text, idx) => ({
+        index: idx + 1,
+        role: "user" as const,
+        text
+      }));
+  }
+
+  if (refs?.paths && refs.paths.length > 0) {
+    return extractJsonlFilesTurns(refs.paths, options.provider);
+  }
+
+  return [];
+}
+
 export async function readSessionTranscriptText(options: {
   panelHome: string;
   antigravityHome?: string;
@@ -258,45 +359,192 @@ export async function readSessionTranscriptText(options: {
   maxChars?: number;
 }): Promise<string> {
   const maxChars = Math.max(500, Math.min(options.maxChars ?? DEFAULT_TRANSCRIPT_MAX_CHARS, 512_000));
-  const refs = parseTranscriptRefsJson(options.transcriptRefsRaw);
+  const turns = await loadSessionTurns(options);
+  return turnsToBodyText(turns, maxChars);
+}
 
-  if (options.provider === "chat") {
-    const threadFile = refs?.threadPath || acpThreadPath(options.panelHome, options.sessionId);
-    try {
-      await fs.access(threadFile);
-      return await extractJsonlFilesConversationText([threadFile], "chat", maxChars);
-    } catch {
-      return "";
-    }
+function formatTurnHeader(turn: FormattedSessionTurn): string {
+  return turn.timestamp
+    ? `[Turn #${turn.index} | ${turn.timestamp} | ${turn.role}]`
+    : `[Turn #${turn.index} | ${turn.role}]`;
+}
+
+function formatTurnList(turns: readonly FormattedSessionTurn[]): string {
+  return turns.map((t) => `${formatTurnHeader(t)}\n${t.text}`).join("\n\n");
+}
+
+function toFormattedTurn(turn: SessionTurn, textOverride?: string): FormattedSessionTurn {
+  return {
+    index: turn.index,
+    role: turn.role,
+    ...(turn.timestampMs ? { timestamp: new Date(turn.timestampMs).toISOString() } : {}),
+    text: textOverride ?? turn.text
+  };
+}
+
+export async function readSessionTranscriptSlice(
+  options: SessionTranscriptSliceOptions
+): Promise<SessionTranscriptSliceResult> {
+  const effectiveView: SessionTranscriptView =
+    options.view ??
+    (options.aroundQuery?.trim()
+      ? "around"
+      : options.fromTurn !== undefined || options.toTurn !== undefined
+        ? "range"
+        : "head");
+
+  const maxChars = Math.max(500, Math.min(options.maxChars ?? DEFAULT_TRANSCRIPT_MAX_CHARS, 512_000));
+  const maxTurns = Math.max(1, Math.min(Math.floor(options.maxTurns ?? 40), 200));
+
+  const allTurns = await loadSessionTurns(options);
+  const totalTurns = allTurns.length;
+  if (totalTurns === 0) {
+    return {
+      transcript: "",
+      view: effectiveView,
+      totalTurns: 0,
+      returnedTurns: 0,
+      startTurn: 0,
+      endTurn: 0,
+      truncated: false,
+      ...(effectiveView === "around" ? { matchedTurnIndices: [] } : {}),
+      turns: []
+    };
   }
 
-  if (refs?.kind === "sqlite" && refs.dbPath) {
-    const isAlma = refs.dialect === "alma" || options.provider === "alma";
-    const map = isAlma
-      ? await extractAlmaConversationTextMap(refs.dbPath, [options.sessionId], maxChars)
-      : await extractOpenCodeConversationTextMap(refs.dbPath, [options.sessionId], maxChars);
-    return map.get(options.sessionId) ?? "";
-  }
+  let selectedRaw: SessionTurn[] = [];
+  let matchedTurnIndices: number[] | undefined;
+  let truncatedByTurns = false;
 
-  if (options.provider === "agy") {
-    const agyHome = options.antigravityHome ?? expandHome(DEFAULT_AGENT_HOMES.antigravityHome);
-    const logFiles =
-      refs?.paths && refs.paths.length > 0
-        ? refs.paths
-        : await resolveAgySessionLogFiles(agyHome, options.sessionId);
-    if (logFiles.length > 0) {
-      const text = await extractAgyConversationText(logFiles, maxChars);
-      if (text) {
-        return text;
+  if (effectiveView === "head") {
+    selectedRaw = allTurns.slice(0, maxTurns);
+    truncatedByTurns = totalTurns > selectedRaw.length;
+  } else if (effectiveView === "tail") {
+    const startIdx = Math.max(0, totalTurns - maxTurns);
+    selectedRaw = allTurns.slice(startIdx);
+    truncatedByTurns = startIdx > 0;
+  } else if (effectiveView === "range") {
+    const startTurn = Math.max(1, Math.min(Math.floor(options.fromTurn ?? 1), totalTurns));
+    const requestedEnd =
+      options.toTurn !== undefined
+        ? Math.max(startTurn, Math.min(Math.floor(options.toTurn), totalTurns))
+        : Math.min(totalTurns, startTurn + maxTurns - 1);
+    const cappedEnd = Math.min(requestedEnd, startTurn + maxTurns - 1);
+    selectedRaw = allTurns.slice(startTurn - 1, cappedEnd);
+    truncatedByTurns = startTurn > 1 || cappedEnd < totalTurns;
+  } else {
+    // view === "around"
+    const rawQuery = options.aroundQuery?.trim() ?? "";
+    const terms = [...new Set(rawQuery.toLowerCase().split(/\s+/).filter(Boolean))];
+    const contextTurns = Math.max(0, Math.min(Math.floor(options.contextTurns ?? 3), 20));
+    const matches: Array<{ idx: number; hitCount: number }> = [];
+
+    if (terms.length > 0) {
+      for (let i = 0; i < allTurns.length; i++) {
+        const lower = allTurns[i].text.toLowerCase();
+        let hitCount = 0;
+        for (const t of terms) {
+          if (lower.includes(t)) hitCount++;
+        }
+        if (hitCount > 0) {
+          matches.push({ idx: i, hitCount });
+        }
       }
     }
-    const fallbackMap = await loadAgyHistoryFallbackMap(agyHome);
-    return (fallbackMap.get(options.sessionId) ?? "").slice(0, maxChars);
+
+    matches.sort((a, b) => b.hitCount - a.hitCount || a.idx - b.idx);
+    matchedTurnIndices = matches.map((m) => allTurns[m.idx].index);
+
+    if (matches.length === 0) {
+      return {
+        transcript: "",
+        view: "around",
+        totalTurns,
+        returnedTurns: 0,
+        startTurn: 0,
+        endTurn: 0,
+        truncated: false,
+        matchedTurnIndices: [],
+        turns: []
+      };
+    }
+
+    const picked = new Set<number>();
+    for (const m of matches) {
+      const from = Math.max(0, m.idx - contextTurns);
+      const to = Math.min(totalTurns - 1, m.idx + contextTurns);
+      for (let i = from; i <= to; i++) {
+        if (picked.size >= maxTurns) break;
+        picked.add(i);
+      }
+      if (picked.size >= maxTurns) break;
+    }
+
+    const sortedIndices = [...picked].sort((a, b) => a - b);
+    selectedRaw = sortedIndices.map((i) => allTurns[i]);
+    truncatedByTurns = selectedRaw.length < totalTurns;
   }
 
-  if (refs?.paths && refs.paths.length > 0) {
-    return extractJsonlFilesConversationText(refs.paths, options.provider, maxChars);
+  // Apply maxChars budget (for tail view, keep the newest turns first so the ending is never cut off)
+  const formatted: FormattedSessionTurn[] = [];
+  let truncatedByChars = false;
+  let usedChars = 0;
+
+  if (effectiveView === "tail") {
+    const rev: FormattedSessionTurn[] = [];
+    for (let i = selectedRaw.length - 1; i >= 0; i--) {
+      const turn = selectedRaw[i];
+      const f = toFormattedTurn(turn);
+      const overhead = formatTurnHeader(f).length + 3;
+      const remaining = maxChars - usedChars - overhead;
+      if (remaining <= 0) {
+        truncatedByChars = true;
+        break;
+      }
+      if (f.text.length > remaining) {
+        const keepLen = Math.max(80, remaining);
+        rev.push(toFormattedTurn(turn, `…${f.text.slice(-keepLen)}`));
+        usedChars = maxChars;
+        truncatedByChars = true;
+        break;
+      }
+      rev.push(f);
+      usedChars += overhead + f.text.length;
+    }
+    formatted.push(...rev.reverse());
+  } else {
+    for (const turn of selectedRaw) {
+      const f = toFormattedTurn(turn);
+      const overhead = formatTurnHeader(f).length + 3;
+      const remaining = maxChars - usedChars - overhead;
+      if (remaining <= 0) {
+        truncatedByChars = true;
+        break;
+      }
+      if (f.text.length > remaining) {
+        const keepLen = Math.max(80, remaining);
+        formatted.push(toFormattedTurn(turn, `${f.text.slice(0, keepLen)}…`));
+        usedChars = maxChars;
+        truncatedByChars = true;
+        break;
+      }
+      formatted.push(f);
+      usedChars += overhead + f.text.length;
+    }
   }
 
-  return "";
+  const startTurn = formatted.length > 0 ? formatted[0].index : 0;
+  const endTurn = formatted.length > 0 ? formatted[formatted.length - 1].index : 0;
+
+  return {
+    transcript: formatTurnList(formatted),
+    view: effectiveView,
+    totalTurns,
+    returnedTurns: formatted.length,
+    startTurn,
+    endTurn,
+    truncated: truncatedByTurns || truncatedByChars,
+    ...(matchedTurnIndices ? { matchedTurnIndices } : {}),
+    turns: formatted
+  };
 }

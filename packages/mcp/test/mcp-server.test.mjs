@@ -500,6 +500,65 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
         name: "set_note_gtd_status",
         arguments: { noteId, status: "inbox" }
       });
+
+      // Upgraded search_agent_resume: multi-query RRF, merged mode, filters, any-tagged, and compact JSON
+      const rawSearchToolRes = await client.callTool({
+        name: "search_agent_resume",
+        arguments: {
+          queries: ["standalone stdio", "nonexistent-alias"],
+          mode: "merged",
+          providers: ["codex"],
+          gtdStatus: "any-tagged",
+          since: "2023-01-01",
+          refresh: true
+        }
+      });
+      assert.ok(!rawSearchToolRes.content[0].text.includes("\n  "), "MCP JSON response should be compact");
+      const mergedRes = parseToolJson(rawSearchToolRes);
+      assert.equal(mergedRes.mode, "merged");
+      assert.equal(mergedRes.total, 1);
+      assert.equal(mergedRes.items[0].id, "sess-123");
+      assert.ok(mergedRes.items[0].lastAssistantSnippet?.includes("standalone stdio CLI package"));
+      assert.ok(typeof mergedRes.lastSyncedAt === "string");
+
+      // Upgraded get_session: default head view, tail view, around view, and structured turns
+      const headDetail = parseToolJson(
+        await client.callTool({
+          name: "get_session",
+          arguments: { provider: "codex", sessionId: "sess-123", maxTurns: 1 }
+        })
+      );
+      assert.equal(headDetail.transcriptMeta.view, "head");
+      assert.equal(headDetail.transcriptMeta.totalTurns, 2);
+      assert.equal(headDetail.transcriptMeta.returnedTurns, 1);
+      assert.equal(headDetail.turns[0].role, "user");
+
+      const tailDetail = parseToolJson(
+        await client.callTool({
+          name: "get_session",
+          arguments: { provider: "codex", sessionId: "sess-123", view: "tail", maxTurns: 1 }
+        })
+      );
+      assert.equal(tailDetail.transcriptMeta.view, "tail");
+      assert.equal(tailDetail.transcriptMeta.startTurn, 2);
+      assert.equal(tailDetail.turns[0].role, "assistant");
+      assert.match(tailDetail.transcript, /\[Turn #2 \| assistant\]/);
+
+      const aroundDetail = parseToolJson(
+        await client.callTool({
+          name: "get_session",
+          arguments: {
+            provider: "codex",
+            sessionId: "sess-123",
+            view: "around",
+            aroundQuery: "standalone",
+            contextTurns: 0
+          }
+        })
+      );
+      assert.equal(aroundDetail.transcriptMeta.view, "around");
+      assert.deepEqual(aroundDetail.transcriptMeta.matchedTurnIndices, [2]);
+      assert.equal(aroundDetail.turns[0].index, 2);
     } finally {
       await Promise.all([client.close(), server.close()]);
     }

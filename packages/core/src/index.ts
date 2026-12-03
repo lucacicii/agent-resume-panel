@@ -76,14 +76,19 @@ export {
   queryCatalogSessions,
   findExistingCatalogSessionKeys,
   getCatalogSessionDetail,
-  readSessionTranscriptText
+  readSessionTranscriptText,
+  readSessionTranscriptSlice
 } from "./catalog/queries";
 export type {
   CatalogArchiveScope,
   CatalogSessionWithMeta,
   CatalogSessionQueryOptions,
   CatalogSessionQueryResult,
-  CatalogSessionDetail
+  CatalogSessionDetail,
+  SessionTranscriptView,
+  SessionTranscriptSliceOptions,
+  FormattedSessionTurn,
+  SessionTranscriptSliceResult
 } from "./catalog/queries";
 export {
   ensureExtensionCatalogSchema,
@@ -349,14 +354,22 @@ export {
 } from "./notes/fs";
 
 export {
+  SEARCH_SCHEMA_VERSION,
   SEARCH_INDEX_SCHEMA_SQL,
   ensureSearchIndexSchema,
   resetSearchIndexSchemaCache,
+  closeSearchReadConnections,
   hasInProcessSqlite,
   syncSearchIndex,
   queryUnifiedSearch,
   fuzzySubsequenceScore,
   extractBestSnippet,
+  extractTopSnippets,
+  extractUniqueCjkBigrams,
+  extractLastAssistantSnippet,
+  isCjkBigramTerm,
+  type SessionTurn,
+  type SearchArchiveScope,
   type SearchDocType,
   type SearchProjectScopeInput,
   type SearchPageSpec,

@@ -1,10 +1,12 @@
+import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { escapeSqlLiteral, runSqlite, runSqliteJson, runSqliteTransaction } from "../sqlite";
 import type { SearchDocRowInput } from "./types";
 
-const SEARCH_SCHEMA_VERSION = "1";
+export const SEARCH_SCHEMA_VERSION = "2";
 const SQLITE_BUSY_TIMEOUT_MS = 15_000;
+const READ_CONN_IDLE_MS = 5_000;
 
 type NodeDatabaseSyncType = {
   new (
@@ -32,8 +34,25 @@ try {
   NodeDatabaseSync = null;
 }
 
+interface CachedReadConnection {
+  db: InstanceType<NodeDatabaseSyncType>;
+  ino: number;
+  dev: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
 const ensuredIndexPaths = new Set<string>();
 const indexWriteQueues = new Map<string, Promise<void>>();
+const readConnections = new Map<string, CachedReadConnection>();
+
+export const SEARCH_INDEX_DROP_SQL = `
+DROP TRIGGER IF EXISTS search_docs_ai;
+DROP TRIGGER IF EXISTS search_docs_ad;
+DROP TRIGGER IF EXISTS search_docs_au;
+DROP TABLE IF EXISTS search_docs_fts;
+DROP TABLE IF EXISTS search_docs_cjk_fts;
+DROP TABLE IF EXISTS search_docs;
+`;
 
 export const SEARCH_INDEX_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS search_meta (
@@ -60,6 +79,10 @@ CREATE TABLE IF NOT EXISTS search_docs (
   filename TEXT NOT NULL DEFAULT '',
   linked_session_key TEXT NOT NULL DEFAULT '',
   body TEXT NOT NULL DEFAULT '',
+  cjk_bigrams TEXT NOT NULL DEFAULT '',
+  last_assistant_snippet TEXT NOT NULL DEFAULT '',
+  turn_count INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL DEFAULT 0,
   updated_at_ms INTEGER NOT NULL DEFAULT 0,
   archived INTEGER NOT NULL DEFAULT 0,
   source_sig TEXT NOT NULL DEFAULT ''
@@ -69,6 +92,8 @@ CREATE INDEX IF NOT EXISTS idx_search_docs_type_updated ON search_docs(doc_type,
 CREATE INDEX IF NOT EXISTS idx_search_docs_type_project ON search_docs(doc_type, project_path);
 CREATE INDEX IF NOT EXISTS idx_search_docs_type_project_id ON search_docs(doc_type, project_id);
 CREATE INDEX IF NOT EXISTS idx_search_docs_type_gtd ON search_docs(doc_type, gtd_status);
+CREATE INDEX IF NOT EXISTS idx_search_docs_type_provider ON search_docs(doc_type, provider);
+CREATE INDEX IF NOT EXISTS idx_search_docs_type_archived ON search_docs(doc_type, archived);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS search_docs_fts USING fts5(
   title,
@@ -82,21 +107,36 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_docs_fts USING fts5(
   tokenize='trigram'
 );
 
+CREATE VIRTUAL TABLE IF NOT EXISTS search_docs_cjk_fts USING fts5(
+  cjk_bigrams,
+  content='search_docs',
+  content_rowid='id',
+  tokenize='unicode61'
+);
+
 CREATE TRIGGER IF NOT EXISTS search_docs_ai AFTER INSERT ON search_docs BEGIN
   INSERT INTO search_docs_fts(rowid, title, summary, project_path, branch, filename, body)
   VALUES (new.id, new.title, new.summary, new.project_path, new.branch, new.filename, new.body);
+  INSERT INTO search_docs_cjk_fts(rowid, cjk_bigrams)
+  VALUES (new.id, new.cjk_bigrams);
 END;
 
 CREATE TRIGGER IF NOT EXISTS search_docs_ad AFTER DELETE ON search_docs BEGIN
   INSERT INTO search_docs_fts(search_docs_fts, rowid, title, summary, project_path, branch, filename, body)
   VALUES ('delete', old.id, old.title, old.summary, old.project_path, old.branch, old.filename, old.body);
+  INSERT INTO search_docs_cjk_fts(search_docs_cjk_fts, rowid, cjk_bigrams)
+  VALUES ('delete', old.id, old.cjk_bigrams);
 END;
 
 CREATE TRIGGER IF NOT EXISTS search_docs_au AFTER UPDATE ON search_docs BEGIN
   INSERT INTO search_docs_fts(search_docs_fts, rowid, title, summary, project_path, branch, filename, body)
   VALUES ('delete', old.id, old.title, old.summary, old.project_path, old.branch, old.filename, old.body);
+  INSERT INTO search_docs_cjk_fts(search_docs_cjk_fts, rowid, cjk_bigrams)
+  VALUES ('delete', old.id, old.cjk_bigrams);
   INSERT INTO search_docs_fts(rowid, title, summary, project_path, branch, filename, body)
   VALUES (new.id, new.title, new.summary, new.project_path, new.branch, new.filename, new.body);
+  INSERT INTO search_docs_cjk_fts(rowid, cjk_bigrams)
+  VALUES (new.id, new.cjk_bigrams);
 END;
 `;
 
@@ -104,7 +144,34 @@ export function hasInProcessSqlite(): boolean {
   return NodeDatabaseSync !== null;
 }
 
+export function closeSearchReadConnections(indexDbPath?: string): void {
+  if (indexDbPath) {
+    const resolved = path.resolve(indexDbPath);
+    const entry = readConnections.get(resolved);
+    if (entry) {
+      if (entry.timer) clearTimeout(entry.timer);
+      try {
+        entry.db.close();
+      } catch {
+        // ignore close error
+      }
+      readConnections.delete(resolved);
+    }
+    return;
+  }
+  for (const [key, entry] of readConnections.entries()) {
+    if (entry.timer) clearTimeout(entry.timer);
+    try {
+      entry.db.close();
+    } catch {
+      // ignore close error
+    }
+    readConnections.delete(key);
+  }
+}
+
 export function resetSearchIndexSchemaCache(indexDbPath?: string): void {
+  closeSearchReadConnections(indexDbPath);
   if (indexDbPath) {
     ensuredIndexPaths.delete(path.resolve(indexDbPath));
   } else {
@@ -120,6 +187,21 @@ export async function ensureSearchIndexSchema(indexDbPath: string): Promise<void
   await fs.mkdir(path.dirname(resolved), { recursive: true });
   await runSearchWrite(resolved, async (db) => {
     if (db) {
+      let existingVersion: string | undefined;
+      try {
+        const row = db
+          .prepare("SELECT value FROM search_meta WHERE key = 'schema_version'")
+          .get() as { value?: string } | undefined;
+        existingVersion = row?.value;
+      } catch {
+        existingVersion = undefined;
+      }
+
+      if (existingVersion !== SEARCH_SCHEMA_VERSION) {
+        closeSearchReadConnections(resolved);
+        db.exec(SEARCH_INDEX_DROP_SQL);
+      }
+
       db.exec(SEARCH_INDEX_SCHEMA_SQL);
       db.prepare("INSERT OR REPLACE INTO search_meta(key, value) VALUES (?, ?)").run(
         "schema_version",
@@ -127,12 +209,74 @@ export async function ensureSearchIndexSchema(indexDbPath: string): Promise<void
       );
       return;
     }
+
+    let existingVersion: string | undefined;
+    try {
+      const rows = await runSqliteJson<{ value?: string }>(
+        resolved,
+        "SELECT value FROM search_meta WHERE key = 'schema_version';"
+      );
+      existingVersion = rows[0]?.value;
+    } catch {
+      existingVersion = undefined;
+    }
+
+    const prefix = existingVersion !== SEARCH_SCHEMA_VERSION ? `${SEARCH_INDEX_DROP_SQL}\n` : "";
     await runSqlite(
       resolved,
-      `${SEARCH_INDEX_SCHEMA_SQL}\nINSERT OR REPLACE INTO search_meta(key, value) VALUES ('schema_version', '${SEARCH_SCHEMA_VERSION}');`
+      `${prefix}${SEARCH_INDEX_SCHEMA_SQL}\nINSERT OR REPLACE INTO search_meta(key, value) VALUES ('schema_version', '${SEARCH_SCHEMA_VERSION}');`
     );
   });
   ensuredIndexPaths.add(resolved);
+}
+
+function acquireCachedReadDb(resolved: string): InstanceType<NodeDatabaseSyncType> | null {
+  if (!NodeDatabaseSync) {
+    return null;
+  }
+
+  let st: fsSync.Stats;
+  try {
+    st = fsSync.statSync(resolved);
+  } catch {
+    closeSearchReadConnections(resolved);
+    return null;
+  }
+
+  const existing = readConnections.get(resolved);
+  if (existing && existing.ino === st.ino && existing.dev === st.dev) {
+    scheduleIdleClose(resolved, existing);
+    return existing.db;
+  }
+
+  if (existing) {
+    closeSearchReadConnections(resolved);
+  }
+
+  const db = new NodeDatabaseSync(resolved, { readOnly: true });
+  db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}; PRAGMA query_only = ON;`);
+  const entry: CachedReadConnection = { db, ino: st.ino, dev: st.dev };
+  scheduleIdleClose(resolved, entry);
+  readConnections.set(resolved, entry);
+  return db;
+}
+
+function scheduleIdleClose(resolved: string, entry: CachedReadConnection): void {
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+  }
+  entry.timer = setTimeout(() => {
+    const current = readConnections.get(resolved);
+    if (current === entry) {
+      closeSearchReadConnections(resolved);
+    }
+  }, READ_CONN_IDLE_MS);
+  entry.timer.unref?.();
+}
+
+function isSchemaOrStaleDbError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  return /SQLITE_SCHEMA|no such table|no such column|database schema has changed|readonly database/i.test(msg);
 }
 
 export async function runSearchRead<T>(
@@ -141,16 +285,20 @@ export async function runSearchRead<T>(
 ): Promise<T> {
   const resolved = path.resolve(indexDbPath);
   if (NodeDatabaseSync) {
-    let db: InstanceType<NodeDatabaseSyncType> | undefined;
-    try {
-      db = new NodeDatabaseSync(resolved, { readOnly: true });
-      db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}; PRAGMA query_only = ON;`);
-      return await operation(db);
-    } finally {
+    const db = acquireCachedReadDb(resolved);
+    if (db) {
       try {
-        db?.close();
-      } catch {
-        // ignore close error
+        return await operation(db);
+      } catch (err) {
+        if (!isSchemaOrStaleDbError(err)) {
+          throw err;
+        }
+        closeSearchReadConnections(resolved);
+        const reopened = acquireCachedReadDb(resolved);
+        if (!reopened) {
+          throw err;
+        }
+        return await operation(reopened);
       }
     }
   }
@@ -220,8 +368,9 @@ export async function upsertSearchDocsBatch(
         INSERT INTO search_docs (
           doc_type, doc_key, provider, acp_provider, item_id, title, summary,
           project_path, project_id, projects_text, branch, gtd_status, scope,
-          rel_md_path, filename, linked_session_key, body, updated_at_ms, archived, source_sig
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          rel_md_path, filename, linked_session_key, body, cjk_bigrams,
+          last_assistant_snippet, turn_count, created_at_ms, updated_at_ms, archived, source_sig
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(doc_key) DO UPDATE SET
           doc_type = excluded.doc_type,
           provider = excluded.provider,
@@ -239,6 +388,10 @@ export async function upsertSearchDocsBatch(
           filename = excluded.filename,
           linked_session_key = excluded.linked_session_key,
           body = excluded.body,
+          cjk_bigrams = excluded.cjk_bigrams,
+          last_assistant_snippet = excluded.last_assistant_snippet,
+          turn_count = excluded.turn_count,
+          created_at_ms = excluded.created_at_ms,
           updated_at_ms = excluded.updated_at_ms,
           archived = excluded.archived,
           source_sig = excluded.source_sig
@@ -264,8 +417,12 @@ export async function upsertSearchDocsBatch(
             d.filename,
             d.linkedSessionKey,
             d.body,
-            d.updatedAtMs,
-            d.archived,
+            d.cjkBigrams,
+            d.lastAssistantSnippet,
+            Math.max(0, Math.floor(d.turnCount)),
+            Math.max(0, Math.floor(d.createdAtMs)),
+            Math.max(0, Math.floor(d.updatedAtMs)),
+            d.archived ? 1 : 0,
             d.sourceSig
           );
         }
@@ -288,14 +445,17 @@ export async function upsertSearchDocsBatch(
         (d) => `INSERT INTO search_docs (
           doc_type, doc_key, provider, acp_provider, item_id, title, summary,
           project_path, project_id, projects_text, branch, gtd_status, scope,
-          rel_md_path, filename, linked_session_key, body, updated_at_ms, archived, source_sig
+          rel_md_path, filename, linked_session_key, body, cjk_bigrams,
+          last_assistant_snippet, turn_count, created_at_ms, updated_at_ms, archived, source_sig
         ) VALUES (
           ${sqlText(d.docType)}, ${sqlText(d.docKey)}, ${sqlText(d.provider)}, ${sqlText(d.acpProvider)},
           ${sqlText(d.itemId)}, ${sqlText(d.title)}, ${sqlText(d.summary)},
           ${sqlText(d.projectPath)}, ${sqlText(d.projectId)}, ${sqlText(d.projectsText)},
           ${sqlText(d.branch)}, ${sqlText(d.gtdStatus)}, ${sqlText(d.scope)},
           ${sqlText(d.relMdPath)}, ${sqlText(d.filename)}, ${sqlText(d.linkedSessionKey)},
-          ${sqlText(d.body)}, ${Math.floor(d.updatedAtMs)}, ${d.archived ? 1 : 0}, ${sqlText(d.sourceSig)}
+          ${sqlText(d.body)}, ${sqlText(d.cjkBigrams)}, ${sqlText(d.lastAssistantSnippet)},
+          ${Math.max(0, Math.floor(d.turnCount))}, ${Math.max(0, Math.floor(d.createdAtMs))},
+          ${Math.max(0, Math.floor(d.updatedAtMs))}, ${d.archived ? 1 : 0}, ${sqlText(d.sourceSig)}
         )
         ON CONFLICT(doc_key) DO UPDATE SET
           doc_type = excluded.doc_type,
@@ -314,6 +474,10 @@ export async function upsertSearchDocsBatch(
           filename = excluded.filename,
           linked_session_key = excluded.linked_session_key,
           body = excluded.body,
+          cjk_bigrams = excluded.cjk_bigrams,
+          last_assistant_snippet = excluded.last_assistant_snippet,
+          turn_count = excluded.turn_count,
+          created_at_ms = excluded.created_at_ms,
           updated_at_ms = excluded.updated_at_ms,
           archived = excluded.archived,
           source_sig = excluded.source_sig`
