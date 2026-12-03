@@ -8,6 +8,20 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.31.0]
+
+#### 新增
+
+- **搜索引擎 v2（BM25 + 中文 2-gram + 多词 RRF 融合）**：`search_index.db` 升级至 Schema v2（版本变更自动重建），引入 FTS5 原生 `bm25()` 字段加权排序、去重中文 2-gram 倒排虚表（2 字中文词直达毫秒级倒排索引，不再全表 `LIKE`）、多词 AND 优先自动降级 OR 召回，以及多同义词 `queries[]` RRF 融合与多段高密度 `snippets` 抽取。
+- **搜索结果附带结尾结论与可读时间**：建索引时统一解析对话轮次，自动提取每条会话最后一条 `assistant` 回复精简结论（`lastAssistantSnippet`）、总轮次（`turnCount`）及 `updatedAtIso`，便于快速判断任务完成状态与时间线索。
+- **MCP `search_agent_resume` 离线自动同步与增强筛选**：脱离 VS Code 时按 TTL 自动增量同步各 Agent 会话与索引（强制 `stalePolicy: "off"` 并在检测到 `catalog.db` 刚更新时避让），新增 `queries`、`providers`、`since`/`until`（支持 `24h`/`7d`/ISO）、`archiveScope`、`mode: "merged"` 跨类型混排、`snippetChars`/`maxSnippets`、`refresh` 参数，支持项目别名/worktree 联动解析，并切换为紧凑 JSON 节省 Token。
+- **MCP `get_session` 结构化轮次切片读取**：默认保持 `view: "head"`，新增 `tail`（直达收尾结论不截断最后回复）、`around` + `aroundQuery`（按关键词定位前后轮次）与 `range`（`fromTurn`～`toTurn`）模式，输出带 `[Turn #N | ISO时间 | role]` 的结构化对话与 `transcriptMeta`。
+
+#### 改进与修复
+
+- **复用 SQLite 只读连接与参数化查询**：为 `search_index.db` 增加带 `inode` 校验和空闲自动释放的只读连接池，并将查询 SQL 全部改为参数化绑定。
+- **修复 `gtdStatus: "any-tagged"` 与 AGY 会话读取 Bug**：修复 `search_agent_resume` 传入 `any-tagged` 时返回 0 条的过滤错误；修复 `get_session` 读取 `agy` 会话时因 `transcript_refs` 指向 `history.jsonl` 而跳过 `brain/.../transcript_full.jsonl` 导致丢失 assistant 回复与时间戳的问题。
+
 ### [2.30.0]
 
 #### 新增
@@ -751,6 +765,20 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.31.0]
+
+#### Added
+
+- **Search Engine v2 (BM25 + CJK 2-gram + Multi-Query RRF)**: Upgraded `search_index.db` to schema v2 (automatic rebuild on schema mismatch) with FTS5 native `bm25()` weighted ranking, deduplicated CJK 2-gram FTS inverted indexing (eliminating full-table `LIKE` scans for 2-char Chinese terms), AND-first with automatic OR fallback for multi-term queries, multi-synonym `queries[]` RRF fusion, and multi-window dense `snippets`.
+- **Completion Conclusions & ISO Timestamps in Search Hits**: Unified per-turn transcript extraction now indexes each session's `lastAssistantSnippet`, `turnCount`, `createdAt`, and `updatedAtIso` so callers can assess task outcome and timing directly from search results.
+- **MCP `search_agent_resume` Offline Auto-Sync & Richer Filters**: Added TTL-based incremental catalog + search sync (`stalePolicy: "off"` with `catalog.db` mtime avoidance when VS Code is active), `queries`, `providers`, `since`/`until` (`24h`/`7d`/ISO), `archiveScope`, `mode: "merged"`, `snippetChars`/`maxSnippets`, `refresh`, project alias/worktree scope resolution, and compact JSON output.
+- **MCP `get_session` Structured Turn Slicing**: Keeps `view: "head"` as default and adds `tail` (preserves closing turns within character budget), `around` + `aroundQuery`, and `range` (`fromTurn`..`toTurn`) modes with `[Turn #N | ISO | role]` formatting, `transcriptMeta`, and `turns`.
+
+#### Improved & Fixed
+
+- **SQLite Read Connection Reuse & Parameterized Queries**: Added inode-checked, idle-expiring read-only SQLite connection caching for `search_index.db` and converted search queries to bound SQL parameters.
+- **Fixed `gtdStatus: "any-tagged"` & Antigravity Transcript Reading**: Fixed `any-tagged` GTD filtering returning zero hits in unified search, and fixed `get_session` skipping Antigravity `brain/.../transcript_full.jsonl` logs when `transcript_refs` pointed to `history.jsonl`.
 
 ### [2.30.0]
 
