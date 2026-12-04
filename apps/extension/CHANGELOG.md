@@ -8,6 +8,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.31.4]
+
+#### 文档
+
+- **补充 Herdr Core Bridge 联动说明**：在仓库与扩展中英文 `README.md` 及 `docs/panel/resume-and-targets.md` 中完善与 `Herdr Core Bridge` 的互补分工、动态会话标题同步、终端右键快捷操作（预览 / 笔记 / GTD）、手动关联解绑与定位以及恢复目标说明。
+
 ### [2.31.3]
 
 #### 改进
@@ -788,6 +794,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.31.4]
+
+#### Documentation
+
+- **Document Herdr Core Bridge Integration**: Updated the bilingual root and extension `README.md` files and `docs/panel/resume-and-targets.md` with complementary role details, live status badges, dynamic session title sync, Herdr terminal context actions (Preview / Notes / GTD), manual link/unlink & reveal, and resume target documentation.
 
 ### [2.31.3]
 

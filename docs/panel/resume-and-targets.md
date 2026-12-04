@@ -27,6 +27,7 @@ Clicking a session (or choosing a resume action from the context menu) launches 
 | **Codex IDE panel** | Resume inside the Codex IDE panel when available |
 | **Codex App** | Open the standalone Codex app for that session |
 | **Cursor CLI** | Resume in the integrated terminal with `cursor-agent --workspace <cwd> --resume <sessionId>` |
+| **Herdr (`Herdr Core Bridge`)** | Resume or attach inside persistent `herdr-core` (`hc`) PTY terminals via [Herdr Core Bridge](https://github.com/lucacicii/herdr-bridge) (with live status badges, Space sync, manual link/unlink, and dynamic title sync) |
 
 Exact menu items depend on provider and your settings (e.g. Claude/Codex resume mode, Ghostty executable path).
 
@@ -73,6 +74,7 @@ Cursor IDE Composer sessions do not have a supported command resume target. Sele
 | **Codex IDE 面板** | 在可用时于 Codex IDE 面板中恢复 |
 | **Codex App** | 在独立 Codex 应用中打开该会话 |
 | **Cursor CLI** | 在集成终端执行 `cursor-agent --workspace <cwd> --resume <sessionId>` 恢复 |
+| **Herdr（`Herdr Core Bridge`）** | 通过 [Herdr Core Bridge](https://github.com/lucacicii/herdr-bridge) 在持久化 `herdr-core`（`hc`）PTY 终端中恢复或附着（支持实时状态徽标、Space 同步、手动关联/解绑与动态标题同步） |
 
 具体菜单项取决于 Provider 与设置（如 Claude/Codex resume mode、Ghostty 可执行文件路径）。
 
