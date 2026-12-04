@@ -630,9 +630,15 @@
       body.className = "thinking-body";
       block.appendChild(body);
     }
-    const textChanged = body.textContent !== thinkingText;
+    // Append only the new suffix while streaming so the browser does not re-lay out the whole text each frame.
+    const current = body.childNodes.length === 1 && body.firstChild.nodeType === Node.TEXT_NODE ? body.firstChild.data : null;
+    const textChanged = current !== thinkingText;
     if (textChanged) {
-      body.textContent = thinkingText;
+      if (current !== null && thinkingText.startsWith(current)) {
+        body.firstChild.appendData(thinkingText.slice(current.length));
+      } else {
+        body.textContent = thinkingText;
+      }
     }
     if (block.open && (textChanged || isActivelyThinking || !wasOpen)) {
       scrollThinkingBodyToBottom(body);
@@ -788,6 +794,132 @@
     return btn;
   }
 
+  const toolCallItemSignatures = new WeakMap();
+
+  // Every delta carries fresh tool call objects, so compare by value instead of identity.
+  // Objects are compared exactly (they are small); strings only by length, since streamed output only grows.
+  function toolCallSignature(toolCall) {
+    const size = (value) => {
+      if (typeof value === "string") {
+        return value.length;
+      }
+      try {
+        return JSON.stringify(value);
+      } catch {
+        return -1;
+      }
+    };
+    const content = toolCall.content;
+    return JSON.stringify([
+      toolCall.status,
+      toolCall.title,
+      toolCall.kind,
+      toolCall.locations,
+      size(toolCall.rawInput),
+      toolCall.rawOutput?.length,
+      Array.isArray(content) ? content.map(size) : size(content)
+    ]);
+  }
+
+  function createToolCallItem(toolCall, open) {
+    const item = document.createElement("details");
+    const status = toolCall.status || "pending";
+    item.className = `tool-call-item tool-status-${status}`;
+    item.dataset.toolCallId = toolCall.toolCallId;
+
+    const itemSummary = document.createElement("summary");
+    itemSummary.className = "tool-call-summary";
+
+    const icon = document.createElement("span");
+    icon.className = "tool-call-icon";
+    icon.textContent = toolStatusGlyph(status);
+
+    const titleEl = document.createElement("span");
+    titleEl.className = "tool-call-title";
+    titleEl.textContent = toolCall.title || toolCall.kind || "Tool";
+
+    itemSummary.append(icon, titleEl);
+
+    if (toolCall.kind && toolCall.kind !== "other") {
+      const kindBadge = document.createElement("span");
+      kindBadge.className = "tool-call-kind";
+      kindBadge.textContent = toolCall.kind;
+      itemSummary.appendChild(kindBadge);
+    }
+
+    const firstLocation = toolCall.locations?.[0];
+    if (firstLocation) {
+      itemSummary.appendChild(createLocationButton(firstLocation));
+    }
+
+    const statusEl = document.createElement("span");
+    statusEl.className = "tool-call-status";
+    statusEl.textContent = status;
+    itemSummary.appendChild(statusEl);
+
+    item.appendChild(itemSummary);
+
+    const detail = document.createElement("div");
+    detail.className = "tool-call-detail";
+
+    const sections = [];
+    if (toolCall.rawInput != null) {
+      sections.push({ label: uiStrings.toolInput || "Input", value: formatJson(toolCall.rawInput) });
+    }
+    if (toolCall.rawOutput != null) {
+      sections.push({ label: uiStrings.toolOutput || "Output", value: formatJson(toolCall.rawOutput) });
+    }
+    const contentText = renderToolCallContent(toolCall.content);
+    if (contentText) {
+      sections.push({ label: uiStrings.toolContent || "Content", value: contentText });
+    }
+
+    if (!sections.length && !toolCall.locations?.length) {
+      const empty = document.createElement("div");
+      empty.className = "tool-call-empty";
+      empty.textContent = uiStrings.noDetailsYet || "No details yet.";
+      detail.appendChild(empty);
+    } else {
+      for (const section of sections) {
+        const block = document.createElement("div");
+        block.className = "tool-call-section";
+
+        const label = document.createElement("div");
+        label.className = "tool-call-section-label";
+        label.textContent = section.label;
+
+        const body = document.createElement("pre");
+        body.className = "tool-call-section-body";
+        body.textContent = section.value;
+
+        block.append(label, body);
+        detail.appendChild(block);
+      }
+
+      if (toolCall.locations?.length) {
+        const block = document.createElement("div");
+        block.className = "tool-call-section";
+
+        const label = document.createElement("div");
+        label.className = "tool-call-section-label";
+        label.textContent = uiStrings.toolLocations || "Locations";
+
+        const locsList = document.createElement("div");
+        locsList.className = "tool-call-locations-list";
+        for (const loc of toolCall.locations) {
+          locsList.appendChild(createLocationButton(loc));
+        }
+
+        block.append(label, locsList);
+        detail.appendChild(block);
+      }
+    }
+
+    item.appendChild(detail);
+    item.open = open;
+    return item;
+  }
+
   function renderToolCalls(card, toolCalls) {
     const calls = toolCalls ?? [];
     let group = card.querySelector(".tool-calls-group");
@@ -795,14 +927,6 @@
     if (!calls.length) {
       group?.remove();
       return;
-    }
-
-    const groupWasOpen = group?.open ?? false;
-    const itemOpenState = new Map();
-    if (group) {
-      group.querySelectorAll(".tool-call-item").forEach((item) => {
-        itemOpenState.set(item.dataset.toolCallId, item.open);
-      });
     }
 
     if (!group) {
@@ -813,128 +937,60 @@
     }
 
     const completed = calls.filter((entry) => entry.status === "completed" || entry.status === "failed").length;
-    const summary = document.createElement("summary");
-    summary.className = "tool-calls-summary";
+    let summary = group.querySelector(":scope > .tool-calls-summary");
+    if (!summary) {
+      summary = document.createElement("summary");
+      summary.className = "tool-calls-summary";
+      const summaryText = document.createElement("span");
+      summaryText.className = "tool-calls-summary-text";
+      const chevron = document.createElement("span");
+      chevron.className = "tool-calls-chevron";
+      chevron.setAttribute("aria-hidden", "true");
+      chevron.textContent = "▸";
+      summary.append(summaryText, chevron);
+      group.appendChild(summary);
+    }
     const doneSuffix =
       completed > 0 ? formatUi(uiStrings.toolCallsDone || ", {0} done", completed) : "";
-    const summaryText = document.createElement("span");
-    summaryText.textContent = formatUi(
+    summary.querySelector(".tool-calls-summary-text").textContent = formatUi(
       uiStrings.toolCallsSummary || "Tool calls ({0}{1})",
       calls.length,
       doneSuffix
     );
-    const chevron = document.createElement("span");
-    chevron.className = "tool-calls-chevron";
-    chevron.setAttribute("aria-hidden", "true");
-    chevron.textContent = "▸";
-    summary.append(summaryText, chevron);
 
-    group.replaceChildren(summary);
-    group.open = groupWasOpen;
-
-    const list = document.createElement("div");
-    list.className = "tool-calls-list";
-
-    for (const toolCall of calls) {
-      const item = document.createElement("details");
-      const status = toolCall.status || "pending";
-      item.className = `tool-call-item tool-status-${status}`;
-      item.dataset.toolCallId = toolCall.toolCallId;
-
-      const itemSummary = document.createElement("summary");
-      itemSummary.className = "tool-call-summary";
-
-      const icon = document.createElement("span");
-      icon.className = "tool-call-icon";
-      icon.textContent = toolStatusGlyph(status);
-
-      const titleEl = document.createElement("span");
-      titleEl.className = "tool-call-title";
-      titleEl.textContent = toolCall.title || toolCall.kind || "Tool";
-
-      itemSummary.append(icon, titleEl);
-
-      if (toolCall.kind && toolCall.kind !== "other") {
-        const kindBadge = document.createElement("span");
-        kindBadge.className = "tool-call-kind";
-        kindBadge.textContent = toolCall.kind;
-        itemSummary.appendChild(kindBadge);
-      }
-
-      const firstLocation = toolCall.locations?.[0];
-      if (firstLocation) {
-        itemSummary.appendChild(createLocationButton(firstLocation));
-      }
-
-      const statusEl = document.createElement("span");
-      statusEl.className = "tool-call-status";
-      statusEl.textContent = status;
-      itemSummary.appendChild(statusEl);
-
-      item.appendChild(itemSummary);
-
-      const detail = document.createElement("div");
-      detail.className = "tool-call-detail";
-
-      const sections = [];
-      if (toolCall.rawInput != null) {
-        sections.push({ label: uiStrings.toolInput || "Input", value: formatJson(toolCall.rawInput) });
-      }
-      if (toolCall.rawOutput != null) {
-        sections.push({ label: uiStrings.toolOutput || "Output", value: formatJson(toolCall.rawOutput) });
-      }
-      const contentText = renderToolCallContent(toolCall.content);
-      if (contentText) {
-        sections.push({ label: uiStrings.toolContent || "Content", value: contentText });
-      }
-
-      if (!sections.length && !toolCall.locations?.length) {
-        const empty = document.createElement("div");
-        empty.className = "tool-call-empty";
-        empty.textContent = uiStrings.noDetailsYet || "No details yet.";
-        detail.appendChild(empty);
-      } else {
-        for (const section of sections) {
-          const block = document.createElement("div");
-          block.className = "tool-call-section";
-
-          const label = document.createElement("div");
-          label.className = "tool-call-section-label";
-          label.textContent = section.label;
-
-          const body = document.createElement("pre");
-          body.className = "tool-call-section-body";
-          body.textContent = section.value;
-
-          block.append(label, body);
-          detail.appendChild(block);
-        }
-
-        if (toolCall.locations?.length) {
-          const block = document.createElement("div");
-          block.className = "tool-call-section";
-
-          const label = document.createElement("div");
-          label.className = "tool-call-section-label";
-          label.textContent = uiStrings.toolLocations || "Locations";
-
-          const locsList = document.createElement("div");
-          locsList.className = "tool-call-locations-list";
-          for (const loc of toolCall.locations) {
-            locsList.appendChild(createLocationButton(loc));
-          }
-
-          block.append(label, locsList);
-          detail.appendChild(block);
-        }
-      }
-
-      item.appendChild(detail);
-      item.open = itemOpenState.get(toolCall.toolCallId) ?? false;
-      list.appendChild(item);
+    let list = group.querySelector(":scope > .tool-calls-list");
+    if (!list) {
+      list = document.createElement("div");
+      list.className = "tool-calls-list";
+      group.appendChild(list);
     }
 
-    group.appendChild(list);
+    // Keep unchanged items in place: rebuilding them would re-lay out every open detail on each delta.
+    const existing = new Map();
+    for (const item of list.children) {
+      existing.set(item.dataset.toolCallId, item);
+    }
+    const seen = new Set();
+    for (const toolCall of calls) {
+      const signature = toolCallSignature(toolCall);
+      const item = existing.get(toolCall.toolCallId);
+      seen.add(toolCall.toolCallId);
+      if (item && toolCallItemSignatures.get(item) === signature) {
+        continue;
+      }
+      const next = createToolCallItem(toolCall, item?.open ?? false);
+      toolCallItemSignatures.set(next, signature);
+      if (item) {
+        item.replaceWith(next);
+      } else {
+        list.appendChild(next);
+      }
+    }
+    for (const [id, item] of existing) {
+      if (!seen.has(id)) {
+        item.remove();
+      }
+    }
   }
 
   function findMessageRow(id) {
@@ -1071,7 +1127,9 @@
     const streaming = delta.streaming !== false;
     setMessageText(card, { role: "assistant", text: delta.text, thinking: delta.thinking, toolCalls: delta.toolCalls });
     renderThinking(card, delta.thinking, streaming);
-    renderToolCalls(card, delta.toolCalls);
+    if (delta.toolCalls !== undefined) {
+      renderToolCalls(card, delta.toolCalls);
+    }
     if (streamingRow) {
       setStreamingState(streamingRow, streaming);
     }

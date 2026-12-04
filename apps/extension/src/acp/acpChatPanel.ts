@@ -541,7 +541,7 @@ export class AcpChatPanel {
       this.streamingText += delta;
     }
 
-    this.postAssistantUpdate(this.getAssistantMessage(this.turnAssistantId));
+    this.postAssistantUpdate(this.getAssistantMessage(this.turnAssistantId), false);
   }
 
   private getAssistantMessage(id: string): AcpChatMessage {
@@ -624,7 +624,7 @@ export class AcpChatPanel {
     this.postAssistantUpdate(assistant);
   }
 
-  private postAssistantUpdate(assistant: AcpChatMessage): void {
+  private postAssistantUpdate(assistant: AcpChatMessage, includeToolCalls = true): void {
     const streaming = this.isRunning && this.streamingAssistantId === assistant.id;
     if (streaming) {
       this.post({
@@ -632,7 +632,8 @@ export class AcpChatPanel {
         id: assistant.id,
         text: assistant.text,
         thinking: assistant.thinking ?? "",
-        toolCalls: assistant.toolCalls ?? [],
+        // Text/thinking chunks never change tool calls; skipping them avoids serializing every output per token.
+        ...(includeToolCalls ? { toolCalls: assistant.toolCalls ?? [] } : {}),
         streaming: true
       });
       return;
