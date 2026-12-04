@@ -8,6 +8,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.31.3]
+
+#### 改进
+
+- **市场元数据与文档 SEO 优化**：优化扩展 `description`、30 项高相关性 `keywords`、`qna` 与深色 `galleryBanner`，并在中英文 README 补齐 Marketplace / Open VSX 徽章、安装入口及常见 FAQ。
+
 ### [2.31.2]
 
 #### 改进
@@ -782,6 +788,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.31.3]
+
+#### Improved
+
+- **Marketplace Metadata & README SEO**: Refined extension `description`, 30 targeted `keywords`, `qna`, and dark `galleryBanner`, and added Marketplace / Open VSX badges, install links, and FAQ to README.
 
 ### [2.31.2]
 

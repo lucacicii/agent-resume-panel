@@ -1,6 +1,11 @@
 # Agent Resume Panel
 
-Local-first VS Code extension for managing, searching, and resuming AI coding CLI sessions (`apps/extension/`), backed by `@agent-resume/core` (`packages/core/`).
+**Local-First AI Coding Agent Session Manager, ACP Chat, GTD, Markdown Notes & Local MCP Server for VS Code / VSCodium / Cursor**
+
+[![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/lucacicii.agent-resume-panel-v2?label=VS%20Code%20Marketplace&color=007acc)](https://marketplace.visualstudio.com/items?itemName=lucacicii.agent-resume-panel-v2)
+[![Open VSX Version](https://img.shields.io/open-vsx/v/wuzhengzhe/agent-resume-panel?label=Open%20VSX&color=3b82f6)](https://open-vsx.org/extension/wuzhengzhe/agent-resume-panel)
+[![Open VSX Downloads](https://img.shields.io/open-vsx/dt/wuzhengzhe/agent-resume-panel?label=Downloads&color=10b981)](https://open-vsx.org/extension/wuzhengzhe/agent-resume-panel)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://github.com/lucacicii/agent-resume-panel/blob/develop/LICENSE)
 
 Languages: [English](#english) | [简体中文](#简体中文)
 

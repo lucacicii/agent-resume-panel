@@ -1,15 +1,22 @@
 # Agent Resume Panel
 
+**Local-First AI Coding Agent Session History, ACP Chat, GTD, Markdown Notes & Local MCP Server for VS Code / VSCodium / Cursor**
+
+[![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/lucacicii.agent-resume-panel-v2?label=VS%20Code%20Marketplace&color=007acc)](https://marketplace.visualstudio.com/items?itemName=lucacicii.agent-resume-panel-v2)
+[![Open VSX Version](https://img.shields.io/open-vsx/v/wuzhengzhe/agent-resume-panel?label=Open%20VSX&color=3b82f6)](https://open-vsx.org/extension/wuzhengzhe/agent-resume-panel)
+[![Open VSX Downloads](https://img.shields.io/open-vsx/dt/wuzhengzhe/agent-resume-panel?label=Downloads&color=10b981)](https://open-vsx.org/extension/wuzhengzhe/agent-resume-panel)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://github.com/lucacicii/agent-resume-panel/blob/develop/LICENSE)
+
 Languages: [English](#english) | [简体中文](#简体中文)
 
-Browse, search, and resume **Codex / Claude Code / Antigravity / Grok Build / OpenCode / Pi / Prime Agent / OMP / Cursor CLI / Alma** sessions from a VS Code / VSCodium sidebar — with **ACP Chat**, **GTD** tagging, **multi-note Markdown** files, and Summarize / Rename / Handoff assist. **Cursor IDE** composer sessions are indexed as metadata and open their recorded project in Cursor.
+Browse, search, and resume **Claude Code / Codex / Antigravity (`agy`) / Cursor CLI / OpenCode / OMP / Pi / Prime Agent / Grok Build / Alma** sessions from a unified VS Code / VSCodium sidebar — with **ACP Chat**, **GTD** task tagging, **multi-note Markdown**, **Local MCP Server**, and LLM Summarize / Auto-Rename / Handoff assist. **Cursor IDE** composer sessions are indexed as metadata and open their recorded project in Cursor.
 
 | | Link |
 |---|---|
 | **Install** | [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=lucacicii.agent-resume-panel-v2) |
 | **Docs** | [docs/panel](https://github.com/lucacicii/agent-resume-panel/blob/develop/docs/panel/README.md) |
 
-Extension version: **2.31.2** · [Changelog](https://github.com/lucacicii/agent-resume-panel/blob/develop/apps/extension/CHANGELOG.md)
+Extension version: **2.31.3** · [Changelog](https://github.com/lucacicii/agent-resume-panel/blob/develop/apps/extension/CHANGELOG.md)
 
 > **No cloud · Local-first**  
 > Session index, notes, and ACP chats are stored on your machine under **`~/.agent-resume-panel`**.  
@@ -52,9 +59,18 @@ Example prompts you can try right after enabling Local MCP:
 
 ### Quick start
 
-1. Install from the [Marketplace](https://marketplace.visualstudio.com/items?itemName=lucacicii.agent-resume-panel-v2) and open **Agent Resume** in the activity bar.
+1. Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=lucacicii.agent-resume-panel-v2) or [Open VSX](https://open-vsx.org/extension/wuzhengzhe/agent-resume-panel) and open **Agent Resume** in the activity bar.
 2. Use **Sessions**, **ACP Chats**, **GTD**, and **Notes** views.
 3. Click a session to resume; use **Refresh** when lists are stale.
+
+### FAQ
+
+- **Which AI coding agents are supported?**  
+  Claude Code, OpenAI Codex (CLI & App), Antigravity CLI (`agy`), Cursor (CLI & IDE Composer metadata), OpenCode, OMP, Pi, Prime Agent, Grok Build, and Alma.
+- **Does Agent Resume Panel upload my transcripts or notes to the cloud?**  
+  No. Everything is indexed and stored locally under `~/.agent-resume-panel`. External network requests happen only if you opt into LLM Assist with your own API key.
+- **How can Claude Code or Codex read my past sessions from another agent?**  
+  Enable **Local MCP Server** under **Agent Resume Settings → Local MCP** (`agent-resume-mcp`). Your coding agents can then query `search_agent_resume`, `list_sessions`, `list_notes`, and `read_note` over local stdio MCP even when VS Code is closed.
 
 ### Documentation & feedback
 
@@ -78,7 +94,7 @@ Do not paste API keys, full transcripts, or sensitive paths in issues.
 | **安装** | [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=lucacicii.agent-resume-panel-v2) |
 | **文档** | [docs/panel](https://github.com/lucacicii/agent-resume-panel/blob/develop/docs/panel/README.md) |
 
-扩展版本：**2.31.2** · [更新日志](https://github.com/lucacicii/agent-resume-panel/blob/develop/apps/extension/CHANGELOG.md)
+扩展版本：**2.31.3** · [更新日志](https://github.com/lucacicii/agent-resume-panel/blob/develop/apps/extension/CHANGELOG.md)
 
 > **无云端 · 纯本机存储**  
 > 数据默认保存在 **`~/.agent-resume-panel`**。可选 LLM Assist 需自行配置 API。
