@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import {
   closeSearchReadConnections,
   ensureExtensionCatalogSchema,
+  fuzzySubsequenceScore,
   queryUnifiedSearch,
   readSessionTranscriptSlice,
   resetSearchIndexSchemaCache,
@@ -497,6 +498,20 @@ test("unified search v2: schema upgrade, CJK 2-gram, BM25 relaxed OR, multi-quer
     assert.equal(agySlice.totalTurns, 2);
     assert.deepEqual(agySlice.matchedTurnIndices, [2]);
     assert.match(agySlice.transcript, /\[Turn #2 \| 2026-11-28T10:01:00\.000Z \| assistant\]/);
+
+    // 8. Tightened fuzzy subsequence rejects scattered URL/paragraph false positives while keeping real abbreviations
+    assert.ok(fuzzySubsequenceScore("qrytng", "Query Tuning") > 0);
+    assert.equal(
+      fuzzySubsequenceScore(
+        "herdr",
+        "https://www.yuque.com/g/jugelizi1/tx1iyn/onkamg172ock2f9k/collaborator/join?token=UxfCIMy52aV2a5se&source=doc_collaborator# 永锋智运-管理平台PRD文档"
+      ),
+      0
+    );
+    assert.equal(
+      fuzzySubsequenceScore("trigram", "IM role delegation and smart intent routing implementation"),
+      0
+    );
   } finally {
     closeSearchReadConnections(indexDb);
     await fs.rm(panelHome, { recursive: true, force: true });

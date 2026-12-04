@@ -55,6 +55,7 @@ interface ColumnQueryOptions {
   archiveScope?: SearchArchiveScope;
   snippetChars: number;
   maxSnippets: number;
+  allowFuzzy?: boolean;
 }
 
 const DEFAULT_PAGE_LIMIT = 40;
@@ -182,9 +183,22 @@ async function queryMultiQueriesForColumn(
   limit: number
 ): Promise<UnifiedSearchColumnResult> {
   const perQueryLimit = Math.min(200, Math.max(offset + limit, 40) * 2);
-  const subResults = await Promise.all(
-    queries.map((q) => querySingleColumn(indexDbPath, docType, q, options, 0, perQueryLimit))
+  // First pass: exact/FTS/CJK/relaxed-OR across all synonym queries without noisy fuzzy subsequence expansion
+  let subResults = await Promise.all(
+    queries.map((q) =>
+      querySingleColumn(indexDbPath, docType, q, { ...options, allowFuzzy: false }, 0, perQueryLimit)
+    )
   );
+
+  // Only allow fuzzy subsequence expansion if none of the synonym queries found any real hits
+  const totalExactHits = subResults.reduce((sum, col) => sum + col.items.length, 0);
+  if (totalExactHits === 0) {
+    subResults = await Promise.all(
+      queries.map((q) =>
+        querySingleColumn(indexDbPath, docType, q, { ...options, allowFuzzy: true }, 0, perQueryLimit)
+      )
+    );
+  }
 
   const fused = new Map<
     string,
@@ -406,8 +420,8 @@ async function querySingleColumn(
     }
   }
 
-  // Pass 3: Fuzzy subsequence expansion on metadata when exact/relaxed hits are sparse
-  if (scoredCandidates.size < needCount) {
+  // Pass 3: Tight fuzzy subsequence expansion on short identifier metadata only (excludes long summary text)
+  if (options.allowFuzzy !== false && scoredCandidates.size < needCount) {
     const fuzzyPool = await querySearchSql<SearchDocMetaRow>(
       indexDbPath,
       `SELECT ${META_SELECT_COLUMNS}
@@ -424,22 +438,26 @@ async function querySingleColumn(
         if (scoredCandidates.has(row.id)) {
           continue;
         }
-        const metaTarget = [
+        const candidateFields = [
           row.title,
           row.filename,
-          row.summary,
           row.branch,
           path.basename(row.project_path || ""),
           row.provider,
           row.acp_provider
-        ]
-          .filter(Boolean)
-          .join(" ");
-        const fz = fuzzySubsequenceScore(compactQuery, metaTarget);
-        if (fz > 0) {
+        ].filter(Boolean);
+
+        let bestFz = 0;
+        for (const field of candidateFields) {
+          const fz = fuzzySubsequenceScore(compactQuery, field);
+          if (fz > bestFz) {
+            bestFz = fz;
+          }
+        }
+        if (bestFz > 0) {
           scoredCandidates.set(row.id, {
             row,
-            score: Number((10 + fz + recencyBonus(row.updated_at_ms, nowMs) * 0.5).toFixed(3)),
+            score: Number((10 + bestFz + recencyBonus(row.updated_at_ms, nowMs) * 0.5).toFixed(3)),
             matchSource: "fuzzy",
             needsBodySnippet: false
           });
@@ -485,7 +503,7 @@ async function querySingleColumn(
       snippets = extractTopSnippets(body, terms, options.maxSnippets, options.snippetChars);
       snippet = snippets[0];
     } else if (entry.row.summary) {
-      snippet = entry.row.summary;
+      snippet = truncateCompactText(entry.row.summary, Math.max(options.snippetChars, 240));
     }
     return toSearchHit(entry.row, entry.score, entry.matchSource, snippet, snippets);
   });
@@ -755,22 +773,34 @@ function recencyBonus(updatedAtMs: number, nowMs: number): number {
 }
 
 export function fuzzySubsequenceScore(needleLower: string, haystackRaw: string): number {
+  if (!needleLower || !haystackRaw) {
+    return 0;
+  }
   const haystack = haystackRaw.toLowerCase();
+  const nLen = needleLower.length;
   let ni = 0;
   let score = 0;
   let consecutive = 0;
+  let consecutiveHits = 0;
+  let boundaryHits = 0;
+  let firstMatchIndex = -1;
+  let lastMatchIndex = -1;
   let prevMatchIndex = -2;
 
-  for (let hi = 0; hi < haystack.length && ni < needleLower.length; hi++) {
+  for (let hi = 0; hi < haystack.length && ni < nLen; hi++) {
     if (haystack[hi] === needleLower[ni]) {
+      if (firstMatchIndex < 0) firstMatchIndex = hi;
+      lastMatchIndex = hi;
       score += 2;
       if (hi === prevMatchIndex + 1) {
         consecutive++;
+        consecutiveHits++;
         score += 3 + Math.min(consecutive, 5);
       } else {
         consecutive = 0;
       }
       if (hi === 0 || /[\s/_.\-:]/.test(haystack[hi - 1])) {
+        boundaryHits++;
         score += 4;
       }
       prevMatchIndex = hi;
@@ -778,10 +808,28 @@ export function fuzzySubsequenceScore(needleLower: string, haystackRaw: string):
     }
   }
 
-  if (ni < needleLower.length) {
+  if (ni < nLen) {
     return 0;
   }
+
+  // Reject ultra-sparse scattered-character false positives (e.g. "herdr" matching scattered URL letters)
+  const span = lastMatchIndex - firstMatchIndex + 1;
+  if (nLen === 2) {
+    if (span > 6) return 0;
+  } else if (nLen >= 3) {
+    if (span > nLen * 4) return 0;
+    if (consecutiveHits + boundaryHits < Math.ceil(nLen / 3)) return 0;
+  }
+
   return score;
+}
+
+function truncateCompactText(raw: string, maxChars: number): string {
+  const normalized = raw.replace(/\s+/g, " ").trim();
+  if (normalized.length <= maxChars) {
+    return normalized;
+  }
+  return `${normalized.slice(0, Math.max(20, maxChars - 1)).trimEnd()}…`;
 }
 
 export function extractTopSnippets(

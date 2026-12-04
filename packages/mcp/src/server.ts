@@ -151,6 +151,172 @@ async function syncSearchIndexIfPresent(paths: McpResolvedPaths): Promise<void> 
   });
 }
 
+const MCP_SEARCH_MAX_BYTES = 7_800;
+const MCP_SUMMARY_MAX_CHARS = 180;
+const MCP_LAST_ASSISTANT_MAX_CHARS = 220;
+const MCP_SNIPPET_DEFAULT_CHARS = 140;
+const MCP_GET_SESSION_DEFAULT_MAX_CHARS = 5_500;
+
+function truncateInline(raw: string, maxChars: number): string {
+  const normalized = raw.replace(/\s+/g, " ").trim();
+  if (normalized.length <= maxChars) {
+    return normalized;
+  }
+  return `${normalized.slice(0, Math.max(20, maxChars - 1)).trimEnd()}…`;
+}
+
+function compactSearchHitForMcp(hit: UnifiedSearchHit, tight = false): UnifiedSearchHit {
+  const summaryCap = tight ? 110 : MCP_SUMMARY_MAX_CHARS;
+  const lastCap = tight ? 130 : MCP_LAST_ASSISTANT_MAX_CHARS;
+  const snippetCap = tight ? 120 : 160;
+
+  const summary = hit.summary ? truncateInline(hit.summary, summaryCap) : undefined;
+  const lastAssistantSnippet = hit.lastAssistantSnippet
+    ? truncateInline(hit.lastAssistantSnippet, lastCap)
+    : undefined;
+
+  let snippets = hit.snippets?.length
+    ? (tight ? hit.snippets.slice(0, 1) : hit.snippets).map((s) => truncateInline(s, snippetCap))
+    : undefined;
+  if (snippets && snippets.length === 0) {
+    snippets = undefined;
+  }
+
+  const hasSnippetsArray = Boolean(snippets && snippets.length > 0);
+  let snippet = hit.snippet;
+  if (hasSnippetsArray) {
+    snippet = undefined;
+  } else if (snippet && summary) {
+    const sn = truncateInline(snippet, summaryCap);
+    if (summary.startsWith(sn.slice(0, Math.min(48, sn.length)))) {
+      snippet = undefined;
+    } else {
+      snippet = sn;
+    }
+  } else if (snippet) {
+    snippet = truncateInline(snippet, summaryCap);
+  }
+
+  const out: UnifiedSearchHit = {
+    ...hit,
+    ...(summary ? { summary } : { summary: undefined }),
+    ...(snippet ? { snippet } : { snippet: undefined }),
+    ...(snippets ? { snippets } : { snippets: undefined }),
+    ...(lastAssistantSnippet ? { lastAssistantSnippet } : { lastAssistantSnippet: undefined })
+  };
+  if (out.summary === undefined) delete out.summary;
+  if (out.snippet === undefined) delete out.snippet;
+  if (out.snippets === undefined) delete out.snippets;
+  if (out.lastAssistantSnippet === undefined) delete out.lastAssistantSnippet;
+  return out;
+}
+
+function fitMergedSearchBudget(
+  rawItems: UnifiedSearchHit[],
+  meta: {
+    total: number;
+    offset: number;
+    indexedCounts: { sessions: number; acp: number; notes: number };
+    queryTimeMs: number;
+    lastSyncedAt?: string;
+  },
+  maxBytes = MCP_SEARCH_MAX_BYTES
+) {
+  const build = (items: UnifiedSearchHit[], truncatedByBudget = false) => ({
+    mode: "merged" as const,
+    items,
+    total: meta.total,
+    hasMore: truncatedByBudget || meta.offset + items.length < meta.total,
+    ...(truncatedByBudget ? { truncatedByBudget: true } : {}),
+    indexedCounts: meta.indexedCounts,
+    queryTimeMs: meta.queryTimeMs,
+    ...(meta.lastSyncedAt ? { lastSyncedAt: meta.lastSyncedAt } : {})
+  });
+
+  let payload = build(rawItems.map((h) => compactSearchHitForMcp(h, false)));
+  if (Buffer.byteLength(JSON.stringify(payload), "utf8") <= maxBytes) {
+    return payload;
+  }
+
+  const tightItems = rawItems.map((h) => compactSearchHitForMcp(h, true));
+  payload = build(tightItems);
+  if (Buffer.byteLength(JSON.stringify(payload), "utf8") <= maxBytes) {
+    return payload;
+  }
+
+  const trimmed = [...tightItems];
+  while (trimmed.length > 1) {
+    trimmed.pop();
+    const candidate = build(trimmed, true);
+    if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= maxBytes) {
+      return candidate;
+    }
+  }
+  return build(trimmed, trimmed.length < rawItems.length);
+}
+
+function fitColumnsSearchBudget(
+  result: {
+    sessions: { items: UnifiedSearchHit[]; total: number; hasMore: boolean };
+    acp: { items: UnifiedSearchHit[]; total: number; hasMore: boolean };
+    notes: { items: UnifiedSearchHit[]; total: number; hasMore: boolean };
+    indexedCounts: { sessions: number; acp: number; notes: number };
+    queryTimeMs: number;
+  },
+  syncedAt: string | undefined,
+  maxBytes = MCP_SEARCH_MAX_BYTES
+) {
+  const build = (
+    cols: {
+      sessions: { items: UnifiedSearchHit[]; total: number; hasMore: boolean };
+      acp: { items: UnifiedSearchHit[]; total: number; hasMore: boolean };
+      notes: { items: UnifiedSearchHit[]; total: number; hasMore: boolean };
+    },
+    truncatedByBudget = false
+  ) => ({
+    sessions: cols.sessions,
+    acp: cols.acp,
+    notes: cols.notes,
+    ...(truncatedByBudget ? { truncatedByBudget: true } : {}),
+    indexedCounts: result.indexedCounts,
+    queryTimeMs: result.queryTimeMs,
+    ...(syncedAt ? { lastSyncedAt: syncedAt } : {})
+  });
+
+  const makeCols = (tight: boolean) => ({
+    sessions: { ...result.sessions, items: result.sessions.items.map((h) => compactSearchHitForMcp(h, tight)) },
+    acp: { ...result.acp, items: result.acp.items.map((h) => compactSearchHitForMcp(h, tight)) },
+    notes: { ...result.notes, items: result.notes.items.map((h) => compactSearchHitForMcp(h, tight)) }
+  });
+
+  let payload = build(makeCols(false));
+  if (Buffer.byteLength(JSON.stringify(payload), "utf8") <= maxBytes) {
+    return payload;
+  }
+
+  const cols = makeCols(true);
+  payload = build(cols);
+  if (Buffer.byteLength(JSON.stringify(payload), "utf8") <= maxBytes) {
+    return payload;
+  }
+
+  let truncated = false;
+  while (cols.sessions.items.length + cols.acp.items.length + cols.notes.items.length > 1) {
+    const target = [cols.sessions, cols.acp, cols.notes].sort(
+      (a, b) => b.items.length - a.items.length
+    )[0];
+    if (target.items.length <= 0) break;
+    target.items.pop();
+    target.hasMore = true;
+    truncated = true;
+    const candidate = build(cols, truncated);
+    if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= maxBytes) {
+      return candidate;
+    }
+  }
+  return build(cols, truncated);
+}
+
 function jsonToolResult(payload: unknown) {
   return {
     content: [
@@ -452,7 +618,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     {
       title: "Search Notes & Agent Sessions",
       description:
-        "Full-text (BM25 + CJK 2-gram) and fuzzy search across Agent Resume Panel coding sessions, ACP chats, and Markdown notes/tasks. Returns project path, branch, timestamps, multi-window snippets, and final assistant conclusion so the calling agent can inspect details via get_session or local git/code. For fuzzy or ambiguous topics, pass 2-6 synonym/alias variants (Chinese/English/code/branch keywords) in `queries` for RRF-fused recall.",
+        "Search the user's local coding-agent history (Claude, Codex, Antigravity, Pi, Alma, OpenCode, ACP chats) and Markdown notes/tasks. USE THIS FIRST whenever the user asks to recall past work ('我记得...', '之前/本周做过...', 'A做了没有', '什么时候改的/提交的', '哪个项目/分支', '最近跑了哪些任务'), locate which project/branch/session handled a topic, or check task conclusions — before scanning the filesystem. Pass 2-6 synonym/alias variants in `queries` for fuzzy topics. Returns compact leads (projectPath, branch, updatedAtIso, snippets, lastAssistantSnippet) so you can follow up with get_session or local git/code tools.",
       inputSchema: {
         query: z
           .string()
@@ -494,16 +660,16 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .optional()
           .describe("Archive filter: 'active' (archived=0), 'archived' (archived=1), or 'all'."),
         mode: z
-          .enum(["columns", "merged"])
+          .enum(["merged", "columns"])
           .optional()
-          .describe("Result layout: 'columns' (default, split by sessions/acp/notes) or 'merged' (single relevance-ranked Top-K list across types)."),
+          .describe("Result layout: 'merged' (default, single relevance-ranked Top-K list capped under 8KB) or 'columns' (split by sessions/acp/notes)."),
         snippetChars: z
           .number()
           .int()
           .min(80)
           .max(800)
           .optional()
-          .describe("Max characters per context snippet (default 180)."),
+          .describe("Max characters per context snippet (default 140)."),
         maxSnippets: z
           .number()
           .int()
@@ -521,7 +687,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .min(1)
           .max(100)
           .optional()
-          .describe("Max results per column in 'columns' mode (default 20), or total results in 'merged' mode (default 15)."),
+          .describe("Max results in 'merged' mode (default 8), or per column in 'columns' mode (default 6). Response is automatically capped under 8KB."),
         offset: z.number().int().min(0).optional().describe("Pagination offset.")
       },
       annotations: {
@@ -560,10 +726,11 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
 
       const syncedAt = await ensureFreshSearchIndex(Boolean(refresh));
 
+      const effectiveMode = mode ?? "merged";
       const hasCatalog = await fileExists(paths.catalogDbPath);
       if (!hasCatalog) {
         const empty =
-          mode === "merged"
+          effectiveMode === "merged"
             ? {
                 mode: "merged" as const,
                 warning: `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`,
@@ -581,11 +748,10 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       }
 
       const projectScope = await resolveSearchProjectScope(projectPath);
-      const effectiveMode = mode ?? "columns";
       const safeOffset = Math.max(0, Math.floor(offset ?? 0));
 
       if (effectiveMode === "merged") {
-        const mergedLimit = Math.max(1, Math.min(Math.floor(limit ?? 15), 100));
+        const mergedLimit = Math.max(1, Math.min(Math.floor(limit ?? 8), 100));
         const perColumnFetch = Math.min(200, safeOffset + mergedLimit);
         const result = await queryUnifiedSearch({
           indexDbPath: paths.searchIndexDbPath,
@@ -598,7 +764,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           sinceMs: sinceParsed.ms,
           untilMs: untilParsed.ms,
           archiveScope,
-          snippetChars: snippetChars ?? 180,
+          snippetChars: snippetChars ?? MCP_SNIPPET_DEFAULT_CHARS,
           maxSnippets: maxSnippets ?? 2,
           sessionsPage: { offset: 0, limit: perColumnFetch },
           acpPage: { offset: 0, limit: perColumnFetch },
@@ -612,19 +778,19 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         ].sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
 
         const total = result.sessions.total + result.acp.total + result.notes.total;
-        const items = combined.slice(safeOffset, safeOffset + mergedLimit);
-        return jsonToolResult({
-          mode: "merged",
-          items,
-          total,
-          hasMore: safeOffset + items.length < total,
-          indexedCounts: result.indexedCounts,
-          queryTimeMs: result.queryTimeMs,
-          ...(syncedAt ? { lastSyncedAt: syncedAt } : {})
-        });
+        const rawSlice = combined.slice(safeOffset, safeOffset + mergedLimit);
+        return jsonToolResult(
+          fitMergedSearchBudget(rawSlice, {
+            total,
+            offset: safeOffset,
+            indexedCounts: result.indexedCounts,
+            queryTimeMs: result.queryTimeMs,
+            lastSyncedAt: syncedAt
+          })
+        );
       }
 
-      const page = { limit: limit ?? 20, offset: safeOffset };
+      const page = { limit: limit ?? 6, offset: safeOffset };
       const result = await queryUnifiedSearch({
         indexDbPath: paths.searchIndexDbPath,
         query: query ?? "",
@@ -636,17 +802,14 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         sinceMs: sinceParsed.ms,
         untilMs: untilParsed.ms,
         archiveScope,
-        snippetChars: snippetChars ?? 180,
+        snippetChars: snippetChars ?? MCP_SNIPPET_DEFAULT_CHARS,
         maxSnippets: maxSnippets ?? 2,
         sessionsPage: page,
         acpPage: page,
         notesPage: page
       });
 
-      return jsonToolResult({
-        ...result,
-        ...(syncedAt ? { lastSyncedAt: syncedAt } : {})
-      });
+      return jsonToolResult(fitColumnsSearchBudget(result, syncedAt));
     }
   );
 
@@ -897,14 +1060,18 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     {
       title: "Get Session Detail & Transcript",
       description:
-        "Fetch metadata, linked notes, and timestamped role-labeled conversation turns for a specific session. Defaults to view='head'. Use view='tail' to check final outcome/completion status, view='around' with aroundQuery to jump straight to where a topic was discussed, or view='range' with fromTurn/toTurn to page through turns.",
+        "Read a specific coding-agent session's metadata, linked notes, and timestamped role-labeled conversation turns. Defaults to view='head' (5500 chars to stay inline under 8KB; pass larger maxChars if needed). Use view='tail' to check final outcome/completion status, view='around' with aroundQuery to jump straight to where a topic was discussed, or view='range' with fromTurn/toTurn to paginate. Set includeTurns=true only if you also need the structured turns array alongside formatted transcript text.",
       inputSchema: {
         provider: z.enum(PROVIDER_VALUES).describe("Agent provider (e.g. codex, claude, agy, chat)."),
         sessionId: z.string().min(1).describe("Session ID."),
         includeTranscript: z
           .boolean()
           .optional()
-          .describe("Whether to load conversation transcript turns (default true)."),
+          .describe("Whether to load conversation transcript text (default true)."),
+        includeTurns: z
+          .boolean()
+          .optional()
+          .describe("Whether to also include the structured turns array alongside formatted transcript (default false to avoid duplicate payload)."),
         view: z
           .enum(["head", "tail", "around", "range"])
           .optional()
@@ -947,7 +1114,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .min(500)
           .max(512_000)
           .optional()
-          .describe("Max transcript characters to return (default 32000).")
+          .describe("Max transcript characters to return (default 5500 to fit inline under 8KB).")
       },
       annotations: {
         readOnlyHint: true,
@@ -960,6 +1127,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       provider,
       sessionId,
       includeTranscript,
+      includeTurns,
       view,
       maxTurns,
       fromTurn,
@@ -994,7 +1162,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
               toTurn,
               aroundQuery,
               contextTurns,
-              maxChars
+              maxChars: maxChars ?? MCP_GET_SESSION_DEFAULT_MAX_CHARS
             });
 
       return jsonToolResult({
@@ -1016,7 +1184,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
                 truncated: slice.truncated,
                 ...(slice.matchedTurnIndices ? { matchedTurnIndices: slice.matchedTurnIndices } : {})
               },
-              turns: slice.turns
+              ...(includeTurns ? { turns: slice.turns } : {})
             }
           : {})
       });
@@ -1028,8 +1196,19 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     {
       title: "List Indexed Projects",
       description:
-        "List logical projects tracked by Agent Resume Panel along with aliases, paths, and session counts.",
+        "List logical projects tracked by Agent Resume Panel along with aliases, paths, and session counts. Supports optional substring search and limit to keep output compact.",
       inputSchema: {
+        search: z
+          .string()
+          .optional()
+          .describe("Optional case-insensitive substring filter on project alias, path, or ID."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Max projects to return (default 50)."),
         includeHidden: z
           .boolean()
           .optional()
@@ -1046,17 +1225,35 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         openWorldHint: false
       }
     },
-    async ({ includeHidden, archiveScope }) => {
+    async ({ search, limit, includeHidden, archiveScope }) => {
       if (!(await fileExists(paths.catalogDbPath))) {
-        return jsonToolResult({ total: 0, projects: [] });
+        return jsonToolResult({ total: 0, returned: 0, hasMore: false, projects: [] });
       }
       await ensureExtensionCatalogSchema(paths.catalogDbPath);
       const effectiveScope: CatalogArchiveScope = archiveScope ?? (includeHidden ? "all" : "active");
-      const projects = await listProjects(paths.catalogDbPath, {
+      let projects = await listProjects(paths.catalogDbPath, {
         includeHidden: includeHidden ?? false,
         archiveScope: effectiveScope
       });
-      return jsonToolResult({ total: projects.length, projects });
+      const kw = search?.trim().toLowerCase();
+      if (kw) {
+        projects = projects.filter((p) => {
+          const hay = [p.projectId, p.alias, p.localPath, p.portableKey]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase();
+          return hay.includes(kw);
+        });
+      }
+      const total = projects.length;
+      const cap = Math.max(1, Math.min(Math.floor(limit ?? 50), 200));
+      const sliced = projects.slice(0, cap);
+      return jsonToolResult({
+        total,
+        returned: sliced.length,
+        hasMore: sliced.length < total,
+        projects: sliced
+      });
     }
   );
 

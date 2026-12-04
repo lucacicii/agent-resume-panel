@@ -195,8 +195,19 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
           arguments: { query: "standalone stdio" }
         })
       );
-      assert.equal(searchRes.sessions.total, 1);
-      assert.equal(searchRes.sessions.items[0].id, "sess-123");
+      assert.equal(searchRes.mode, "merged");
+      assert.equal(searchRes.total, 1);
+      assert.equal(searchRes.items[0].id, "sess-123");
+
+      // Explicit mode="columns" still supported when needed
+      const columnsSearchRes = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "standalone stdio", mode: "columns" }
+        })
+      );
+      assert.equal(columnsSearchRes.sessions.total, 1);
+      assert.equal(columnsSearchRes.sessions.items[0].id, "sess-123");
 
       // Archive single session + verify active/archived scopes and search index sync
       const archiveSessionRes = parseToolJson(
@@ -231,7 +242,7 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
           arguments: { query: "standalone stdio" }
         })
       );
-      assert.equal(searchAfterArchive.sessions.total, 0);
+      assert.equal(searchAfterArchive.total, 0);
 
       // Transcript file must remain intact on disk
       const transcriptText = await fs.readFile(transcriptFile, "utf8");
@@ -252,7 +263,7 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
           arguments: { query: "standalone stdio" }
         })
       );
-      assert.equal(searchAfterUnarchive.sessions.total, 1);
+      assert.equal(searchAfterUnarchive.total, 1);
 
       // Archive project & validate restoreSessions: false vs true + unknown project error
       const unknownProjRes = await client.callTool({
@@ -359,7 +370,7 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
           arguments: { query: "Implementation Notes", types: ["note"] }
         })
       );
-      assert.equal(searchAfterNoteArch.notes.total, 0);
+      assert.equal(searchAfterNoteArch.total, 0);
 
       const unarchNoteRes = parseToolJson(
         await client.callTool({
@@ -423,8 +434,8 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
           arguments: { query: "", types: ["session"], gtdStatus: "done" }
         })
       );
-      assert.equal(searchDoneSessions.sessions.total, 1);
-      assert.equal(searchDoneSessions.sessions.items[0].id, "sess-456");
+      assert.equal(searchDoneSessions.total, 1);
+      assert.equal(searchDoneSessions.items[0].id, "sess-456");
 
       const clearDoneByStatusRes = parseToolJson(
         await client.callTool({
@@ -441,7 +452,7 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
           arguments: { query: "", types: ["session"], gtdStatus: "done" }
         })
       );
-      assert.equal(searchDoneAfterClear.sessions.total, 0);
+      assert.equal(searchDoneAfterClear.total, 0);
 
       const setNoteDoneRes = parseToolJson(
         await client.callTool({
@@ -521,7 +532,7 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
       assert.ok(mergedRes.items[0].lastAssistantSnippet?.includes("standalone stdio CLI package"));
       assert.ok(typeof mergedRes.lastSyncedAt === "string");
 
-      // Upgraded get_session: default head view, tail view, around view, and structured turns
+      // Upgraded get_session: default head view omits duplicate turns; includeTurns=true returns turns
       const headDetail = parseToolJson(
         await client.callTool({
           name: "get_session",
@@ -531,12 +542,13 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
       assert.equal(headDetail.transcriptMeta.view, "head");
       assert.equal(headDetail.transcriptMeta.totalTurns, 2);
       assert.equal(headDetail.transcriptMeta.returnedTurns, 1);
-      assert.equal(headDetail.turns[0].role, "user");
+      assert.equal(headDetail.turns, undefined);
+      assert.match(headDetail.transcript, /\[Turn #1 \| user\]/);
 
       const tailDetail = parseToolJson(
         await client.callTool({
           name: "get_session",
-          arguments: { provider: "codex", sessionId: "sess-123", view: "tail", maxTurns: 1 }
+          arguments: { provider: "codex", sessionId: "sess-123", view: "tail", maxTurns: 1, includeTurns: true }
         })
       );
       assert.equal(tailDetail.transcriptMeta.view, "tail");
@@ -552,13 +564,25 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
             sessionId: "sess-123",
             view: "around",
             aroundQuery: "standalone",
-            contextTurns: 0
+            contextTurns: 0,
+            includeTurns: true
           }
         })
       );
       assert.equal(aroundDetail.transcriptMeta.view, "around");
       assert.deepEqual(aroundDetail.transcriptMeta.matchedTurnIndices, [2]);
       assert.equal(aroundDetail.turns[0].index, 2);
+
+      // list_projects supports search and limit
+      const projSearch = parseToolJson(
+        await client.callTool({
+          name: "list_projects",
+          arguments: { search: "demo-project", limit: 5 }
+        })
+      );
+      assert.equal(projSearch.total, 1);
+      assert.equal(projSearch.returned, 1);
+      assert.equal(projSearch.hasMore, false);
     } finally {
       await Promise.all([client.close(), server.close()]);
     }
