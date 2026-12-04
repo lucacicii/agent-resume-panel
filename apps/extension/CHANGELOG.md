@@ -8,6 +8,14 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.31.2]
+
+#### 改进
+
+- **移除 `maxItems` 条数上限，全量索引本地会话**：移除 `maxItems`、`catalog.syncMaxItems` 与 `catalog.sidebarMode` 截断配置及查询上限，全量同步所有本地历史会话并按分页加载展示。
+- **基于 `source_sig` 的增量会话同步**：在 `catalog.db` `sessions` 表新增 `source_sig` 签名列，通过文件元数据签名与并发 I/O 跳过未变化会话的读取与写库，仅对变更记录增量落库（Cursor CLI 改为先枚举路径再按需读取元数据）。
+- **ACP Chat 流式输出与工具调用增量更新**：流式输出思考过程与正文时仅追加新增后缀而非重置整块 DOM；正文/思考分片跳过发送不变的 `toolCalls`，工具调用条目按值签名就地局部更新，避免整组重建。
+
 ### [2.31.1]
 
 #### 改进
@@ -774,6 +782,14 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.31.2]
+
+#### Improved
+
+- **Remove `maxItems` Caps for Complete Local Session Indexing**: Removed `maxItems`, `catalog.syncMaxItems`, and `catalog.sidebarMode` truncation settings and query limits so all local sessions are synced and paginated cleanly.
+- **Incremental `source_sig` Session Sync**: Added a `source_sig` column to the `sessions` table in `catalog.db` with concurrent file-signature checks to skip re-reading and re-writing unchanged session files (with metadata path enumeration before reading for Cursor CLI).
+- **Incremental ACP Chat Text & Tool-Call Streaming**: Append only new thinking/text suffixes per delta instead of resetting the block DOM, skip unchanged `toolCalls` payloads during text/thinking deltas, and patch tool-call items by value signature rather than rebuilding the group.
 
 ### [2.31.1]
 
