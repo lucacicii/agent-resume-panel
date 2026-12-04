@@ -8,6 +8,15 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.31.1]
+
+#### 改进
+
+- **收紧子序列模糊匹配，消除长文与 URL 散字母误召回**：Pass 3 模糊子序列匹配不再扫描长篇 `summary`，改为逐个匹配短标识字段（标题、文件名、分支名、项目目录名）并增加跨度与连续/词边界密度校验；`queries[]` 多同义词检索在已有精准命中时不再注入噪声模糊结果。
+- **MCP `search_agent_resume` 默认 `merged` 混排与 8KB 体积硬预算**：默认返回按相关度统一混排的 `merged` Top-K 列表（默认 `limit=8`），移除 `snippet`/`summary`/`snippets` 重复冗余，并通过自适应裁剪将单次响应稳定控制在 **7.8KB** 以内，避免客户端触发落盘截断。
+- **MCP `get_session` 与 `list_projects` 体积瘦身**：`get_session` 默认仅返回格式化后的 `transcript` 与 `transcriptMeta`（默认 `maxChars=5500`，按需传 `includeTurns: true` 获取结构化数组）；`list_projects` 新增 `search` 关键词过滤与 `limit`（默认 `50`）。
+- **强化 MCP 工具意图触发描述**：优化 `search_agent_resume` 与 `get_session` 的 `description`，显式引导客户端 Agent 在回忆跨工具历史任务、项目归属与进度结论时优先检索会话与笔记。
+
 ### [2.31.0]
 
 #### 新增
@@ -765,6 +774,15 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.31.1]
+
+#### Improved
+
+- **Tighter Fuzzy Subsequence Matching**: Excluded long `summary` bodies from Pass 3 fuzzy subsequence scanning, matching per short identifier field (`title`, `filename`, `branch`, project directory) with span and contiguity/boundary density thresholds; `queries[]` RRF fusion skips noisy fuzzy expansion when exact/FTS hits already exist.
+- **Default `merged` Mode & 8KB Response Budget for `search_agent_resume`**: Switched the default layout to relevance-ranked `merged` (`limit=8`), removed duplicate `snippet`/`summary` text, and added adaptive compaction capping payloads under **7.8KB** so results stay inline without client truncation.
+- **Slimmer `get_session` & Filterable `list_projects`**: `get_session` omits duplicate `turns` array by default (`includeTurns: true` to opt in, default `maxChars=5500`), and `list_projects` adds `search` and `limit` (default `50`).
+- **Clearer Intent-Driven MCP Tool Descriptions**: Sharpened `search_agent_resume` and `get_session` descriptions so coding agents prioritize history/note lookup on recall prompts before scanning the filesystem.
 
 ### [2.31.0]
 
