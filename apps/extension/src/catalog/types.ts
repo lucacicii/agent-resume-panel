@@ -4,13 +4,10 @@ import { summaryLanguagesMatch } from "@agent-resume/core/extension";
 import { LlmOutputLanguage } from "../llm/languages";
 
 export type CatalogStalePolicy = "off" | "purge";
-export type CatalogSidebarMode = "legacy" | "full";
 
 export interface CatalogSettings {
   dbPath: string;
-  syncMaxItems: number;
   stalePolicy: CatalogStalePolicy;
-  sidebarMode: CatalogSidebarMode;
 }
 
 export interface CatalogSessionRow {

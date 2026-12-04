@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -36,7 +36,6 @@ function buildSyncOptions(settings, overrides = {}) {
     cursorIdeUserDataHome: expandHome(homes.cursorIdeUserDataHome || defaultCursorIdeUserDataHome()),
     almaHome: expandHome(homes.almaHome || defaultAlmaHome()),
     configuredAgentHomes: settings.agentHomes,
-    maxItems: sync.maxItems ?? 10_000,
     stalePolicy: sync.stalePolicy || "off",
     showArchivedCodex: sync.showArchivedCodex === true,
     showArchivedOpenCode: sync.showArchivedOpenCode === true,
@@ -193,7 +192,7 @@ test("syncs ten providers, preserves local enhancements, and isolates provider f
     llm: { baseUrl: "http://localhost", model: "test" },
     embedding: { model: "test" },
     agentHomes: homes,
-    sessionSync: { maxItems: 10000, stalePolicy: "off" }
+    sessionSync: { stalePolicy: "off" }
   };
   const options = buildSyncOptions(settings);
   const firstPromise = syncAgentSessions(options);
@@ -316,7 +315,7 @@ test("Claude project_path uses first transcript cwd, not later Bash cd drift", a
     llm: { baseUrl: "http://localhost", model: "test" },
     embedding: { model: "test" },
     agentHomes: { claudeHome },
-    sessionSync: { maxItems: 10000, stalePolicy: "off" }
+    sessionSync: { stalePolicy: "off" }
   };
   const options = buildSyncOptions(settings);
   const result = await syncAgentSessions(options);
@@ -386,7 +385,7 @@ test("keeps Codex ACP threads out of CLI sessions and removes existing catalog d
     llm: { baseUrl: "http://localhost", model: "test" },
     embedding: { model: "test" },
     agentHomes: homes,
-    sessionSync: { maxItems: 10000, stalePolicy: "off" }
+    sessionSync: { stalePolicy: "off" }
   };
   const options = buildSyncOptions(settings);
   const first = await syncAgentSessions(options);
@@ -487,4 +486,229 @@ test("JSONL title and session_info metadata timestamps do not override session b
   assert.equal(piSession?.title, "Renamed Pi");
   assert.equal(ompSession?.updatedAt, bodyMs);
   assert.equal(ompSession?.title, "Renamed OMP");
+});
+
+function isolatedHomes(root, overrides = {}) {
+  return {
+    codexHome: path.join(root, "codex"),
+    claudeHome: path.join(root, "claude"),
+    antigravityHome: path.join(root, "agy"),
+    grokHome: path.join(root, "grok"),
+    opencodeHome: path.join(root, "opencode"),
+    piHome: path.join(root, "pi"),
+    primeHome: path.join(root, "prime"),
+    ompHome: path.join(root, "omp"),
+    cursorHome: path.join(root, "cursor"),
+    cursorIdeUserDataHome: path.join(root, "cursor-ide-user"),
+    almaHome: path.join(root, "alma"),
+    ...overrides
+  };
+}
+
+test("persists source_sig to skip unchanged rewrites and detects in-place edits even when mtime is preserved", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agent-resume-sig-skip-"));
+  const homes = isolatedHomes(root);
+  const { claudeHome, ompHome, codexHome } = homes;
+  await Promise.all([mkdir(claudeHome, { recursive: true }), mkdir(ompHome, { recursive: true }), mkdir(codexHome, { recursive: true })]);
+
+  const claudeFile = path.join(claudeHome, "projects", "-tmp-demo", "claude-stable.jsonl");
+  await jsonl(claudeFile, [
+    { type: "user", sessionId: "claude-stable", cwd: "/tmp/demo", timestamp: "2026-01-01T00:00:01Z", message: { content: "Stable Claude" } }
+  ]);
+  const ompFile = path.join(ompHome, "sessions", "-tmp-demo", "omp-padded.jsonl");
+  const oldTime = new Date("2026-01-01T00:00:02.000Z");
+  await jsonl(ompFile, [
+    { type: "title", v: 1, title: "OMP old", updatedAt: oldTime.toISOString(), pad: "          " },
+    { type: "session", version: 3, id: "omp-padded", cwd: "/tmp/demo", timestamp: oldTime.toISOString() },
+    { type: "message", timestamp: oldTime.toISOString(), message: { role: "user", content: [{ type: "text", text: "Hello" }] } }
+  ]);
+  await utimes(ompFile, oldTime, oldTime);
+
+  const codexDb = path.join(codexHome, "state_1.sqlite");
+  sqlite(codexDb, "CREATE TABLE threads(id TEXT,title TEXT,cwd TEXT,updated_at_ms INTEGER,updated_at INTEGER,model TEXT,git_branch TEXT,archived INTEGER,source TEXT,preview TEXT,first_user_message TEXT); INSERT INTO threads VALUES('codex-stable','Codex stable','/tmp/demo',5000,NULL,'gpt','main',0,NULL,NULL,NULL);");
+
+  const options = buildSyncOptions({
+    panelHome: path.join(root, "panel"),
+    agentHomes: homes
+  });
+
+  await syncAgentSessions(options);
+  const firstRows = await runSqliteJson(
+    options.dbPath,
+    "SELECT provider, agent_session_id, title, last_synced_at_ms, source_sig FROM sessions ORDER BY provider, agent_session_id;"
+  );
+  const firstByKey = new Map(firstRows.map((r) => [`${r.provider}:${r.agent_session_id}`, r]));
+  assert.ok(firstByKey.get("claude:claude-stable")?.source_sig, "claude row stores source_sig");
+  assert.ok(firstByKey.get("omp:omp-padded")?.source_sig, "omp row stores source_sig");
+
+  // Second sync without any source changes must not rewrite unchanged rows
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await syncAgentSessions(options);
+  const secondRows = await runSqliteJson(
+    options.dbPath,
+    "SELECT provider, agent_session_id, title, last_synced_at_ms, source_sig FROM sessions ORDER BY provider, agent_session_id;"
+  );
+  for (const row of secondRows) {
+    const prev = firstByKey.get(`${row.provider}:${row.agent_session_id}`);
+    assert.equal(row.last_synced_at_ms, prev.last_synced_at_ms, `unchanged ${row.provider}:${row.agent_session_id} should skip DB rewrite`);
+  }
+
+  // In-place same-size + restored-mtime edit on OMP must still invalidate via ctime change
+  await jsonl(ompFile, [
+    { type: "title", v: 1, title: "OMP new", updatedAt: oldTime.toISOString(), pad: "          " },
+    { type: "session", version: 3, id: "omp-padded", cwd: "/tmp/demo", timestamp: oldTime.toISOString() },
+    { type: "message", timestamp: oldTime.toISOString(), message: { role: "user", content: [{ type: "text", text: "Hello" }] } }
+  ]);
+  await utimes(ompFile, oldTime, oldTime);
+
+  await syncAgentSessions(options);
+  const afterRows = await runSqliteJson(
+    options.dbPath,
+    "SELECT provider, agent_session_id, title, last_synced_at_ms FROM sessions WHERE provider IN ('claude', 'omp') ORDER BY provider;"
+  );
+  const claudeAfter = afterRows.find((r) => r.provider === "claude");
+  const ompAfter = afterRows.find((r) => r.provider === "omp");
+  assert.equal(ompAfter?.title, "OMP new");
+  assert.equal(claudeAfter?.last_synced_at_ms, firstByKey.get("claude:claude-stable")?.last_synced_at_ms);
+});
+
+test("stalePolicy purge preserves unchanged cached sessions, removes deleted ones, and recovers on filter toggles", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agent-resume-purge-exact-"));
+  const homes = isolatedHomes(root);
+  const { claudeHome, grokHome, codexHome } = homes;
+  await Promise.all([mkdir(claudeHome, { recursive: true }), mkdir(grokHome, { recursive: true }), mkdir(codexHome, { recursive: true })]);
+
+  const keepClaude = path.join(claudeHome, "projects", "-tmp-p", "keep-1.jsonl");
+  const dropClaude = path.join(claudeHome, "projects", "-tmp-p", "drop-1.jsonl");
+  await jsonl(keepClaude, [
+    { type: "user", sessionId: "keep-1", cwd: "/tmp/p", timestamp: "2026-01-01T00:00:01Z", message: { content: "Keep me" } }
+  ]);
+  await jsonl(dropClaude, [
+    { type: "user", sessionId: "drop-1", cwd: "/tmp/p", timestamp: "2026-01-01T00:00:02Z", message: { content: "Delete me" } }
+  ]);
+
+  const grokMainDir = path.join(grokHome, "sessions", "g", "grok-main");
+  const grokSubDir = path.join(grokHome, "sessions", "g", "grok-sub");
+  await mkdir(grokMainDir, { recursive: true });
+  await mkdir(grokSubDir, { recursive: true });
+  await writeFile(path.join(grokMainDir, "summary.json"), JSON.stringify({ info: { id: "grok-main", cwd: "/tmp/p" }, generated_title: "Grok main", updated_at: "2026-01-01T00:00:03Z", num_chat_messages: 2 }));
+  await writeFile(path.join(grokSubDir, "summary.json"), JSON.stringify({ info: { id: "grok-sub", cwd: "/tmp/p" }, generated_title: "Grok sub", session_kind: "subagent", updated_at: "2026-01-01T00:00:01Z", num_chat_messages: 2 }));
+
+  const codexDb = path.join(codexHome, "state_1.sqlite");
+  sqlite(codexDb, `CREATE TABLE threads(id TEXT,title TEXT,cwd TEXT,updated_at_ms INTEGER,updated_at INTEGER,model TEXT,git_branch TEXT,archived INTEGER,source TEXT,preview TEXT,first_user_message TEXT);
+    INSERT INTO threads VALUES('c-active','Active','/tmp/p',4000,NULL,'gpt',NULL,0,NULL,NULL,NULL);
+    INSERT INTO threads VALUES('c-arch','Archived','/tmp/p',1000,NULL,'gpt',NULL,1,NULL,NULL,NULL);`);
+
+  const panelHome = path.join(root, "panel");
+  const baseOpts = buildSyncOptions({
+    panelHome,
+    agentHomes: homes,
+    sessionSync: { stalePolicy: "purge", showArchivedCodex: false, showSubagentGrok: false }
+  });
+
+  await syncAgentSessions(baseOpts);
+  let ids = (await runSqliteJson(baseOpts.dbPath, "SELECT provider || ':' || agent_session_id AS k FROM sessions ORDER BY k;")).map((r) => r.k);
+  assert.deepEqual(ids, ["claude:drop-1", "claude:keep-1", "codex:c-active", "grok:grok-main"]);
+
+  // Delete one Claude session file, keep the other untouched (hits source_sig cache), and enable archived/subagent filters
+  await rm(dropClaude);
+  const expandedOpts = buildSyncOptions({
+    panelHome,
+    agentHomes: homes,
+    sessionSync: { stalePolicy: "purge", showArchivedCodex: true, showSubagentGrok: true }
+  });
+  await syncAgentSessions(expandedOpts);
+  ids = (await runSqliteJson(baseOpts.dbPath, "SELECT provider || ':' || agent_session_id AS k FROM sessions ORDER BY k;")).map((r) => r.k);
+  assert.deepEqual(ids, ["claude:keep-1", "codex:c-active", "codex:c-arch", "grok:grok-main", "grok:grok-sub"]);
+
+  // Toggle subagent/archived back off with purge: filtered-out sessions must be purged while untouched keep-1 survives
+  await syncAgentSessions(baseOpts);
+  ids = (await runSqliteJson(baseOpts.dbPath, "SELECT provider || ':' || agent_session_id AS k FROM sessions ORDER BY k;")).map((r) => r.k);
+  assert.deepEqual(ids, ["claude:keep-1", "codex:c-active", "grok:grok-main"]);
+
+  // Missing provider home directory must NOT wipe existing catalog rows even under purge
+  await rm(claudeHome, { recursive: true, force: true });
+  await syncAgentSessions(baseOpts);
+  ids = (await runSqliteJson(baseOpts.dbPath, "SELECT provider || ':' || agent_session_id AS k FROM sessions ORDER BY k;")).map((r) => r.k);
+  assert.deepEqual(ids, ["claude:keep-1", "codex:c-active", "grok:grok-main"]);
+});
+
+test("Cursor cache validates transcript existence on move/delete and Grok invalidates when .cwd changes", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agent-resume-cursor-grok-cache-"));
+  const homes = isolatedHomes(root);
+  const { cursorHome, grokHome } = homes;
+  await Promise.all([mkdir(cursorHome, { recursive: true }), mkdir(grokHome, { recursive: true })]);
+
+  // Cursor CLI chat with transcript in project-a
+  const chatDir = path.join(cursorHome, "chats", "ws-1", "cursor-cache-1");
+  await mkdir(chatDir, { recursive: true });
+  await writeFile(
+    path.join(chatDir, "meta.json"),
+    JSON.stringify({ schemaVersion: 1, title: "Cursor Cached", cwd: "/tmp/cursor-proj", createdAtMs: 1000, updatedAtMs: 2000, hasConversation: true })
+  );
+  const transcriptA = path.join(cursorHome, "projects", "project-a", "agent-transcripts", "cursor-cache-1", "cursor-cache-1.jsonl");
+  await jsonl(transcriptA, [{ role: "user", message: { content: [{ type: "text", text: "hi" }] } }]);
+
+  // Grok session without info.cwd, relying on group .cwd file
+  const grokGroup = path.join(grokHome, "sessions", "group-cwd");
+  const grokSessionDir = path.join(grokGroup, "grok-cwd-1");
+  await mkdir(grokSessionDir, { recursive: true });
+  await writeFile(path.join(grokGroup, ".cwd"), "/tmp/grok-old\n", "utf8");
+  await writeFile(
+    path.join(grokSessionDir, "summary.json"),
+    JSON.stringify({ info: { id: "grok-cwd-1" }, generated_title: "Grok CWD", updated_at: "2026-01-01T00:00:05Z", num_chat_messages: 2 })
+  );
+
+  const options = buildSyncOptions({
+    panelHome: path.join(root, "panel"),
+    agentHomes: homes
+  });
+
+  await syncAgentSessions(options);
+  let rows = await runSqliteJson(
+    options.dbPath,
+    "SELECT provider, agent_session_id, project_path, transcript_kind, transcript_refs, last_synced_at_ms, source_sig FROM sessions ORDER BY provider;"
+  );
+  const cursor1 = rows.find((r) => r.provider === "cursor");
+  const grok1 = rows.find((r) => r.provider === "grok");
+  assert.ok(cursor1?.source_sig?.startsWith("v1|"), "source_sig includes version prefix");
+  assert.equal(cursor1?.transcript_kind, "jsonl");
+  assert.ok(cursor1?.transcript_refs?.includes("project-a"));
+  assert.equal(grok1?.project_path, "/tmp/grok-old");
+
+  // Second sync without changes hits cache for both Cursor and Grok
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await syncAgentSessions(options);
+  rows = await runSqliteJson(
+    options.dbPath,
+    "SELECT provider, last_synced_at_ms FROM sessions ORDER BY provider;"
+  );
+  assert.equal(rows.find((r) => r.provider === "cursor")?.last_synced_at_ms, cursor1.last_synced_at_ms);
+  assert.equal(rows.find((r) => r.provider === "grok")?.last_synced_at_ms, grok1.last_synced_at_ms);
+
+  // Move Cursor transcript from project-a to project-b without touching meta.json, and update Grok .cwd
+  await rm(transcriptA);
+  const transcriptB = path.join(cursorHome, "projects", "project-b", "agent-transcripts", "cursor-cache-1", "cursor-cache-1.jsonl");
+  await jsonl(transcriptB, [{ role: "user", message: { content: [{ type: "text", text: "hi" }] } }]);
+  await writeFile(path.join(grokGroup, ".cwd"), "/tmp/grok-new\n", "utf8");
+
+  await syncAgentSessions(options);
+  rows = await runSqliteJson(
+    options.dbPath,
+    "SELECT provider, project_path, transcript_kind, transcript_refs FROM sessions ORDER BY provider;"
+  );
+  const cursor2 = rows.find((r) => r.provider === "cursor");
+  const grok2 = rows.find((r) => r.provider === "grok");
+  assert.equal(cursor2?.transcript_kind, "jsonl");
+  assert.ok(cursor2?.transcript_refs?.includes("project-b"), "moved transcript updates cached transcript_refs");
+  assert.equal(grok2?.project_path, "/tmp/grok-new", "Grok .cwd change invalidates cache");
+
+  // Delete Cursor transcript without touching meta.json -> must fall back to unavailable
+  await rm(transcriptB);
+  await syncAgentSessions(options);
+  rows = await runSqliteJson(
+    options.dbPath,
+    "SELECT transcript_kind FROM sessions WHERE provider='cursor' AND agent_session_id='cursor-cache-1';"
+  );
+  assert.equal(rows[0]?.transcript_kind, "unavailable");
 });

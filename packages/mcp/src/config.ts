@@ -44,8 +44,6 @@ interface PanelSettingsSubset {
   cursorHome?: unknown;
   cursorIdeUserDataHome?: unknown;
   almaHome?: unknown;
-  maxItems?: unknown;
-  syncMaxItems?: unknown;
   showArchivedCodex?: unknown;
   showArchivedOpenCode?: unknown;
   showSubagentCodex?: unknown;
@@ -76,13 +74,6 @@ function resolveHomeSetting(raw: unknown, fallback: string): string {
 
 function readBoolSetting(raw: unknown, fallback: boolean): boolean {
   return typeof raw === "boolean" ? raw : fallback;
-}
-
-function readIntSetting(raw: unknown, fallback: number, min: number, max: number): number {
-  if (typeof raw === "number" && Number.isFinite(raw)) {
-    return Math.max(min, Math.min(Math.floor(raw), max));
-  }
-  return fallback;
 }
 
 export function resolveMcpPaths(explicitPanelHome?: string): McpResolvedPaths {
@@ -128,11 +119,6 @@ export function resolveMcpPaths(explicitPanelHome?: string): McpResolvedPaths {
   );
   const almaHome = resolveHomeSetting(localSettings.almaHome, defaultAlmaHome());
 
-  const maxItems = Math.max(
-    readIntSetting(localSettings.maxItems, 500, 50, 5000),
-    readIntSetting(localSettings.syncMaxItems, 500, 50, 5000)
-  );
-
   return {
     panelHome,
     catalogDbPath: customCatalogDb || catalogDbPath(panelHome),
@@ -152,7 +138,6 @@ export function resolveMcpPaths(explicitPanelHome?: string): McpResolvedPaths {
       cursorHome,
       cursorIdeUserDataHome,
       almaHome,
-      maxItems,
       showArchivedCodex: readBoolSetting(localSettings.showArchivedCodex, true),
       showArchivedOpenCode: readBoolSetting(localSettings.showArchivedOpenCode, true),
       showSubagentCodex: readBoolSetting(localSettings.showSubagentCodex, false),

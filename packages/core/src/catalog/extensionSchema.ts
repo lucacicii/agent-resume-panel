@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   native_project_path TEXT,
   last_exit_waiting INTEGER NOT NULL DEFAULT 0,
   panel_archived_at_ms INTEGER,
+  source_sig TEXT,
   PRIMARY KEY (provider, agent_session_id)
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at_ms DESC);
@@ -191,6 +192,7 @@ ALTER TABLE sessions ADD COLUMN project_id TEXT;
 ALTER TABLE sessions ADD COLUMN native_project_path TEXT;
 ALTER TABLE sessions ADD COLUMN last_exit_waiting INTEGER DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN panel_archived_at_ms INTEGER;
+ALTER TABLE sessions ADD COLUMN source_sig TEXT;
 ALTER TABLE projects ADD COLUMN archived_at_ms INTEGER;
 CREATE INDEX IF NOT EXISTS idx_sessions_project_id ON sessions(project_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_visible_project_id ON sessions(hidden, project_id);

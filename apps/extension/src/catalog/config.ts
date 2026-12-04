@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { expandHome } from "../history/pathUtils";
-import { CatalogSettings, CatalogSidebarMode, CatalogStalePolicy } from "./types";
+import { CatalogSettings, CatalogStalePolicy } from "./types";
 
 function normalizeCatalogStalePolicy(value: string | undefined): CatalogStalePolicy {
   return value === "purge" ? "purge" : "off";
@@ -15,8 +15,6 @@ export function loadCatalogSettings(config: vscode.WorkspaceConfiguration = vsco
 
   return {
     dbPath,
-    syncMaxItems: config.get<number>("catalog.syncMaxItems", 10_000),
-    stalePolicy: normalizeCatalogStalePolicy(config.get<string>("catalog.stalePolicy", "off")),
-    sidebarMode: config.get<CatalogSidebarMode>("catalog.sidebarMode", "legacy")
+    stalePolicy: normalizeCatalogStalePolicy(config.get<string>("catalog.stalePolicy", "off"))
   };
 }

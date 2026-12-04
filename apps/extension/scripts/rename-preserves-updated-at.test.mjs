@@ -50,7 +50,6 @@ function buildSyncOptions(panelHome, homes) {
     cursorIdeUserDataHome: homes.cursorIdeUserDataHome || defaultCursorIdeUserDataHome(),
     almaHome: homes.almaHome || defaultAlmaHome(),
     configuredAgentHomes: homes,
-    maxItems: 1000,
     stalePolicy: "off",
     showArchivedCodex: false,
     showArchivedOpenCode: false,

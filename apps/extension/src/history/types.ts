@@ -38,7 +38,6 @@ export interface HistoryLoadOptions {
   cursorHome: string;
   cursorIdeUserDataHome: string;
   almaHome: string;
-  maxItems: number;
   showArchivedCodex: boolean;
   showArchivedOpenCode: boolean;
   showSubagentCodex: boolean;

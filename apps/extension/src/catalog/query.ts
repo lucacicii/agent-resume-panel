@@ -11,7 +11,7 @@ import {
 } from "../filter/projectFilter";
 import { ProjectSessionSortMode } from "../tree/projectSessionSort";
 import { GtdStatus, GTD_STATUSES } from "./gtd";
-import { CatalogSessionRow, CatalogSettings, SessionSummaryPolicy, toAgentSession } from "./types";
+import { CatalogSessionRow, SessionSummaryPolicy, toAgentSession } from "./types";
 
 export type CatalogArchiveScope = "active" | "archived" | "all";
 export type SessionKindFilter = "all" | "cli" | "acp";
@@ -57,26 +57,8 @@ export interface CatalogSearchPageRequest {
   summaryPolicy?: SessionSummaryPolicy;
 }
 
-export async function querySidebarSessions(
-  catalog: CatalogSettings,
-  maxItems: number,
-  outputLanguage?: LlmOutputLanguage
-): Promise<AgentSession[]> {
-  const limit = catalog.sidebarMode === "full" ? Math.max(maxItems, catalog.syncMaxItems) : maxItems;
-  return queryVisibleSessions(catalog.dbPath, limit, outputLanguage);
-}
-
-export async function queryCatalogSessions(
-  catalog: CatalogSettings,
-  outputLanguage?: LlmOutputLanguage,
-  summaryPolicy: SessionSummaryPolicy = "match"
-): Promise<AgentSession[]> {
-  return queryVisibleSessions(catalog.dbPath, catalog.syncMaxItems, outputLanguage, summaryPolicy);
-}
-
 export async function queryVisibleSessionCount(
   dbPath: string,
-  maxCap?: number,
   projectFilter?: ProjectFilterScope,
   sessionKindFilter?: SessionKindFilter
 ): Promise<number> {
@@ -91,8 +73,7 @@ export async function queryVisibleSessionCount(
      LEFT JOIN projects p ON p.project_id = s.project_id
      WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0${projectClause}${kindClause};`
   );
-  const raw = Number(rows[0]?.total) || 0;
-  return maxCap != null && Number.isFinite(maxCap) ? Math.min(raw, Math.max(1, Math.floor(maxCap))) : raw;
+  return Number(rows[0]?.total) || 0;
 }
 
 export async function queryRecentSessionsPage(
@@ -100,7 +81,6 @@ export async function queryRecentSessionsPage(
   options: {
     limit: number;
     offset?: number;
-    maxCap?: number;
     outputLanguage?: LlmOutputLanguage;
     summaryPolicy?: SessionSummaryPolicy;
     projectFilter?: ProjectFilterScope;
@@ -110,7 +90,6 @@ export async function queryRecentSessionsPage(
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
   const total = await queryVisibleSessionCount(
     dbPath,
-    options.maxCap,
     options.projectFilter,
     options.sessionKindFilter
   );
@@ -738,28 +717,6 @@ export async function getSessionSummaryFromCatalog(
   }
 
   return row.session_summary.trim();
-}
-
-async function queryVisibleSessions(
-  dbPath: string,
-  limit: number,
-  outputLanguage?: LlmOutputLanguage,
-  summaryPolicy: SessionSummaryPolicy = "match"
-): Promise<AgentSession[]> {
-  const safeLimit = Math.max(1, Math.min(limit, 50_000));
-  const rows = await runSqliteJson<CatalogSessionRow>(
-    dbPath,
-    `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
-      s.message_count, s.model, s.branch, s.source, s.acp_provider, s.user_title, s.hidden, s.panel_archived_at_ms, s.last_synced_at_ms,
-      s.session_summary, s.session_summary_language, s.session_summary_at_ms, s.project_id
-     FROM sessions s
-     LEFT JOIN projects p ON p.project_id = s.project_id
-     WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0
-     ORDER BY s.updated_at_ms DESC
-     LIMIT ${safeLimit};`
-  );
-
-  return rows.map((row) => toAgentSession(row, outputLanguage, summaryPolicy));
 }
 
 function buildArchiveScopeClause(

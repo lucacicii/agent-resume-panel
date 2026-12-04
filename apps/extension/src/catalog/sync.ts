@@ -10,7 +10,6 @@ export async function syncCatalog(
   const options: AgentSessionSyncOptions = {
     ...loadOptions,
     dbPath: catalog.dbPath,
-    maxItems: Math.max(loadOptions.maxItems, catalog.syncMaxItems),
     stalePolicy: catalog.stalePolicy
   };
   const result = await syncAgentSessions(options);

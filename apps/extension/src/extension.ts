@@ -1177,14 +1177,12 @@ async function refresh(tree: SessionTreeProvider, showToast: boolean): Promise<v
   try {
     const result = await syncCatalog(loadOptions, catalog);
     const llmConfig = extensionContext ? await getLlmConfig(extensionContext) : undefined;
-    const maxCap = catalog.sidebarMode === "full" ? Math.max(loadOptions.maxItems, catalog.syncMaxItems) : loadOptions.maxItems;
     await projectAliasStore?.reload();
     await sessionGtdStore?.reload();
     await notesStore?.reload();
     lastCatalogArchiveSignature = await readCatalogArchiveSignature(catalog.dbPath);
     tree.setCatalogSource({
       dbPath: catalog.dbPath,
-      maxCap,
       outputLanguage: llmConfig?.outputLanguage,
       warnings: result.warnings
     });
@@ -1201,7 +1199,6 @@ async function refresh(tree: SessionTreeProvider, showToast: boolean): Promise<v
       queryRecentSessionsPage(catalog.dbPath, {
         limit: 150,
         offset: 0,
-        maxCap,
         outputLanguage: llmConfig?.outputLanguage
       }).catch(() => ({ sessions: [] as AgentSession[] }))
     ]);
@@ -1215,7 +1212,7 @@ async function refresh(tree: SessionTreeProvider, showToast: boolean): Promise<v
     backgroundAutoRename?.scheduleScan(catalog.dbPath);
     scheduleUnifiedSearchIndexSync(() => notifySearchPanelIndexUpdated(), 1200);
     if (showToast) {
-      const totalVisible = await queryVisibleSessionCount(catalog.dbPath, maxCap);
+      const totalVisible = await queryVisibleSessionCount(catalog.dbPath);
       vscode.window.showInformationMessage(t("notification.syncedCliSessions", totalVisible));
     }
   } catch (error) {
@@ -1261,7 +1258,6 @@ function buildHistoryLoadOptions(
       ? expandHome(configuredCursorIdeUserDataHome)
       : defaultCursorIdeUserDataHome(),
     almaHome: configuredAlmaHome ? expandHome(configuredAlmaHome) : defaultAlmaHome(),
-    maxItems: config.get<number>("maxItems", 10_000),
     showArchivedCodex: config.get<boolean>("showArchivedCodex", false),
     showArchivedOpenCode: config.get<boolean>("showArchivedOpenCode", false),
     showSubagentCodex: config.get<boolean>("showSubagentCodex", false),

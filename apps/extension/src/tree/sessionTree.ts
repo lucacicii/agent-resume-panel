@@ -140,7 +140,6 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private projectSessionVisibleCounts = new Map<string, number>();
   private catalogConfig?: {
     dbPath: string;
-    maxCap: number;
     outputLanguage?: LlmOutputLanguage;
   };
   private cachedRecentSessions: AgentSession[] = [];
@@ -228,13 +227,11 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
 
   setCatalogSource(config: {
     dbPath: string;
-    maxCap: number;
     outputLanguage?: LlmOutputLanguage;
     warnings?: string[];
   }): void {
     this.catalogConfig = {
       dbPath: config.dbPath,
-      maxCap: config.maxCap,
       outputLanguage: config.outputLanguage
     };
     this.warnings = config.warnings ?? [];
@@ -732,7 +729,6 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       const page = await queryRecentSessionsPage(cfg.dbPath, {
         limit: this.recentVisibleCount,
         offset: 0,
-        maxCap: cfg.maxCap,
         outputLanguage: cfg.outputLanguage,
         projectFilter: this.projectFilter,
         sessionKindFilter: this.sessionKindFilter

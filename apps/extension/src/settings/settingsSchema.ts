@@ -68,15 +68,6 @@ export function getSettingSections(): SettingSection[] {
           }
         },
         {
-          key: "maxItems",
-          label: t("settings.fieldMaxItemsLabel"),
-          description: t("settings.fieldMaxItemsDescription"),
-          type: "number",
-          default: 10000,
-          minimum: 20,
-          maximum: 50000
-        },
-        {
           key: "editorNewSessionProvider",
           label: t("settings.fieldEditorNewSessionProviderLabel"),
           description: t("settings.fieldEditorNewSessionProviderDescription"),
@@ -140,15 +131,6 @@ export function getSettingSections(): SettingSection[] {
           default: ""
         },
         {
-          key: "catalog.syncMaxItems",
-          label: t("settings.fieldCatalogSyncMaxItemsLabel"),
-          description: t("settings.fieldCatalogSyncMaxItemsDescription"),
-          type: "number",
-          default: 10000,
-          minimum: 500,
-          maximum: 50000
-        },
-        {
           key: "catalog.stalePolicy",
           label: t("settings.fieldCatalogStalePolicyLabel"),
           description: t("settings.fieldCatalogStalePolicyDescription"),
@@ -158,18 +140,6 @@ export function getSettingSections(): SettingSection[] {
           enumLabels: {
             off: t("settings.enum.catalogStalePolicyOff"),
             purge: t("settings.enum.catalogStalePolicyPurge")
-          }
-        },
-        {
-          key: "catalog.sidebarMode",
-          label: t("settings.fieldCatalogSidebarModeLabel"),
-          description: t("settings.fieldCatalogSidebarModeDescription"),
-          type: "enum",
-          default: "legacy",
-          enum: ["legacy", "full"],
-          enumLabels: {
-            legacy: t("settings.enum.catalogSidebarModeLegacy"),
-            full: t("settings.enum.catalogSidebarModeFull")
           }
         }
       ]

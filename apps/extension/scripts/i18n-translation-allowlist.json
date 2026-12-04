@@ -34,8 +34,6 @@
     "quickpick.resumeWithHerdrLabel",
     "settings.enum.acpAutoApprovePermissionsAllowAll",
     "settings.enum.acpAutoApprovePermissionsAsk",
-    "settings.enum.catalogSidebarModeFull",
-    "settings.enum.catalogSidebarModeLegacy",
     "settings.enum.catalogStalePolicyOff",
     "settings.enum.catalogStalePolicyPurge",
     "settings.enum.claudeResumeModePanel",

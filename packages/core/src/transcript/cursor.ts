@@ -6,13 +6,18 @@ import { extractPreviewContent, finalizePreviewMessages, isUserOrAssistantRole }
 import type { FinalizePreviewOptions } from "./text";
 import { PreviewHomes, SessionPreviewResult } from "./types";
 
-interface CursorChatMeta {
+export interface CursorChatMeta {
   id: string;
   title: string;
   cwd: string;
   createdAt: number;
   updatedAt: number;
   hasConversation: boolean;
+}
+
+export interface CursorChatMetaEntry {
+  id: string;
+  metaPath: string;
 }
 
 interface CursorMetaFile {
@@ -29,22 +34,24 @@ interface CursorTranscriptRow {
   message?: { content?: unknown };
 }
 
-/** Cursor CLI stores one metadata file per locally available chat. */
-export async function listCursorChatMetas(cursorHome: string, maxItems: number): Promise<CursorChatMeta[]> {
+/** Enumerate Cursor CLI chat metadata file locations without reading them. */
+export async function listCursorChatMetaEntries(cursorHome: string): Promise<CursorChatMetaEntry[]> {
   const chatsRoot = path.join(cursorHome, "chats");
-  const chats: CursorChatMeta[] = [];
+  const entries: CursorChatMetaEntry[] = [];
   for (const workspace of await readDirs(chatsRoot)) {
     const workspaceRoot = path.join(chatsRoot, workspace);
     for (const id of await readDirs(workspaceRoot)) {
-      const metaPath = path.join(workspaceRoot, id, "meta.json");
-      const meta = await readMeta(metaPath);
-      if (!meta || path.basename(id) !== id) {
+      if (path.basename(id) !== id) {
         continue;
       }
-      chats.push({ id, ...meta });
+      entries.push({ id, metaPath: path.join(workspaceRoot, id, "meta.json") });
     }
   }
-  return chats.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, maxItems);
+  return entries;
+}
+
+export async function readCursorChatMeta(filePath: string): Promise<Omit<CursorChatMeta, "id"> | undefined> {
+  return readMeta(filePath);
 }
 
 export async function findCursorTranscriptFile(cursorHome: string, sessionId: string): Promise<string | undefined> {

@@ -194,30 +194,14 @@
           "default": "",
           "description": "SQLite catalog database path. Empty uses <panelHome>/catalog.db."
         },
-        "agentResume.catalog.syncMaxItems": {
-          "type": "number",
-          "default": 10000,
-          "minimum": 500,
-          "maximum": 50000,
-          "description": "Maximum sessions per sync pass written into the catalog (per-provider loaders use this cap during sync)."
-        },
         "agentResume.catalog.stalePolicy": {
           "type": "string",
           "enum": [
-            "hide",
+            "off",
             "purge"
           ],
-          "default": "hide",
-          "description": "When a session disappears from agent storage during sync: hide marks it hidden in the catalog; purge deletes the catalog row."
-        },
-        "agentResume.catalog.sidebarMode": {
-          "type": "string",
-          "enum": [
-            "legacy",
-            "full"
-          ],
-          "default": "legacy",
-          "description": "Sidebar session cap. legacy uses Max Sessions; full shows up to syncMaxItems."
+          "default": "off",
+          "description": "When a session disappears from agent storage during sync: off keeps all catalog rows; purge deletes rows no longer present in agent storage."
         },
         "agentResume.sidebarViewMode": {
           "type": "string",
@@ -382,13 +366,6 @@
           ],
           "default": "auto",
           "description": "Extension UI language. auto follows the VS Code display language; choose a language to override."
-        },
-        "agentResume.maxItems": {
-          "type": "number",
-          "default": 10000,
-          "minimum": 20,
-          "maximum": 50000,
-          "description": "Maximum number of sessions to load into the panel."
         },
         "agentResume.terminalMode": {
           "type": "string",

@@ -42,7 +42,6 @@ function buildSyncOptions(root, dbPath) {
     cursorHome: join(root, "cursor"),
     cursorIdeUserDataHome: join(root, "cursor-ide"),
     almaHome: join(root, "alma"),
-    maxItems: 200,
     stalePolicy: "off",
     showArchivedCodex: false,
     showArchivedOpenCode: false,
