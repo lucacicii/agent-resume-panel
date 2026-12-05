@@ -3,7 +3,7 @@
   "displayName": "Agent Resume Panel",
   "publisher": "wuzhengzhe",
   "description": "Local-first AI agent session history, ACP Chat, GTD, Markdown notes & Local MCP server for Claude Code, Codex, Antigravity, Cursor, OpenCode, OMP, Pi, Prime, Grok & Alma in VS Code — search, preview, auto-rename, summarize, and resume sessions.",
-  "version": "2.32.0",
+  "version": "2.32.1",
   "icon": "resources/icon.png",
   "private": true,
   "author": "lucacicii",

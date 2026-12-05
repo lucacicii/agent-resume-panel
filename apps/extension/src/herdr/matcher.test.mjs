@@ -197,3 +197,13 @@ test("title fallback never claims a terminal another session is running", () => 
   );
   assert.equal(match, undefined);
 });
+
+test("detectTerminalProvider and extractSessionIdFromTerminal normalize grok / grokbuild / grok-build", () => {
+  for (const bin of ["grok", "grokbuild", "grok-build"]) {
+    const term = makeTerminal({
+      foreground: { pid: 42, name: bin, argv: [bin, "--cwd", "/tmp/proj", "--resume", "gb-sess-7"], cwd: "/tmp/proj" }
+    });
+    assert.equal(detectTerminalProvider(term), "grok");
+    assert.deepEqual(extractSessionIdFromTerminal(term), { provider: "grok", id: "gb-sess-7" });
+  }
+});

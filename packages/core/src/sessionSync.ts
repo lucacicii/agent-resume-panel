@@ -824,7 +824,7 @@ function label(provider: SyncableAgentProvider): string {
   if (provider === "prime") return "Prime Agent";
   if (provider === "omp") return "OMP";
   if (provider === "cursor") return "Cursor CLI";
-  if (provider === "cursor-ide") return "Cursor IDE";
+  if (provider === "cursor-ide") return "Grok Build Desktop (Cursor)";
   return provider[0].toUpperCase() + provider.slice(1);
 }
 function formatError(error: unknown): string { return error instanceof Error ? error.message : String(error); }

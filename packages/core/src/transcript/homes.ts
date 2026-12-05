@@ -1,4 +1,5 @@
 import { expandHome } from "../pathUtils";
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -74,14 +75,55 @@ export function almaHomeDiffersFromDefault(value?: string): boolean {
   return expandHome(raw) !== expandHome(defaultAlmaHome());
 }
 
-export function defaultCursorIdeUserDataHome(): string {
-  if (process.platform === "darwin") {
-    return path.join(os.homedir(), "Library", "Application Support", "Cursor", "User");
+export function defaultGrokHome(env: NodeJS.ProcessEnv = process.env): string {
+  const fromEnv = env.GROK_HOME?.trim();
+  if (fromEnv) {
+    return expandHome(fromEnv);
   }
-  if (process.platform === "win32") {
-    return path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "Cursor", "User");
+  return expandHome(DEFAULT_AGENT_HOMES.grokHome);
+}
+
+/**
+ * Resolve a configured `grokHome` value, honoring `$GROK_HOME` when the setting is
+ * omitted or left at the default `~/.grok`.
+ */
+export function resolveGrokHome(configured?: string, env: NodeJS.ProcessEnv = process.env): string {
+  const trimmed = configured?.trim();
+  if (!trimmed || trimmed === DEFAULT_AGENT_HOMES.grokHome) {
+    return defaultGrokHome(env);
   }
-  return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "Cursor", "User");
+  return expandHome(trimmed);
+}
+
+export interface DefaultDesktopHomeOptions {
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  exists?: (targetPath: string) => boolean;
+}
+
+/**
+ * Resolve the Grok Build Desktop (formerly Cursor IDE) User data directory.
+ * Prefers `GrokBuild/User` when present on disk, falling back to legacy `Cursor/User`.
+ */
+export function defaultCursorIdeUserDataHome(options?: DefaultDesktopHomeOptions): string {
+  const platform = options?.platform ?? process.platform;
+  const homeDir = options?.homeDir ?? os.homedir();
+  const env = options?.env ?? process.env;
+  const exists = options?.exists ?? ((targetPath: string) => fs.existsSync(targetPath));
+
+  const appDataRoot =
+    platform === "darwin"
+      ? path.join(homeDir, "Library", "Application Support")
+      : platform === "win32"
+        ? env.APPDATA || path.join(homeDir, "AppData", "Roaming")
+        : env.XDG_CONFIG_HOME || path.join(homeDir, ".config");
+
+  const grokBuildUser = path.join(appDataRoot, "GrokBuild", "User");
+  if (exists(path.join(grokBuildUser, "globalStorage", "state.vscdb")) || exists(grokBuildUser)) {
+    return grokBuildUser;
+  }
+  return path.join(appDataRoot, "Cursor", "User");
 }
 
 export function defaultAlmaHome(): string {

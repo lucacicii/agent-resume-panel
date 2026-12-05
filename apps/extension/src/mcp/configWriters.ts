@@ -137,8 +137,8 @@ export function getMcpClientDefinitions(env: McpDetectEnvironment = {}): McpClie
     {
       id: "grok",
       label: "Grok Build",
-      configPath: path.join(homeDir, ".grok", "config.toml"),
-      detectPaths: [path.join(homeDir, ".grok")],
+      configPath: path.join(process.env.GROK_HOME?.trim() || path.join(homeDir, ".grok"), "config.toml"),
+      detectPaths: [process.env.GROK_HOME?.trim() || path.join(homeDir, ".grok")],
       format: "toml-mcp_servers"
     },
     {

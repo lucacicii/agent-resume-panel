@@ -213,8 +213,8 @@ export function getSettingSections(): SettingSection[] {
         },
         {
           key: "cursorIdeUserDataHome",
-          label: "Cursor IDE user data home",
-          description: "Cursor IDE User directory containing composer headers. IDE chat bodies are not imported.",
+          label: "Grok Build Desktop (Cursor) user data home",
+          description: "Grok Build Desktop / Cursor User directory containing composer headers (auto-detects GrokBuild/User then Cursor/User). IDE chat bodies are not imported.",
           type: "string",
           default: ""
         },
@@ -261,15 +261,15 @@ export function getSettingSections(): SettingSection[] {
         },
         {
           key: "showArchivedCursorIde",
-          label: "Show archived Cursor IDE chats",
-          description: "Show archived Cursor IDE composer headers.",
+          label: "Show archived Grok Build Desktop (Cursor) chats",
+          description: "Show archived Grok Build Desktop / Cursor composer headers.",
           type: "boolean",
           default: false
         },
         {
           key: "showSubagentCursorIde",
-          label: "Show Cursor IDE subagent chats",
-          description: "Show Cursor IDE subagent composer headers.",
+          label: "Show Grok Build Desktop (Cursor) subagent chats",
+          description: "Show Grok Build Desktop / Cursor subagent composer headers.",
           type: "boolean",
           default: false
         },

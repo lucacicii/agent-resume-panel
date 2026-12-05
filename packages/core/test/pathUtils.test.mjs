@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { expandHome, expandPortableKey, isForeignUserPath, toPortableKey } from "../dist/pathUtils.js";
+import { defaultCursorIdeUserDataHome, defaultGrokHome, resolveGrokHome } from "../dist/transcript/homes.js";
 
 test("expandHome rehomes foreign absolute paths to the current user", () => {
   const home = os.homedir();
@@ -33,4 +34,38 @@ test("isForeignUserPath is false for current home and true for other users", () 
   const home = os.homedir();
   assert.equal(isForeignUserPath(path.join(home, "x")), false);
   assert.equal(isForeignUserPath(path.join(path.dirname(home), "someone-else", "x")), true);
+});
+
+test("defaultGrokHome and resolveGrokHome honor GROK_HOME unless explicitly overridden", () => {
+  const env = { GROK_HOME: "/custom/grok-home" };
+  assert.equal(defaultGrokHome(env), "/custom/grok-home");
+  assert.equal(resolveGrokHome(undefined, env), "/custom/grok-home");
+  assert.equal(resolveGrokHome("~/.grok", env), "/custom/grok-home");
+  assert.equal(resolveGrokHome("/explicit/override", env), "/explicit/override");
+  assert.equal(defaultGrokHome({}), path.join(os.homedir(), ".grok"));
+});
+
+test("defaultCursorIdeUserDataHome prefers GrokBuild/User when present and falls back to Cursor/User", () => {
+  const grokBuildDir = "/Users/tester/Library/Application Support/GrokBuild/User";
+  const cursorDir = "/Users/tester/Library/Application Support/Cursor/User";
+
+  assert.equal(
+    defaultCursorIdeUserDataHome({
+      platform: "darwin",
+      homeDir: "/Users/tester",
+      env: {},
+      exists: (p) => p === grokBuildDir
+    }),
+    grokBuildDir
+  );
+
+  assert.equal(
+    defaultCursorIdeUserDataHome({
+      platform: "darwin",
+      homeDir: "/Users/tester",
+      env: {},
+      exists: () => false
+    }),
+    cursorDir
+  );
 });

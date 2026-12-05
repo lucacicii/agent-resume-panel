@@ -2,7 +2,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { defaultAlmaHome, runSqliteReadOnlyJson } from "@agent-resume/core/extension";
+import {
+  defaultAlmaHome,
+  defaultCursorIdeUserDataHome,
+  resolveGrokHome,
+  runSqliteReadOnlyJson
+} from "@agent-resume/core/extension";
 import { AcpChatManager, refreshAcpChatPanels } from "./acp/acpChatManager";
 import { AcpChatTreeProvider } from "./acp/acpChatTree";
 import { createAcpChatSession, panelHomeFromConfig, pickAcpAgentProvider } from "./acp/newSession";
@@ -187,16 +192,6 @@ const VALID_ACP_PROVIDERS = new Set<AcpAgentProvider>([
   "prime",
   "omp"
 ]);
-
-function defaultCursorIdeUserDataHome(): string {
-  if (process.platform === "darwin") {
-    return path.join(os.homedir(), "Library", "Application Support", "Cursor", "User");
-  }
-  if (process.platform === "win32") {
-    return path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "Cursor", "User");
-  }
-  return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "Cursor", "User");
-}
 
 let extensionContext: vscode.ExtensionContext | undefined;
 let projectAliasStore: ProjectAliasStore | undefined;
@@ -1298,7 +1293,7 @@ function buildHistoryLoadOptions(
     codexHome: expandHome(config.get<string>("codexHome", "~/.codex")),
     claudeHome: expandHome(config.get<string>("claudeHome", "~/.claude")),
     antigravityHome: expandHome(config.get<string>("antigravityHome", "~/.gemini")),
-    grokHome: expandHome(config.get<string>("grokHome", "~/.grok")),
+    grokHome: resolveGrokHome(config.get<string>("grokHome", "~/.grok")),
     opencodeHome: expandHome(config.get<string>("opencodeHome", "~/.local/share/opencode")),
     piHome: expandHome(config.get<string>("piHome", "~/.pi/agent")),
     primeHome: expandHome(config.get<string>("primeHome", "~/.prime/agent")),

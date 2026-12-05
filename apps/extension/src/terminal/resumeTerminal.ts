@@ -24,7 +24,7 @@ let closeTerminalListener: vscode.Disposable | undefined;
 
 export function openSessionResume(session: AgentSession, context?: vscode.ExtensionContext): void {
   if (session.provider === "cursor-ide") {
-    vscode.window.showInformationMessage("Cursor IDE chat resume is unavailable; open this project in Cursor to continue.");
+    vscode.window.showInformationMessage("Grok Build Desktop (Cursor) chat resume is unavailable; open this project in Grok Build Desktop (Cursor) to continue.");
     return;
   }
   if (session.provider === "alma") {
@@ -199,7 +199,7 @@ function providerLabel(provider: AgentSession["provider"]): string {
     return "Cursor CLI";
   }
   if (provider === "cursor-ide") {
-    return "Cursor IDE";
+    return "Grok Build Desktop (Cursor)";
   }
   if (provider === "alma") {
     return "Alma";

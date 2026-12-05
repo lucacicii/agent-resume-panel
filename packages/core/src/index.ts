@@ -183,6 +183,8 @@ export {
   defaultAgentHomeValue,
   defaultAlmaHome,
   defaultCursorIdeUserDataHome,
+  defaultGrokHome,
+  resolveGrokHome,
   agentHomeDiffersFromDefault,
   sanitizeAgentHomes
 } from "./transcript/homes";

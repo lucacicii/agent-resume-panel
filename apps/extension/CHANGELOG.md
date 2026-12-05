@@ -8,6 +8,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.32.1]
+
+#### 改进
+
+- **Grok Build / Grok Build Desktop (Cursor) 路径与品牌适配**：`defaultCursorIdeUserDataHome` 优先自动探测 `GrokBuild/User` 目录并在缺失时平滑回退至旧 `Cursor/User`；`grokHome` 与 Grok Build MCP 配置默认支持 `GROK_HOME` 环境变量；删除扩展内两处重复目录探测逻辑并统一收口至 `@agent-resume/core`。
+- **展示名称与终端匹配统一**：将遗漏的 `Grok` 展示名统一为 `Grok Build`、`Cursor IDE` 更新为 `Grok Build Desktop (Cursor)`（保持内部 provider ID 与历史数据完全不变），并补齐 `grok` / `grokbuild` / `grok-build` 的 Herdr 终端匹配测试。
+
 ### [2.32.0]
 
 #### 新增与改进
@@ -808,6 +815,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.32.1]
+
+#### Improved
+
+- **Grok Build & Grok Build Desktop (Cursor) Path & Brand Compatibility**: `defaultCursorIdeUserDataHome` now prefers `GrokBuild/User` and falls back smoothly to legacy `Cursor/User`; `grokHome` and Grok Build MCP config detection now honor `$GROK_HOME` by default; consolidated duplicate path helpers into `@agent-resume/core`.
+- **Unified Display Labels & Terminal Matching**: Standardized remaining `Grok` labels to `Grok Build` and updated `Cursor IDE` display labels to `Grok Build Desktop (Cursor)` (preserving all internal provider IDs and existing catalog data), with unit tests covering `grok`, `grokbuild`, and `grok-build` terminal matching.
 
 ### [2.32.0]
 

@@ -21,7 +21,13 @@ export {
   summaryLanguagesMatch
 } from "./i18n";
 export type { UiLocale, UiLanguagePreference } from "./i18n";
-export { defaultAlmaHome, sanitizeAgentHomes } from "./transcript/homes";
+export {
+  defaultAlmaHome,
+  defaultCursorIdeUserDataHome,
+  defaultGrokHome,
+  resolveGrokHome,
+  sanitizeAgentHomes
+} from "./transcript/homes";
 export { syncAgentSessions } from "./sessionSync";
 export type { AgentSessionSyncOptions } from "./sessionSync";
 export {

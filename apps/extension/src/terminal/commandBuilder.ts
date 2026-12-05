@@ -28,7 +28,7 @@ export function buildResumeCommand(session: AgentSession): string {
     return `cursor-agent --workspace ${shellQuote(cwd)} --resume ${shellQuote(session.id)}`;
   }
   if (session.provider === "cursor-ide") {
-    throw new Error("Cursor IDE chats cannot be resumed by command; open the project in Cursor instead.");
+    throw new Error("Grok Build Desktop (Cursor) chats cannot be resumed by command; open the project in Grok Build Desktop (Cursor) instead.");
   }
   if (session.provider === "alma") {
     return `curl -s -X POST http://localhost:23001/api/refs/open -H 'Content-Type: application/json' -d ${shellQuote(

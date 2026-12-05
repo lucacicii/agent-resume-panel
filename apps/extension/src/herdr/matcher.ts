@@ -79,6 +79,7 @@ function normalizeProviderAlias(norm: string): AgentProvider | undefined {
   if (norm.includes("opencode")) {
     return "opencode";
   }
+  // Matches `grok`, `grokbuild`, `grok-build`, and `Grok Build` labels/apps.
   if (norm.includes("grok")) {
     return "grok";
   }
