@@ -17,7 +17,8 @@ import { isFavoriteProject } from "../favorites/projectFavorites";
 import { buildProjectFilterScope, matchesProjectScope, ProjectFilterScope } from "../filter/projectFilter";
 import { LlmOutputLanguage } from "../llm/languages";
 import { formatProjectLabel, pickProjectDisplayPath, projectGroupKey } from "../projects/projectAliases";
-import type { HerdrSessionMatch } from "../herdr/types";
+import { formatRuntimeStatusBadge, formatRuntimeStatusTooltip } from "../status/format";
+import type { SessionRuntimeStatus } from "../status/types";
 import { relativeTime } from "../util/relativeTime";
 import { ProjectSessionSortMode, projectTreeItemId, sortSessionsForProject } from "./projectSessionSort";
 import { DEFAULT_SECTION_ORDER, SectionKind } from "./sectionOrder";
@@ -156,7 +157,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private gtdRawStatusResolver: (session: AgentSession) => GtdStatus | undefined = () => undefined;
   private hasSessionNoteResolver: (session: AgentSession) => boolean = () => false;
   private hasProjectNoteResolver: (projectPath: string) => boolean = () => false;
-  private herdrMatchResolver: (session: AgentSession) => HerdrSessionMatch | undefined = () => undefined;
+  private runtimeStatusResolver: (session: AgentSession) => SessionRuntimeStatus | undefined = () => undefined;
   private projectFilter?: ProjectFilterScope;
   private workspaceRoots: string[] = [];
   private sessionKindFilter: SessionKindFilter = "all";
@@ -193,8 +194,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     this.onDidChangeTreeDataEmitter.fire();
   }
 
-  setHerdrMatchResolver(resolver: (session: AgentSession) => HerdrSessionMatch | undefined): void {
-    this.herdrMatchResolver = resolver;
+  setRuntimeStatusResolver(resolver: (session: AgentSession) => SessionRuntimeStatus | undefined): void {
+    this.runtimeStatusResolver = resolver;
     this.onDidChangeTreeDataEmitter.fire();
   }
 
@@ -212,7 +213,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       projectDisplayName: (projectPath) => this.getProjectDisplayName(projectPath),
       gtdStatusResolver: (session) => this.gtdStatusResolver(session),
       hasSessionNoteResolver: (session) => this.hasSessionNoteResolver(session),
-      herdrMatchResolver: (session) => this.herdrMatchResolver(session),
+      runtimeStatusResolver: (session) => this.runtimeStatusResolver(session),
       extensionUri: this.extensionUri
     };
   }
@@ -413,7 +414,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     tooltip: string;
     gtdStatusLabel?: string;
     hasNote: boolean;
-    herdrMatch?: HerdrSessionMatch;
+    runtimeStatus?: SessionRuntimeStatus;
   } {
     const item = buildSessionTreeItem(session, this.getSessionTreeItemOptions(false));
     const tooltipText =
@@ -428,7 +429,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       tooltip: tooltipText,
       gtdStatusLabel: this.gtdStatusResolver(session),
       hasNote: this.hasSessionNoteResolver(session),
-      herdrMatch: this.herdrMatchResolver(session)
+      runtimeStatus: this.runtimeStatusResolver(session)
     };
   }
 
@@ -984,7 +985,7 @@ export interface SessionTreeItemOptions {
   projectDisplayName?: (projectPath: string) => string;
   gtdStatusResolver?: (session: AgentSession) => string | undefined;
   hasSessionNoteResolver?: (session: AgentSession) => boolean;
-  herdrMatchResolver?: (session: AgentSession) => HerdrSessionMatch | undefined;
+  runtimeStatusResolver?: (session: AgentSession) => SessionRuntimeStatus | undefined;
   extensionUri?: vscode.Uri;
 }
 
@@ -993,14 +994,14 @@ export function buildSessionTreeItem(session: AgentSession, options: SessionTree
   const projectDisplayName = options.projectDisplayName ?? basenameOrPath;
   const gtdStatus = options.gtdStatusResolver?.(session);
   const hasNote = options.hasSessionNoteResolver?.(session) ?? false;
-  const herdrMatch = options.herdrMatchResolver?.(session);
+  const runtimeStatus = options.runtimeStatusResolver?.(session);
 
   const item = new vscode.TreeItem(
     sessionLabel(session, showProjectName, projectDisplayName),
     vscode.TreeItemCollapsibleState.None
   );
-  item.description = sessionDescription(session, hasNote, herdrMatch);
-  item.tooltip = buildSessionTooltip(session, gtdStatus, hasNote, herdrMatch);
+  item.description = sessionDescription(session, hasNote, runtimeStatus);
+  item.tooltip = buildSessionTooltip(session, gtdStatus, hasNote, runtimeStatus);
   item.iconPath = agentIconPath(options.extensionUri, session.provider, session.acpProvider);
   item.contextValue = session.panelArchived
     ? `agentResume.session.archived.${session.provider}`
@@ -1013,32 +1014,10 @@ export function buildSessionTreeItem(session: AgentSession, options: SessionTree
   return item;
 }
 
-function formatHerdrBadge(match: HerdrSessionMatch): string {
-  if (match.kind === "unlinked") {
-    return t("tree.herdrUnlinked");
-  }
-  if (match.kind === "live") {
-    if (match.agentState === "blocked" || match.agentState === "error") {
-      return t("tree.herdrNeedsYou");
-    }
-    if (match.agentState === "working") {
-      return t("tree.herdrWorking");
-    }
-    if (match.agentState === "done") {
-      return t("tree.herdrDone");
-    }
-    if (match.agentState === "idle") {
-      return t("tree.herdrIdle");
-    }
-    return t("tree.herdrLive");
-  }
-  return t("tree.herdrRecorded");
-}
-
 function sessionDescription(
   session: AgentSession,
   hasNote = false,
-  herdrMatch?: HerdrSessionMatch
+  runtimeStatus?: SessionRuntimeStatus
 ): string {
   const provider = providerLabel(session.provider);
   const time =
@@ -1046,8 +1025,8 @@ function sessionDescription(
       ? t("tree.descriptionAcp", session.acpProvider, relativeTime(session.updatedAt))
       : t("tree.descriptionProvider", provider, relativeTime(session.updatedAt));
   const parts: string[] = [];
-  if (herdrMatch) {
-    parts.push(formatHerdrBadge(herdrMatch));
+  if (runtimeStatus) {
+    parts.push(formatRuntimeStatusBadge(runtimeStatus));
   }
   parts.push(time);
   if (hasNote) {
@@ -1093,34 +1072,17 @@ function buildProjectTooltip(projectPath: string, alias?: string, hasNote = fals
   return lines.join("\n");
 }
 
-function formatHerdrTooltip(match: HerdrSessionMatch): string {
-  const details = [
-    match.kind === "unlinked"
-      ? "unlinked"
-      : match.kind === "live"
-        ? "live"
-        : match.kind === "finished"
-          ? "finished"
-          : "recorded",
-    match.address,
-    match.spaceName ? `space:${match.spaceName}` : undefined,
-    match.kind === "live" && match.agentState ? match.agentState : undefined,
-    match.statusMsg ? match.statusMsg.slice(0, 80) : undefined
-  ].filter(Boolean);
-  return t("tree.tooltipHerdr", details.join(" · "));
-}
-
 function buildSessionTooltip(
   session: AgentSession,
   gtdStatus?: string,
   hasNote = false,
-  herdrMatch?: HerdrSessionMatch
+  runtimeStatus?: SessionRuntimeStatus
 ): string | vscode.MarkdownString {
   const lines = [
     formatTitleWithMessageCount(session),
     t("tree.tooltipProvider", providerLabel(session.provider)),
     session.acpProvider ? t("tree.tooltipAcpAgent", session.acpProvider) : undefined,
-    herdrMatch ? formatHerdrTooltip(herdrMatch) : undefined,
+    runtimeStatus ? formatRuntimeStatusTooltip(runtimeStatus) : undefined,
     gtdStatus ? t("tree.tooltipGtdStatus", gtdStatus) : undefined,
     hasNote ? t("tree.tooltipHasNote") : undefined,
     t("tree.tooltipProject", session.projectPath),

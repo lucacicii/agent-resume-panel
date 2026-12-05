@@ -360,6 +360,20 @@ export async function revealHerdrTerminal(session: AgentSession): Promise<boolea
   return true;
 }
 
+export async function revealHerdrTerminalByAddress(
+  address: string,
+  spaceId?: string,
+  title?: string
+): Promise<boolean> {
+  const tracker = activeTracker;
+  if (!tracker || !tracker.isDaemonAvailable()) {
+    vscode.window.showWarningMessage(t("warning.herdrDaemonOffline"));
+    return false;
+  }
+  await openHerdrTerminalByAddress(tracker, address, spaceId, title ?? address);
+  return true;
+}
+
 export type HerdrLinkOutcome =
   | { ok: true }
   | { ok: false; reason: "runs-other-session"; detail: string }

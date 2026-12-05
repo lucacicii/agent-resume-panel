@@ -25,6 +25,7 @@ import {
   validateIncomingImages
 } from "./store";
 import { getAcpChatUiStrings } from "../webview/uiStrings";
+import type { AcpStatusTracker } from "../status/acpStatusTracker";
 import {
   AcpAgentProvider,
   AcpAvailableCommand,
@@ -109,15 +110,23 @@ export class AcpChatPanel {
   private readonly initialPrompt?: string;
   private initialPromptSent = false;
   private pendingExternalStoreRefresh = false;
+  private readonly statusTracker?: AcpStatusTracker;
+  private statusTrackerSub?: { dispose(): void };
+  private lastPermissionPending = false;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     record: AcpSessionRecord,
     private readonly reloadTree: () => Promise<void>,
     private readonly onDispose: () => void,
-    options?: { initialPrompt?: string; existingPanel?: vscode.WebviewPanel }
+    options?: {
+      initialPrompt?: string;
+      existingPanel?: vscode.WebviewPanel;
+      statusTracker?: AcpStatusTracker;
+    }
   ) {
     this.initialPrompt = options?.initialPrompt?.trim() || undefined;
+    this.statusTracker = options?.statusTracker;
     this.record = record;
     this.panelHome = expandHome(
       vscode.workspace.getConfiguration("agentResume").get<string>("panelHome", "~/.agent-resume-panel")
@@ -156,8 +165,42 @@ export class AcpChatPanel {
       vscode.Uri.joinPath(this.context.extensionUri, "resources", "agent-resume.svg");
     this.panel.webview.html = this.renderHtml();
     this.panel.webview.onDidReceiveMessage((message) => void this.handleMessage(message));
+    this.panel.onDidChangeViewState((event) => {
+      this.statusTracker?.setPanelActive(this.record.id, event.webviewPanel.active);
+    });
     this.panel.onDidDispose(() => this.dispose());
+    this.statusTracker?.registerPanel({
+      chatId: this.record.id,
+      title: this.record.title,
+      provider: this.record.provider,
+      projectPath: this.record.projectPath,
+      acpSessionId: this.record.acpSessionId,
+      panelVisible: this.panel.active
+    });
+    this.statusTrackerSub = this.statusTracker?.onDidChange(() => {
+      this.syncPermissionStatusToWebview();
+    });
     void this.bootstrap();
+  }
+
+  private syncPermissionStatusToWebview(): void {
+    const status = this.statusTracker?.resolveByChatId(this.record.id);
+    const pending = status?.state === "needs_input";
+    if (pending === this.lastPermissionPending) {
+      return;
+    }
+    this.lastPermissionPending = pending;
+    if (pending) {
+      this.post({
+        type: "status",
+        status: "needs_input",
+        detail: status?.detail,
+        isRunning: this.isRunning,
+        isConnecting: this.isConnecting
+      });
+    } else if (this.isRunning) {
+      this.post({ type: "status", status: "running", isRunning: true, isConnecting: false });
+    }
   }
 
   reveal(): void {
@@ -178,6 +221,9 @@ export class AcpChatPanel {
 
   dispose(): void {
     this.abortController?.abort();
+    this.statusTrackerSub?.dispose();
+    this.statusTrackerSub = undefined;
+    this.statusTracker?.unregisterPanel(this.record.id);
     if (this.activeAcpSessionId) {
       clearSessionUpdateListeners(this.activeAcpSessionId);
     }
@@ -220,6 +266,7 @@ export class AcpChatPanel {
     }
 
     this.isConnecting = true;
+    this.statusTracker?.setConnecting(this.record.id);
     this.post({ type: "status", status: "connecting", isRunning: false, isConnecting: true });
 
     try {
@@ -242,6 +289,15 @@ export class AcpChatPanel {
       this.unsubscribeSessionUpdates = undefined;
       this.connection?.dispose();
       this.connection = new AcpAgentConnection(this.record.provider, cwd);
+      this.connection.setOnUnexpectedExit((detail) => {
+        this.isRunning = false;
+        this.statusTracker?.setError(this.record.id, detail);
+        this.post({
+          type: "error",
+          message: `${PROVIDER_LABELS[this.record.provider] || this.record.provider} agent disconnected: ${detail}`
+        });
+        this.post({ type: "status", status: "error", isRunning: false, isConnecting: false });
+      });
 
       if (this.record.acpSessionId) {
         const previousSessionId = this.record.acpSessionId;
@@ -276,13 +332,19 @@ export class AcpChatPanel {
       }
 
       this.setupSessionUpdates();
+      if (this.activeAcpSessionId) {
+        this.statusTracker?.bindAcpSession(this.record.id, this.activeAcpSessionId);
+      }
 
+      this.statusTracker?.setReady(this.record.id);
       this.post({ type: "status", status: "ready", isRunning: false, isConnecting: false });
       await this.sendInitialPromptIfNeeded();
     } catch (error) {
+      const errorText = formatError(error);
+      this.statusTracker?.setError(this.record.id, errorText);
       this.post({
         type: "error",
-        message: `Failed to connect to ${PROVIDER_LABELS[this.record.provider] || this.record.provider} agent: ${formatError(error)}`
+        message: `Failed to connect to ${PROVIDER_LABELS[this.record.provider] || this.record.provider} agent: ${errorText}`
       });
       this.post({ type: "status", status: "error", isRunning: false, isConnecting: false });
     } finally {
@@ -376,17 +438,35 @@ export class AcpChatPanel {
 
     switch (kind) {
       case "agent_message_chunk":
+        this.statusTracker?.setTurnActivity(this.record.id, { phase: "replying" });
         this.handleAgentChunk(update, "text");
         break;
       case "agent_thought_chunk":
+        this.statusTracker?.setTurnActivity(this.record.id, { phase: "thinking" });
         this.handleAgentChunk(update, "thinking");
         break;
-      case "tool_call":
-        this.upsertTurnToolCall(parseToolCallFromUpdate(update, "pending"));
+      case "tool_call": {
+        const info = parseToolCallFromUpdate(update, "pending");
+        if (info.status === "pending" || info.status === "in_progress") {
+          this.statusTracker?.setTurnActivity(this.record.id, {
+            phase: "tool",
+            detail: info.title || info.kind
+          });
+        }
+        this.upsertTurnToolCall(info);
         break;
-      case "tool_call_update":
-        this.upsertTurnToolCall(parseToolCallFromUpdate(update));
+      }
+      case "tool_call_update": {
+        const info = parseToolCallFromUpdate(update);
+        if (info.status === "pending" || info.status === "in_progress") {
+          this.statusTracker?.setTurnActivity(this.record.id, {
+            phase: "tool",
+            detail: info.title || info.kind
+          });
+        }
+        this.upsertTurnToolCall(info);
         break;
+      }
       case "plan":
       case "plan_update":
         this.handlePlan(update);
@@ -408,6 +488,7 @@ export class AcpChatPanel {
         if (typeof update.title === "string" && update.title.trim()) {
           this.record.title = truncate(update.title.trim(), 72);
           this.record.updatedAt = Date.now();
+          this.statusTracker?.updatePanelMeta(this.record.id, { title: this.record.title });
           void updateAcpRecord(this.panelHome, this.record);
           this.postInit();
           void this.reloadTree();
@@ -649,6 +730,13 @@ export class AcpChatPanel {
       return;
     }
 
+    if (planEntries.length > 0) {
+      const completed = planEntries.filter((entry) => entry.status === "completed").length;
+      this.statusTracker?.setTurnActivity(this.record.id, {
+        progress: { completed, total: planEntries.length }
+      });
+    }
+
     const planId =
       typeof update.planId === "string" && update.planId
         ? `plan:${update.planId}`
@@ -704,6 +792,7 @@ export class AcpChatPanel {
         this.abortController?.abort();
         this.isRunning = false;
         this.finalizeStreamingAssistant();
+        this.statusTracker?.setTurnCompleted(this.record.id, "cancelled");
         this.post({ type: "status", status: "ready", isRunning: false, isConnecting: false });
         return;
       case "setMode":
@@ -966,6 +1055,7 @@ export class AcpChatPanel {
     if (this.record.title === "New ACP Chat") {
       const titleSource = text || savedImages?.[0]?.fileName || "Image message";
       this.record.title = truncate(titleSource, 48);
+      this.statusTracker?.updatePanelMeta(this.record.id, { title: this.record.title });
     }
     this.record.messageCount += 1;
     this.record.updatedAt = Date.now();
@@ -980,15 +1070,30 @@ export class AcpChatPanel {
     this.streamingAssistantId = undefined;
     this.streamingText = "";
     this.streamingThinking = "";
+    this.statusTracker?.setTurnStarted(this.record.id);
     this.post({ type: "status", status: "thinking", isRunning: true, isConnecting: false });
 
     const turnId = this.turnAssistantId;
+    let hadErrorStatus = false;
     try {
       const blocks = await this.buildPromptBlocks(text, savedImages);
-      await this.connection.prompt(this.activeAcpSessionId, blocks);
+      const promptResult = await this.connection.prompt(this.activeAcpSessionId, blocks);
       await this.drainSessionUpdates();
       this.finalizeStreamingAssistant();
+      const stopReason = promptResult?.stopReason;
       if (
+        stopReason === "refusal" ||
+        stopReason === "max_tokens" ||
+        stopReason === "max_turn_requests"
+      ) {
+        hadErrorStatus = true;
+        const providerName = PROVIDER_LABELS[this.record.provider] || this.record.provider;
+        this.post({
+          type: "error",
+          message: `${providerName} stopped with reason: ${stopReason}`
+        });
+        this.statusTracker?.setTurnCompleted(this.record.id, stopReason);
+      } else if (
         !this.cancelledByUser &&
         turnId &&
         !this.messages.some((entry) => entry.role === "assistant" && entry.id === turnId)
@@ -998,6 +1103,12 @@ export class AcpChatPanel {
           type: "error",
           message: `${providerName} returned an empty response. Try again or check agent permissions.`
         });
+        this.statusTracker?.setTurnCompleted(this.record.id, stopReason ?? "end_turn");
+      } else {
+        this.statusTracker?.setTurnCompleted(
+          this.record.id,
+          this.cancelledByUser ? "cancelled" : stopReason ?? "end_turn"
+        );
       }
       this.record.updatedAt = Date.now();
       await updateAcpRecord(this.panelHome, this.record);
@@ -1005,15 +1116,24 @@ export class AcpChatPanel {
     } catch (error) {
       if (this.abortController.signal.aborted || this.cancelledByUser) {
         this.finalizeStreamingAssistant();
+        this.statusTracker?.setTurnCompleted(this.record.id, "cancelled");
         this.post({ type: "status", status: "stopped", isRunning: false, isConnecting: false });
         return;
       }
-      this.post({ type: "error", message: formatError(error) });
+      hadErrorStatus = true;
+      const errorText = formatError(error);
+      this.statusTracker?.setError(this.record.id, errorText);
+      this.post({ type: "error", message: errorText });
     } finally {
       this.isRunning = false;
       this.abortController = undefined;
       this.turnPlanMessageId = undefined;
-      this.post({ type: "status", status: "ready", isRunning: false, isConnecting: false });
+      this.post({
+        type: "status",
+        status: hadErrorStatus ? "error" : "ready",
+        isRunning: false,
+        isConnecting: false
+      });
       await this.flushExternalStoreRefresh();
     }
   }

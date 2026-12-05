@@ -36,6 +36,10 @@ import { openCodexAppProject } from "./terminal/codexApp";
 import { openInGhostty, openProjectInGhostty } from "./terminal/ghosttyTerminal";
 import { HerdrSessionTracker } from "./herdr/herdrSessionTracker";
 import { createRunningSessionLookup, defaultRunningSessionHomes } from "./herdr/runningSession";
+import { AcpStatusTracker, setActiveAcpStatusTracker } from "./status/acpStatusTracker";
+import { SessionStatusService } from "./status/sessionStatusService";
+import { StatusBarMonitor } from "./status/statusBarMonitor";
+import type { ActiveSessionEntry } from "./status/types";
 import {
   disposeBuiltInHerdrTerminals,
   getHerdrSessionTracker,
@@ -44,6 +48,7 @@ import {
   openHerdrResume,
   restoreBuiltInHerdrTerminals,
   revealHerdrTerminal,
+  revealHerdrTerminalByAddress,
   sendTextToActiveHerdrTerminal,
   setHerdrSessionTracker,
   setHerdrTerminalWorkspaceState,
@@ -203,6 +208,7 @@ let notesTreeView: vscode.TreeView<import("./notes/notesTree").NotesTreeNode> | 
 let recentApiSessions: AgentSession[] = [];
 let onDidChangeSessionsEmitter: vscode.EventEmitter<void> | undefined;
 let backgroundAutoRename: BackgroundAutoRenameController | undefined;
+let activeSessionStatusService: SessionStatusService | undefined;
 let lastCatalogArchiveSignature: string | undefined;
 
 async function readCatalogArchiveSignature(dbPath: string): Promise<string | undefined> {
@@ -295,7 +301,9 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     gtdTree?.refresh();
     backgroundAutoRename?.scheduleScan(loadCatalogSettings().dbPath);
   };
-  const acpChatManager = new AcpChatManager(context, refreshAfterAcpChange);
+  const acpStatusTracker = new AcpStatusTracker();
+  setActiveAcpStatusTracker(acpStatusTracker);
+  const acpChatManager = new AcpChatManager(context, refreshAfterAcpChange, acpStatusTracker);
   backgroundAutoRename = new BackgroundAutoRenameController({
     context,
     onHerdrBecameIdle: () => {
@@ -395,6 +403,31 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
   );
   setHerdrSessionTracker(herdrTracker);
   setHerdrTerminalWorkspaceState(context.workspaceState);
+  const sessionStatusService = new SessionStatusService({
+    herdrTracker,
+    acpTracker: acpStatusTracker,
+    isHerdrEnabled: () =>
+      vscode.workspace.getConfiguration("agentResume").get<boolean>("herdrEnabled", true),
+    sessionTitleResolver: (provider, sessionId) =>
+      tree.getSessions().find((s) => s.provider === provider && s.id === sessionId)?.title
+  });
+  activeSessionStatusService = sessionStatusService;
+  const revealActiveEntry = async (entry: ActiveSessionEntry): Promise<void> => {
+    if (entry.status.sourceMeta.source === "acp") {
+      if (!acpChatManager.revealPanel(entry.status.sourceMeta.chatId)) {
+        await openAcpChatById(entry.status.sourceMeta.chatId, acpChatManager);
+      }
+      return;
+    }
+    if (entry.status.sourceMeta.address) {
+      await revealHerdrTerminalByAddress(
+        entry.status.sourceMeta.address,
+        entry.status.sourceMeta.spaceId,
+        entry.title
+      );
+    }
+  };
+  const statusBarMonitor = new StatusBarMonitor(sessionStatusService, revealActiveEntry);
   const applyHerdrAvailability = (): void => {
     void vscode.commands.executeCommand(
       "setContext",
@@ -437,6 +470,8 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     notesTree,
     notesStore,
     currentProjectFilter,
+    statusService: sessionStatusService,
+    onOpenActiveSwitcher: (filterState) => statusBarMonitor.showQuickPick(filterState),
     onRefreshSessions: () => refresh(tree, true),
     onRefreshNotes: async () => {
       refreshNotesUi(tree, true);
@@ -488,13 +523,25 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     currentProjectFilter.onDidChange(() => applyCurrentProjectFilter()),
     herdrTracker,
     herdrTracker.onDidChange(() => {
-      tree.refresh();
-      gtdTree?.refresh();
       backgroundAutoRename?.onHerdrTerminalsChanged(herdrTracker.getTerminals());
       applyHerdrAvailability();
+    }),
+    sessionStatusService,
+    sessionStatusService.onDidChange(() => {
+      tree.refresh();
+      acpTree.refresh();
+      gtdTree?.refresh();
       sidebarProvider.scheduleRefresh();
     }),
+    statusBarMonitor,
     backgroundAutoRename,
+    {
+      dispose: () => {
+        activeSessionStatusService = undefined;
+        setActiveAcpStatusTracker(undefined);
+        acpStatusTracker.dispose();
+      }
+    },
     { dispose: () => setHerdrSessionTracker(undefined) },
     { dispose: () => disposeBuiltInHerdrTerminals() },
     { dispose: () => acpChatManager.dispose() },
@@ -574,6 +621,9 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     }),
     vscode.commands.registerCommand("agentResume.search", () =>
       searchAndOpen(context, tree, () => refresh(tree, false), acpChatManager)
+    ),
+    vscode.commands.registerCommand("agentResume.showActiveSessions", () =>
+      statusBarMonitor.showQuickPick()
     ),
     vscode.commands.registerCommand("agentResume.openSessionManager", () =>
       openSessionManagerPanel(context, tree, () => buildHistoryLoadOptions(vscode.workspace.getConfiguration("agentResume")), () =>
@@ -1882,15 +1932,8 @@ function applyProjectAndGtdResolvers(
   tree.setGtdRawStatusResolver((session) => sessionGtdStore?.get(session));
   tree.setHasSessionNoteResolver((session) => notesStore?.hasSessionNote(session) ?? false);
   tree.setHasProjectNoteResolver((projectPath) => notesStore?.hasProjectNote(projectPath) ?? false);
-  tree.setHerdrMatchResolver((session) => {
-    const enabled = vscode.workspace
-      .getConfiguration("agentResume")
-      .get<boolean>("herdrEnabled", true);
-    if (!enabled) {
-      return undefined;
-    }
-    return getHerdrSessionTracker()?.resolve(session) ?? getHerdrSessionTracker()?.unlinkedTerminal(session);
-  });
+  tree.setRuntimeStatusResolver((session) => activeSessionStatusService?.resolve(session));
+  acpTree.setRuntimeStatusResolver((chatId) => activeSessionStatusService?.resolveAcpRecord(chatId));
   gtdTreeProvider.setSessionTreeOptions(tree.getSessionTreeItemOptions());
 }
 

@@ -6,6 +6,8 @@ import { formatProjectLabel } from "../projects/projectAliases";
 import { acpRelativeTime } from "../util/relativeTime";
 import { agentIconPath } from "../icons/agentIcons";
 import { matchesProjectScope, ProjectFilterScope } from "../filter/projectFilter";
+import { formatRuntimeStatusBadge, formatRuntimeStatusTooltip } from "../status/format";
+import type { SessionRuntimeStatus } from "../status/types";
 import { AcpSessionRecord } from "./types";
 
 export type AcpChatTreeNode =
@@ -27,9 +29,14 @@ export class AcpChatTreeProvider implements vscode.TreeDataProvider<AcpChatTreeN
   private warnings: string[] = [];
   private recentVisibleCount = recentInitialLimit;
   private projectAliasResolver: (projectPath: string) => string | undefined = () => undefined;
+  private runtimeStatusResolver: (chatId: string) => SessionRuntimeStatus | undefined = () => undefined;
   private projectFilter?: ProjectFilterScope;
 
   constructor(private readonly extensionUri?: vscode.Uri) {}
+
+  setRuntimeStatusResolver(resolver: (chatId: string) => SessionRuntimeStatus | undefined): void {
+    this.runtimeStatusResolver = resolver;
+  }
 
   setProjectAliasResolver(resolver: (projectPath: string) => string | undefined): void {
     this.projectAliasResolver = resolver;
@@ -91,9 +98,11 @@ export class AcpChatTreeProvider implements vscode.TreeDataProvider<AcpChatTreeN
 
   getChatTooltipText(record: AcpSessionRecord): string {
     const title = record.title || t("tree.acp.defaultTitle");
+    const runtimeStatus = this.runtimeStatusResolver(record.id);
     return [
       title,
       t("tree.acp.tooltipAcpAgent", record.provider),
+      runtimeStatus ? formatRuntimeStatusTooltip(runtimeStatus) : undefined,
       t("tree.acp.tooltipProject", record.projectPath),
       t("tree.acp.tooltipMessages", record.messageCount),
       record.acpSessionId ? t("tree.acp.tooltipAcpSession", record.acpSessionId) : undefined,
@@ -142,7 +151,13 @@ export class AcpChatTreeProvider implements vscode.TreeDataProvider<AcpChatTreeN
         return item;
       }
       case "chat":
-        return chatItem(element.record, element.showProjectName, (path) => this.getProjectDisplayName(path), this.extensionUri);
+        return chatItem(
+          element.record,
+          element.showProjectName,
+          (path) => this.getProjectDisplayName(path),
+          this.extensionUri,
+          this.runtimeStatusResolver(element.record.id)
+        );
     }
   }
 
@@ -199,15 +214,18 @@ function chatItem(
   record: AcpSessionRecord,
   showProjectName = false,
   projectDisplayName: (projectPath: string) => string = basenameOrPath,
-  extensionUri?: vscode.Uri
+  extensionUri?: vscode.Uri,
+  runtimeStatus?: SessionRuntimeStatus
 ): vscode.TreeItem {
   const title = record.title || t("tree.acp.defaultTitle");
   const label = showProjectName ? `${projectDisplayName(record.projectPath)} · ${title}` : title;
   const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
-  item.description = t("tree.acp.description", record.provider, acpRelativeTime(record.updatedAt));
+  const baseDesc = t("tree.acp.description", record.provider, acpRelativeTime(record.updatedAt));
+  item.description = runtimeStatus ? `${formatRuntimeStatusBadge(runtimeStatus)} · ${baseDesc}` : baseDesc;
   item.tooltip = [
     title,
     t("tree.acp.tooltipAcpAgent", record.provider),
+    runtimeStatus ? formatRuntimeStatusTooltip(runtimeStatus) : undefined,
     t("tree.acp.tooltipProject", record.projectPath),
     t("tree.acp.tooltipMessages", record.messageCount),
     record.acpSessionId ? t("tree.acp.tooltipAcpSession", record.acpSessionId) : undefined,

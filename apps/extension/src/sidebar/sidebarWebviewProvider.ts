@@ -11,8 +11,15 @@ import { resolveSessionById } from "../catalog/resolve";
 import { CurrentProjectFilterController } from "../filter/currentProjectFilter";
 import { GtdTreeNode, GtdTreeProvider, gtdStatusLabel } from "../gtd/gtdTree";
 import { ACP_HANDOFF_TARGETS, CLI_HANDOFF_TARGETS, getHandoffTargetLabel } from "../handoff/targets";
-import { HerdrSessionMatch } from "../herdr/types";
 import { AgentSession, basenameOrPath } from "../history";
+import { SessionStatusService } from "../status/sessionStatusService";
+import {
+  ActiveSessionRuntimeState,
+  SessionRuntimeState,
+  SessionRuntimeStatus,
+  SessionStatusSource,
+  formatProgressText
+} from "../status/types";
 import { t } from "../i18n";
 import { buildWebviewAgentIconMap } from "../icons/agentIcons";
 import {
@@ -50,7 +57,7 @@ const EXPANDED_PROJECTS_KEY = "agentResume.sidebar.expandedProjects";
 const COLLAPSED_CURRENT_PARENTS_KEY = "agentResume.sidebar.collapsedCurrentParents";
 const EXPANDED_GTD_KEY = "agentResume.sidebar.expandedGtd";
 const MCP_PROMO_DISMISSED_KEY = "agentResume.sidebar.mcpPromoDismissed";
-const WEBVIEW_ASSET_VERSION = "16";
+const WEBVIEW_ASSET_VERSION = "17";
 
 const HANDOFF_SOURCE_PROVIDERS = new Set([
   "codex",
@@ -71,6 +78,8 @@ export interface SidebarDeps {
   notesTree: NotesTreeProvider;
   notesStore: NotesStore;
   currentProjectFilter: CurrentProjectFilterController;
+  statusService?: SessionStatusService;
+  onOpenActiveSwitcher?: (filterState?: ActiveSessionRuntimeState) => Promise<void>;
   onRefreshSessions: () => Promise<void>;
   onRefreshNotes: () => Promise<void>;
   onOpenSettingsToProjectMenu: () => Promise<void>;
@@ -88,7 +97,13 @@ interface SidebarSessionDto {
   tooltip: string;
   gtdStatusLabel?: string;
   hasNote: boolean;
-  herdrKind?: "live" | "working" | "needsYou" | "done" | "idle" | "recorded" | "unlinked";
+  runtimeStatus?: {
+    source: SessionStatusSource;
+    state: SessionRuntimeState;
+    inactiveKind?: "recorded" | "unlinked";
+    detail?: string;
+    progress?: string;
+  };
   canHandoff: boolean;
   panelArchived?: boolean;
 }
@@ -101,6 +116,7 @@ interface SidebarProjectDto {
   favorited: boolean;
   archived?: boolean;
   hasNote: boolean;
+  activeState?: ActiveSessionRuntimeState;
   tooltip: string;
   sortMode: ProjectSessionSortMode;
   expanded: boolean;
@@ -424,6 +440,12 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         await this.deps.context.globalState.update(MCP_PROMO_DISMISSED_KEY, true);
         await this.postState();
         return;
+
+      case "openActiveSessions": {
+        const filterState = isActiveRuntimeStateFilter(message.status) ? message.status : undefined;
+        await this.deps.onOpenActiveSwitcher?.(filterState);
+        return;
+      }
     }
   }
 
@@ -799,7 +821,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       tooltip: details.tooltip,
       gtdStatusLabel: details.gtdStatusLabel,
       hasNote: details.hasNote,
-      herdrKind: classifyHerdrMatch(details.herdrMatch),
+      runtimeStatus: serializeRuntimeStatus(details.runtimeStatus),
       canHandoff: HANDOFF_SOURCE_PROVIDERS.has(session.provider) || session.provider === "chat",
       ...(session.panelArchived ? { panelArchived: true } : {})
     };
@@ -867,6 +889,10 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         sessionCount: child.sessionCount ?? child.sessions.length,
         favorited: Boolean(child.favorited),
         hasNote: this.deps.tree.hasProjectNote(child.projectPath),
+        activeState: this.deps.statusService?.getProjectHighestState(
+          child.projectPath,
+          child.candidatePaths
+        ),
         tooltip: this.deps.tree.getProjectTooltipText(child.projectPath),
         sortMode: getProjectSessionSortMode(this.deps.context, child.projectPath),
         expanded,
@@ -1239,6 +1265,15 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     const notesTab = this.buildNotesTab();
 
     const tracker = getHerdrSessionTracker();
+    const activeSummary = this.deps.statusService?.getSummary();
+    if (activeSummary && activeSummary.attentionCount > 0) {
+      this.view.badge = {
+        value: activeSummary.attentionCount,
+        tooltip: t("status.badgeTooltip", activeSummary.attentionCount)
+      };
+    } else {
+      this.view.badge = undefined;
+    }
     const mcpPromoDismissed = this.deps.context.globalState.get<boolean>(MCP_PROMO_DISMISSED_KEY, false);
     const showMcpPromo = !mcpPromoDismissed && getMcpStatusSummary().registeredClients.length === 0;
     await this.view.webview.postMessage({
@@ -1248,6 +1283,9 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       collapseAll: Boolean(extra?.collapseAll),
       uiStrings: getSidebarPanelUiStrings(),
       providerIcons: buildWebviewAgentIconMap(this.view.webview, this.deps.context.extensionUri),
+      activeStatus: activeSummary
+        ? { summary: activeSummary }
+        : undefined,
       currentProjectFilter: {
         enabled: this.deps.currentProjectFilter.isEnabled(),
         description: this.deps.currentProjectFilter.getDescriptionLabel() ?? ""
@@ -1267,31 +1305,35 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
   }
 }
 
-function classifyHerdrMatch(
-  match?: HerdrSessionMatch
-): SidebarSessionDto["herdrKind"] {
-  if (!match) {
+function serializeRuntimeStatus(
+  status?: SessionRuntimeStatus
+): SidebarSessionDto["runtimeStatus"] {
+  if (!status) {
     return undefined;
   }
-  if (match.kind === "unlinked") {
-    return "unlinked";
-  }
-  if (match.kind === "live") {
-    if (match.agentState === "blocked" || match.agentState === "error") {
-      return "needsYou";
-    }
-    if (match.agentState === "working") {
-      return "working";
-    }
-    if (match.agentState === "done") {
-      return "done";
-    }
-    if (match.agentState === "idle") {
-      return "idle";
-    }
-    return "live";
-  }
-  return "recorded";
+  const inactiveKind =
+    status.state === "inactive" && status.sourceMeta.source === "herdr"
+      ? status.sourceMeta.kind === "unlinked"
+        ? "unlinked"
+        : "recorded"
+      : undefined;
+  return {
+    source: status.source,
+    state: status.state,
+    ...(inactiveKind ? { inactiveKind } : {}),
+    ...(status.detail ? { detail: status.detail } : {}),
+    ...(status.progress ? { progress: formatProgressText(status.progress) } : {})
+  };
+}
+
+function isActiveRuntimeStateFilter(value: unknown): value is ActiveSessionRuntimeState {
+  return (
+    value === "needs_input" ||
+    value === "error" ||
+    value === "working" ||
+    value === "done" ||
+    value === "idle"
+  );
 }
 
 function sortCommandForMode(mode: ProjectSessionSortMode): string {

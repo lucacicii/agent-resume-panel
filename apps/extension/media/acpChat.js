@@ -81,6 +81,9 @@
   }
 
   function statusLabel(state) {
+    if (state?.status === "needs_input") {
+      return uiStrings.statusNeedsInput || "needs approval";
+    }
     if (state?.isConnecting) {
       return uiStrings.statusConnecting || "connecting";
     }
@@ -98,7 +101,9 @@
       return;
     }
     let kind = "ready";
-    if (state?.isConnecting) {
+    if (state?.status === "needs_input") {
+      kind = "needs_input";
+    } else if (state?.isConnecting) {
       kind = "connecting";
     } else if (state?.isRunning) {
       kind = "running";

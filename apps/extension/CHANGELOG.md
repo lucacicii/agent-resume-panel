@@ -8,6 +8,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.31.5]
+
+#### 新增与改进
+
+- **统一运行时状态监控与状态栏聚合**：新增 `SessionStatusService`、`AcpStatusTracker` 与 `StatusBarMonitor`，整合 Herdr 终端与 ACP Chat 的实时运行状态（`needs_input` / `error` / `working` / `done` / `idle`）及未读完成提示，并在状态栏、侧边栏、Sessions 树、ACP Chat 树与聊天面板中一致呈现。
+
 ### [2.31.4]
 
 #### 文档
@@ -794,6 +800,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.31.5]
+
+#### Added & Improved
+
+- **Unified Runtime Status Monitoring & Status Bar Aggregation**: Added `SessionStatusService`, `AcpStatusTracker`, and `StatusBarMonitor` to unify live runtime states (`needs_input`, `error`, `working`, `done`, `idle`) and unread-completion tracking across Herdr terminals and ACP Chats in the status bar, sidebar, tree views, and chat panels.
 
 ### [2.31.4]
 

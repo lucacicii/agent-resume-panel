@@ -131,6 +131,17 @@ body.chat-shell {
   animation: acp-pulse 1s ease-in-out infinite;
 }
 
+.status-pill.needs_input {
+  color: var(--vscode-editorWarning-foreground, #cca700);
+  border-color: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 45%, transparent);
+  background: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 12%, transparent);
+}
+
+.status-pill.needs_input .status-dot {
+  background: var(--vscode-editorWarning-foreground, #cca700);
+  animation: acp-pulse 1s ease-in-out infinite;
+}
+
 .status-pill.error {
   color: var(--vscode-errorForeground);
   border-color: color-mix(in srgb, var(--vscode-errorForeground) 40%, transparent);

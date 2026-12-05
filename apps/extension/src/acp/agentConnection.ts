@@ -39,13 +39,19 @@ export class AcpAgentConnection {
   private process?: ChildProcessWithoutNullStreams;
   private connection?: ClientConnection;
   private initialized = false;
+  private disposing = false;
   private agentCapabilities?: AgentCapabilities;
   private stderrBuffer = "";
+  private onUnexpectedExit?: (detail: string) => void;
 
   constructor(
     private readonly provider: AcpAgentProvider,
     private readonly projectPath?: string
   ) {}
+
+  setOnUnexpectedExit(handler: ((detail: string) => void) | undefined): void {
+    this.onUnexpectedExit = handler;
+  }
 
   async connect(): Promise<ClientContext> {
     if (this.connection && this.initialized) {
@@ -89,6 +95,17 @@ export class AcpAgentConnection {
       this.process?.on("exit", (code, signal) => {
         exitCode = code;
         exitSignal = signal;
+        if (handshakeComplete && !this.disposing) {
+          this.initialized = false;
+          const detailParts = [
+            signal ? `signal ${signal}` : code != null ? `exit code ${code}` : "process exited"
+          ];
+          const stderr = this.stderrBuffer.trim();
+          if (stderr) {
+            detailParts.push(stderr.slice(-160));
+          }
+          this.onUnexpectedExit?.(detailParts.join(" — "));
+        }
         resolve();
       });
     });
@@ -313,6 +330,8 @@ export class AcpAgentConnection {
   }
 
   dispose(): void {
+    this.disposing = true;
+    this.onUnexpectedExit = undefined;
     if (this.connection) {
       this.connection.close();
       this.connection = undefined;

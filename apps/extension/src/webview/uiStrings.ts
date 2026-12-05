@@ -199,6 +199,7 @@ export function getAcpChatUiStrings(): Record<string, string> {
     inputPlaceholderWithImages: t("webview.acpChat.inputPlaceholderWithImages"),
     statusConnecting: t("webview.acpChat.statusConnecting"),
     statusRunning: t("webview.acpChat.statusRunning"),
+    statusNeedsInput: t("webview.acpChat.statusNeedsInput"),
     statusReady: t("webview.acpChat.statusReady"),
     statusError: t("webview.acpChat.statusError"),
     thinkingTitle: t("webview.acpChat.thinkingTitle"),
@@ -324,6 +325,12 @@ export function getSidebarPanelUiStrings(): Record<string, string> {
     mcpPromoBody: t("webview.sidebar.mcpPromoBody"),
     mcpPromoConfigure: t("webview.sidebar.mcpPromoConfigure"),
     mcpPromoLearnMore: t("webview.sidebar.mcpPromoLearnMore"),
-    mcpPromoDismiss: t("webview.sidebar.mcpPromoDismiss")
+    mcpPromoDismiss: t("webview.sidebar.mcpPromoDismiss"),
+    statusNeedsInput: t("status.state.needsInput"),
+    statusError: t("status.state.error"),
+    statusWorking: t("status.state.working"),
+    statusDone: t("status.state.done"),
+    statusIdle: t("status.state.idle"),
+    activeStatusClickHint: t("webview.sidebar.activeStatusClickHint")
   };
 }

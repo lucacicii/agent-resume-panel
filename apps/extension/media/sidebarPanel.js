@@ -4,6 +4,7 @@
   const tabBarEl = document.getElementById("tab-bar");
   const toolbarEl = document.getElementById("toolbar-row");
   const sessionKindBarEl = document.getElementById("session-kind-bar");
+  const activeStatusBarEl = document.getElementById("active-status-bar");
   const filterBannerEl = document.getElementById("filter-banner");
   const treeRootEl = document.getElementById("tree-root");
   const contextMenuEl = document.getElementById("context-menu");
@@ -1075,13 +1076,111 @@
     return items;
   }
 
+  function statusDotClassForRuntime(runtimeStatus) {
+    if (!runtimeStatus) {
+      return null;
+    }
+    if (runtimeStatus.state === "inactive") {
+      return runtimeStatus.inactiveKind === "unlinked" ? "unlinked" : "recorded";
+    }
+    return runtimeStatus.state;
+  }
+
+  function renderActiveStatusBar() {
+    if (!activeStatusBarEl) {
+      return;
+    }
+    const summary = appState?.activeStatus?.summary;
+    if (!summary || summary.totalActive <= 0) {
+      activeStatusBarEl.classList.add("hidden");
+      activeStatusBarEl.innerHTML = "";
+      return;
+    }
+
+    const pills = [];
+    if (summary.needsInput > 0) {
+      pills.push({
+        state: "needs_input",
+        count: summary.needsInput,
+        label: uiStrings.statusNeedsInput || "Needs input"
+      });
+    }
+    if (summary.error > 0) {
+      pills.push({
+        state: "error",
+        count: summary.error,
+        label: uiStrings.statusError || "Error"
+      });
+    }
+    if (summary.working > 0) {
+      pills.push({
+        state: "working",
+        count: summary.working,
+        label: uiStrings.statusWorking || "Running"
+      });
+    }
+    if (summary.done > 0) {
+      pills.push({
+        state: "done",
+        count: summary.done,
+        label: uiStrings.statusDone || "Done"
+      });
+    }
+    if (pills.length === 0 && summary.idle > 0) {
+      pills.push({
+        state: "idle",
+        count: summary.idle,
+        label: uiStrings.statusIdle || "Live"
+      });
+    }
+
+    if (pills.length === 0) {
+      activeStatusBarEl.classList.add("hidden");
+      activeStatusBarEl.innerHTML = "";
+      return;
+    }
+
+    activeStatusBarEl.classList.remove("hidden");
+    activeStatusBarEl.innerHTML = "";
+    for (const pill of pills) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `active-status-pill ${pill.state}`;
+      const dot = document.createElement("span");
+      dot.className = `status-dot ${pill.state}`;
+      btn.appendChild(dot);
+
+      const text = document.createElement("span");
+      text.textContent = `${pill.count} ${pill.label}`;
+      btn.appendChild(text);
+
+      const tip = uiStrings.activeStatusClickHint || "Jump to active sessions";
+      btn.addEventListener("mouseenter", () => scheduleTooltipFor(btn, tip));
+      btn.addEventListener("mouseleave", hideTooltip);
+      btn.addEventListener("click", () => {
+        hideTooltip();
+        vscode.postMessage({ type: "openActiveSessions", status: pill.state });
+      });
+      activeStatusBarEl.appendChild(btn);
+    }
+  }
+
   function renderSessionRow(session, level) {
     const row = createRowShell(level, {
       collapsible: false,
       tooltip: session.tooltip,
       extraClass: session.panelArchived ? "session-row archived-row" : "session-row"
     });
-    appendProviderIcon(row, session.provider, session.acpProvider);
+    const iconWrap = document.createElement("span");
+    iconWrap.className = "provider-icon-wrap";
+    appendProviderIcon(iconWrap, session.provider, session.acpProvider);
+    const dotKind = statusDotClassForRuntime(session.runtimeStatus);
+    if (dotKind) {
+      const dot = document.createElement("span");
+      dot.className = `status-dot icon-status-dot ${dotKind}`;
+      iconWrap.appendChild(dot);
+    }
+    row.appendChild(iconWrap);
 
     const main = document.createElement("div");
     main.className = "row-main";
@@ -1100,11 +1199,6 @@
 
     const badges = document.createElement("span");
     badges.className = "row-badges";
-    if (session.herdrKind) {
-      const dot = document.createElement("span");
-      dot.className = `herdr-dot ${session.herdrKind}`;
-      badges.appendChild(dot);
-    }
     if (session.gtdStatusLabel) {
       const gtdPill = document.createElement("span");
       gtdPill.className = "pill-tag";
@@ -1184,8 +1278,13 @@
           : "project-row"
     });
     const icon = document.createElement("span");
-    icon.className = `row-codicon${project.favorited ? " favorited" : ""}`;
+    icon.className = `row-codicon project-icon-wrap${project.favorited ? " favorited" : ""}`;
     icon.appendChild(svgIcon(project.archived ? "archive" : project.favorited ? "star" : "folder"));
+    if (project.activeState) {
+      const dot = document.createElement("span");
+      dot.className = `status-dot icon-status-dot ${project.activeState}`;
+      icon.appendChild(dot);
+    }
     row.appendChild(icon);
 
     const main = document.createElement("div");
@@ -2457,6 +2556,7 @@
     renderTabs();
     renderToolbar();
     renderSessionKindBar();
+    renderActiveStatusBar();
     renderFilterBanner();
     renderTree();
     renderMcpPromoBanner();
