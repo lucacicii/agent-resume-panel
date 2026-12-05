@@ -2,6 +2,13 @@ import { TextDecoder } from "node:util";
 import * as vscode from "vscode";
 import type { HcAttachStream } from "../herdr/hcClient";
 import type { HerdrSessionTracker } from "../herdr/herdrSessionTracker";
+import type { HcTerminal } from "../herdr/types";
+import { herdrSessionLabel } from "../herdr/matcher";
+import {
+  deriveSpaceNameFromFolder,
+  isHerdrNameConflictError,
+  resolveUniqueHerdrTerminalName
+} from "../herdr/naming";
 import type { AgentSession } from "../history";
 import { t } from "../i18n";
 import { buildResumeCommand } from "./commandBuilder";
@@ -65,7 +72,7 @@ export function shouldAutoResumeInHerdr(session: AgentSession): boolean {
   return Boolean(activeTracker.resolve(session));
 }
 
-export function shouldStartNewSessionInHerdr(projectPath: string): boolean {
+export function shouldStartNewSessionInHerdr(_projectPath?: string): boolean {
   if (!activeTracker || !activeTracker.isDaemonAvailable()) {
     return false;
   }
@@ -74,13 +81,7 @@ export function shouldStartNewSessionInHerdr(projectPath: string): boolean {
     return false;
   }
   const mode = config.get<string>("herdrNewSessionMode", "auto");
-  if (mode === "never") {
-    return false;
-  }
-  if (mode === "always") {
-    return true;
-  }
-  return Boolean(projectPath && activeTracker.getSpaceByFolder(projectPath));
+  return mode !== "never";
 }
 
 export function shouldUseHerdrForHandoff(): boolean {
@@ -233,7 +234,7 @@ export async function openHerdrResume(
   session: AgentSession,
   _context?: vscode.ExtensionContext
 ): Promise<boolean> {
-  if (session.provider === "cursor-ide" || session.provider === "chat") {
+  if (session.provider === "cursor-ide" || session.provider === "chat" || session.provider === "alma") {
     vscode.window.showWarningMessage(t("warning.herdrUnsupportedSession"));
     return false;
   }
@@ -273,12 +274,33 @@ export async function openHerdrResume(
       if (tracker.herdrApp.isAvailable()) {
         await tracker.herdrApp.keepTerminalInSpace(address, targetSpaceId).catch(() => undefined);
       }
+    } else if (session.projectPath && tracker.herdrApp.isAvailable()) {
+      const ensured = await tracker.herdrApp
+        .ensureSpaceForTerminal(
+          deriveSpaceNameFromFolder(session.projectPath),
+          session.projectPath,
+          address
+        )
+        .catch(() => undefined);
+      if (ensured?.spaceId) {
+        spaceId = ensured.spaceId;
+      }
     }
 
     await tracker.markLaunchedInHerdr(session, { address, spaceId });
     void tracker.refresh();
   }
 
+  await openHerdrTerminalByAddress(tracker, address, spaceId, session.title);
+  return true;
+}
+
+async function openHerdrTerminalByAddress(
+  tracker: HerdrSessionTracker,
+  address: string,
+  spaceId: string | undefined,
+  title: string
+): Promise<void> {
   const display = vscode.workspace
     .getConfiguration("agentResume")
     .get<string>("herdrResumeDisplay", "auto");
@@ -288,14 +310,14 @@ export async function openHerdrResume(
       await tracker.herdrApp.selectSpace(spaceId).catch(() => undefined);
     }
     await tracker.herdrApp.activateHerdrApp();
-    return true;
+    return;
   }
 
   const bridgeApi = tracker.getBridgeApi();
   if (display === "auto" && bridgeApi) {
     try {
       await bridgeApi.openTerminal(address);
-      return true;
+      return;
     } catch {
       // fall back to built-in Pseudoterminal
     }
@@ -308,33 +330,205 @@ export async function openHerdrResume(
   if (display === "auto" && hasHerdrBridge) {
     try {
       await vscode.commands.executeCommand("herdrBridge.openTerminal", address);
-      return true;
+      return;
     } catch {
       // fall back to built-in Pseudoterminal if command fails
     }
   }
 
-  const shortTitle = session.title.length > 32 ? `${session.title.slice(0, 31)}...` : session.title;
+  const shortTitle = title.length > 32 ? `${title.slice(0, 31)}...` : title;
   openBuiltInHerdrPseudoterminal(tracker, address, shortTitle);
+}
+
+function describeHerdrTerminal(term: HcTerminal): string {
+  const name = term.name?.trim() || term.title?.trim() || term.address;
+  return term.state ? `${name} · ${term.state}` : name;
+}
+
+export async function revealHerdrTerminal(session: AgentSession): Promise<boolean> {
+  const tracker = activeTracker;
+  if (!tracker || !tracker.isDaemonAvailable()) {
+    vscode.window.showWarningMessage(t("warning.herdrDaemonOffline"));
+    return false;
+  }
+  const match = tracker.resolve(session);
+  if (match?.kind !== "live" || !match.address) {
+    vscode.window.showWarningMessage(t("warning.herdrNoLiveTerminal"));
+    return false;
+  }
+  await openHerdrTerminalByAddress(tracker, match.address, match.spaceId, session.title);
   return true;
 }
 
-function sanitizeHerdrTerminalName(raw?: string): string | undefined {
-  if (!raw) {
-    return undefined;
+export async function revealHerdrTerminalByAddress(
+  address: string,
+  spaceId?: string,
+  title?: string
+): Promise<boolean> {
+  const tracker = activeTracker;
+  if (!tracker || !tracker.isDaemonAvailable()) {
+    vscode.window.showWarningMessage(t("warning.herdrDaemonOffline"));
+    return false;
   }
-  const normalized = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^[^a-z0-9]+/, "")
-    .replace(/-+$/, "")
-    .slice(0, 32)
-    .replace(/-+$/, "");
-  if (!normalized || /^[ts]\d+$/i.test(normalized)) {
-    return undefined;
+  await openHerdrTerminalByAddress(tracker, address, spaceId, title ?? address);
+  return true;
+}
+
+export type HerdrLinkOutcome =
+  | { ok: true }
+  | { ok: false; reason: "runs-other-session"; detail: string }
+  | { ok: false; reason: "write-failed"; detail: string };
+
+export type HerdrUnlinkOutcome = { ok: true } | { ok: false; reason: "write-failed"; detail: string };
+
+/**
+ * Link one session onto one terminal, with the guard the interactive command uses: a
+ * terminal that demonstrably runs another session refuses the label instead of writing
+ * one that the next `/new`-aware lookup contradicts.
+ */
+export async function linkSessionToTerminalByAddress(
+  tracker: HerdrSessionTracker,
+  session: Pick<AgentSession, "provider" | "id">,
+  address: string
+): Promise<HerdrLinkOutcome> {
+  const term = tracker.getTerminals().find((candidate) => candidate.address === address);
+  if (term) {
+    const running = tracker.runsOtherSession(term, session);
+    if (running) {
+      return { ok: false, reason: "runs-other-session", detail: running };
+    }
   }
-  return normalized;
+  try {
+    await tracker.client.setLabels(address, {
+      "alma.session": herdrSessionLabel(session.provider, session.id),
+      "alma.session.unlinked": ""
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      reason: "write-failed",
+      detail: error instanceof Error ? error.message : String(error)
+    };
+  }
+  const spaceId = tracker.getSpaceByFolder(term?.cwd || term?.labels?.workspace || "")?.id;
+  await tracker.markLaunchedInHerdr(session, { address, spaceId });
+  void tracker.refresh();
+  return { ok: true };
+}
+
+/**
+ * Remove one terminal's link to a session. The empty value removes the `alma.session` key
+ * and the tombstone stops the id being re-derived from the resume flag in argv until a
+ * new link or a live adoption writes the label again. The session's recorded Herdr entry
+ * is dropped only when no other terminal still carries the label.
+ */
+export async function unlinkSessionFromTerminalByAddress(
+  tracker: HerdrSessionTracker,
+  session: Pick<AgentSession, "provider" | "id">,
+  address: string
+): Promise<HerdrUnlinkOutcome> {
+  try {
+    await tracker.client.setLabels(address, {
+      "alma.session": "",
+      "alma.session.unlinked": String(Date.now())
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      reason: "write-failed",
+      detail: error instanceof Error ? error.message : String(error)
+    };
+  }
+  const remaining = tracker
+    .labeledTerminals(session)
+    .filter((term) => term.address !== address);
+  if (remaining.length === 0) {
+    await tracker.forgetSession(session);
+  }
+  await tracker.refresh();
+  return { ok: true };
+}
+
+export async function linkHerdrTerminal(session: AgentSession): Promise<boolean> {
+  const tracker = activeTracker;
+  if (!tracker || !tracker.isDaemonAvailable()) {
+    vscode.window.showWarningMessage(t("warning.herdrDaemonOffline"));
+    return false;
+  }
+  const live = tracker.getTerminals().filter((term) => term.state === "live");
+  if (live.length === 0) {
+    vscode.window.showWarningMessage(t("warning.herdrNoLiveTerminal"));
+    return false;
+  }
+  const picked = await vscode.window.showQuickPick(
+    live.map((term) => ({
+      label: describeHerdrTerminal(term),
+      description: term.cwd ?? "",
+      detail: term.address,
+      term
+    })),
+    {
+      title: t("dialog.linkHerdrTerminalTitle"),
+      placeHolder: t("dialog.linkHerdrTerminalPlaceholder"),
+      matchOnDescription: true,
+      matchOnDetail: true
+    }
+  );
+  if (!picked) {
+    return false;
+  }
+  const address = picked.term.address;
+  const result = await linkSessionToTerminalByAddress(tracker, session, address);
+  if (!result.ok) {
+    if (result.reason === "runs-other-session") {
+      vscode.window.showWarningMessage(
+        t("warning.herdrTerminalRunsOtherSession", session.provider, result.detail)
+      );
+    } else {
+      vscode.window.showErrorMessage(t("error.herdrLabelWriteFailed", result.detail));
+    }
+    return false;
+  }
+  vscode.window.showInformationMessage(t("notification.herdrLinked", picked.label));
+  return true;
+}
+
+export async function unlinkHerdrTerminal(session: AgentSession): Promise<boolean> {
+  const tracker = activeTracker;
+  if (!tracker || !tracker.isDaemonAvailable()) {
+    vscode.window.showWarningMessage(t("warning.herdrDaemonOffline"));
+    return false;
+  }
+  // One session can be labelled onto several terminals, and a finished terminal's label keeps
+  // resurrecting the badge through recordMatchedFromTerminals, so clear every label naming it.
+  const addresses = tracker.labeledTerminals(session).map((term) => term.address);
+  for (const address of addresses) {
+    try {
+      await tracker.client.setLabels(address, {
+        "alma.session": "",
+        "alma.session.unlinked": String(Date.now())
+      });
+    } catch (error) {
+      vscode.window.showErrorMessage(
+        t("error.herdrLabelWriteFailed", error instanceof Error ? error.message : String(error))
+      );
+      return false;
+    }
+  }
+  await tracker.forgetSession(session);
+  if (addresses.length > 0) {
+    await tracker.refresh();
+    const remaining = tracker.labeledTerminals(session).length;
+    if (remaining > 0) {
+      vscode.window.showWarningMessage(t("warning.herdrUnlinkLabelStuck", remaining));
+    }
+  }
+  vscode.window.showInformationMessage(
+    addresses.length > 0
+      ? t("notification.herdrUnlinkedMany", addresses.length)
+      : t("notification.herdrUnlinked")
+  );
+  return true;
 }
 
 export async function launchCommandInHerdr(options: {
@@ -349,7 +543,11 @@ export async function launchCommandInHerdr(options: {
     return false;
   }
 
-  const safeName = sanitizeHerdrTerminalName(options.name);
+  const liveNames = tracker
+    .getTerminals()
+    .filter((term) => term.state === "live" && term.name)
+    .map((term) => term.name as string);
+  const uniqueName = resolveUniqueHerdrTerminalName(options.name, liveNames);
   const targetSpaceId =
     options.spaceId ||
     (options.cwd ? tracker.getSpaceByFolder(options.cwd)?.id : undefined);
@@ -359,32 +557,86 @@ export async function launchCommandInHerdr(options: {
 
   const bridgeApi = tracker.getBridgeApi();
   if (display === "auto" && bridgeApi) {
-    await bridgeApi.runAndOpen({
-      cwd: options.cwd || undefined,
-      line: options.command,
-      name: safeName,
-      labels: options.labels,
-      spaceId: targetSpaceId
-    });
+    let res: { address: string; spaceId?: string };
+    try {
+      res = await bridgeApi.runAndOpen({
+        cwd: options.cwd || undefined,
+        line: options.command,
+        name: uniqueName,
+        labels: options.labels,
+        spaceId: targetSpaceId
+      });
+    } catch (err) {
+      if (uniqueName && isHerdrNameConflictError(err)) {
+        res = await bridgeApi.runAndOpen({
+          cwd: options.cwd || undefined,
+          line: options.command,
+          name: undefined,
+          labels: options.labels,
+          spaceId: targetSpaceId
+        });
+      } else {
+        throw err;
+      }
+    }
+    if (!res.spaceId && options.cwd && tracker.herdrApp.isAvailable()) {
+      await tracker.herdrApp
+        .ensureSpaceForTerminal(
+          deriveSpaceNameFromFolder(options.cwd),
+          options.cwd,
+          res.address
+        )
+        .catch(() => undefined);
+      await tracker.refresh();
+    }
     return true;
   }
 
-  const created = await tracker.client.runTerminal({
-    cwd: options.cwd || undefined,
-    line: options.command,
-    name: safeName,
-    keep: true,
-    labels: options.labels
-  });
+  let created;
+  try {
+    created = await tracker.client.runTerminal({
+      cwd: options.cwd || undefined,
+      line: options.command,
+      name: uniqueName,
+      keep: true,
+      labels: options.labels
+    });
+  } catch (err) {
+    if (uniqueName && isHerdrNameConflictError(err)) {
+      created = await tracker.client.runTerminal({
+        cwd: options.cwd || undefined,
+        line: options.command,
+        name: undefined,
+        keep: true,
+        labels: options.labels
+      });
+    } else {
+      throw err;
+    }
+  }
 
-  if (targetSpaceId && tracker.herdrApp.isAvailable()) {
-    await tracker.herdrApp.keepTerminalInSpace(created.address, targetSpaceId).catch(() => undefined);
+  let resolvedSpaceId = targetSpaceId;
+  if (tracker.herdrApp.isAvailable()) {
+    if (resolvedSpaceId) {
+      await tracker.herdrApp.keepTerminalInSpace(created.address, resolvedSpaceId).catch(() => undefined);
+    } else if (options.cwd) {
+      const ensured = await tracker.herdrApp
+        .ensureSpaceForTerminal(
+          deriveSpaceNameFromFolder(options.cwd),
+          options.cwd,
+          created.address
+        )
+        .catch(() => undefined);
+      if (ensured?.spaceId) {
+        resolvedSpaceId = ensured.spaceId;
+      }
+    }
   }
   void tracker.refresh();
 
   if (display === "herdrApp" && tracker.herdrApp.isAvailable()) {
-    if (targetSpaceId) {
-      await tracker.herdrApp.selectSpace(targetSpaceId).catch(() => undefined);
+    if (resolvedSpaceId) {
+      await tracker.herdrApp.selectSpace(resolvedSpaceId).catch(() => undefined);
     }
     await tracker.herdrApp.activateHerdrApp();
     return true;

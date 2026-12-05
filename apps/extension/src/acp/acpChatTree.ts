@@ -5,13 +5,17 @@ import { t } from "../i18n";
 import { formatProjectLabel } from "../projects/projectAliases";
 import { acpRelativeTime } from "../util/relativeTime";
 import { agentIconPath } from "../icons/agentIcons";
+import { matchesProjectScope, ProjectFilterScope } from "../filter/projectFilter";
+import { formatRuntimeStatusBadge, formatRuntimeStatusTooltip } from "../status/format";
+import type { SessionRuntimeStatus } from "../status/types";
 import { AcpSessionRecord } from "./types";
 
-type AcpChatTreeNode =
+export type AcpChatTreeNode =
   | { kind: "recentRoot" }
   | { kind: "projectsRoot" }
   | { kind: "warning"; message: string }
   | { kind: "empty" }
+  | { kind: "filterEmpty" }
   | { kind: "project"; projectPath: string; records: AcpSessionRecord[] }
   | { kind: "chat"; record: AcpSessionRecord; showProjectName?: boolean };
 
@@ -25,12 +29,32 @@ export class AcpChatTreeProvider implements vscode.TreeDataProvider<AcpChatTreeN
   private warnings: string[] = [];
   private recentVisibleCount = recentInitialLimit;
   private projectAliasResolver: (projectPath: string) => string | undefined = () => undefined;
+  private runtimeStatusResolver: (chatId: string) => SessionRuntimeStatus | undefined = () => undefined;
+  private projectFilter?: ProjectFilterScope;
 
   constructor(private readonly extensionUri?: vscode.Uri) {}
+
+  setRuntimeStatusResolver(resolver: (chatId: string) => SessionRuntimeStatus | undefined): void {
+    this.runtimeStatusResolver = resolver;
+  }
 
   setProjectAliasResolver(resolver: (projectPath: string) => string | undefined): void {
     this.projectAliasResolver = resolver;
     this.onDidChangeTreeDataEmitter.fire();
+  }
+
+  setProjectFilter(filter?: ProjectFilterScope): void {
+    this.projectFilter = filter;
+    this.recentVisibleCount = recentInitialLimit;
+    this.onDidChangeTreeDataEmitter.fire();
+  }
+
+  private filteredRecords(): AcpSessionRecord[] {
+    if (!this.projectFilter) {
+      return this.records;
+    }
+    const filter = this.projectFilter;
+    return this.records.filter((record) => matchesProjectScope(record.projectPath, filter));
   }
 
   getProjectDisplayName(projectPath: string): string {
@@ -72,6 +96,26 @@ export class AcpChatTreeProvider implements vscode.TreeDataProvider<AcpChatTreeN
     return undefined;
   }
 
+  getChatTooltipText(record: AcpSessionRecord): string {
+    const title = record.title || t("tree.acp.defaultTitle");
+    const runtimeStatus = this.runtimeStatusResolver(record.id);
+    return [
+      title,
+      t("tree.acp.tooltipAcpAgent", record.provider),
+      runtimeStatus ? formatRuntimeStatusTooltip(runtimeStatus) : undefined,
+      t("tree.acp.tooltipProject", record.projectPath),
+      t("tree.acp.tooltipMessages", record.messageCount),
+      record.acpSessionId ? t("tree.acp.tooltipAcpSession", record.acpSessionId) : undefined,
+      t("tree.acp.tooltipChatId", record.id)
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  getProjectTooltipText(projectPath: string): string {
+    return buildAcpProjectTooltip(projectPath, this.projectAliasResolver(projectPath));
+  }
+
   getTreeItem(element: AcpChatTreeNode): vscode.TreeItem {
     switch (element.kind) {
       case "recentRoot":
@@ -89,6 +133,11 @@ export class AcpChatTreeProvider implements vscode.TreeDataProvider<AcpChatTreeN
         item.iconPath = new vscode.ThemeIcon("info");
         return item;
       }
+      case "filterEmpty": {
+        const item = new vscode.TreeItem(t("tree.currentProjectFilter.emptyAcp"), vscode.TreeItemCollapsibleState.None);
+        item.iconPath = new vscode.ThemeIcon("filter");
+        return item;
+      }
       case "project": {
         const alias = this.projectAliasResolver(element.projectPath);
         const item = new vscode.TreeItem(
@@ -102,31 +151,39 @@ export class AcpChatTreeProvider implements vscode.TreeDataProvider<AcpChatTreeN
         return item;
       }
       case "chat":
-        return chatItem(element.record, element.showProjectName, (path) => this.getProjectDisplayName(path), this.extensionUri);
+        return chatItem(
+          element.record,
+          element.showProjectName,
+          (path) => this.getProjectDisplayName(path),
+          this.extensionUri,
+          this.runtimeStatusResolver(element.record.id)
+        );
     }
   }
 
   getChildren(element?: AcpChatTreeNode): AcpChatTreeNode[] {
+    const records = this.filteredRecords();
+
     if (!element) {
       const roots: AcpChatTreeNode[] = [];
       if (this.warnings.length) {
         roots.push(...this.warnings.map((message) => ({ kind: "warning" as const, message })));
       }
-      if (!this.records.length && !this.warnings.length) {
-        roots.push({ kind: "empty" });
+      if (!records.length && !this.warnings.length) {
+        roots.push(this.projectFilter ? { kind: "filterEmpty" } : { kind: "empty" });
       }
       roots.push({ kind: "recentRoot" }, { kind: "projectsRoot" });
       return roots;
     }
 
     if (element.kind === "recentRoot") {
-      return this.records
+      return records
         .slice(0, this.recentVisibleCount)
         .map((record) => ({ kind: "chat" as const, record, showProjectName: true }));
     }
 
     if (element.kind === "projectsRoot") {
-      return groupByProject(this.records);
+      return groupByProject(records);
     }
 
     if (element.kind === "project") {
@@ -157,15 +214,18 @@ function chatItem(
   record: AcpSessionRecord,
   showProjectName = false,
   projectDisplayName: (projectPath: string) => string = basenameOrPath,
-  extensionUri?: vscode.Uri
+  extensionUri?: vscode.Uri,
+  runtimeStatus?: SessionRuntimeStatus
 ): vscode.TreeItem {
   const title = record.title || t("tree.acp.defaultTitle");
   const label = showProjectName ? `${projectDisplayName(record.projectPath)} · ${title}` : title;
   const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
-  item.description = t("tree.acp.description", record.provider, acpRelativeTime(record.updatedAt));
+  const baseDesc = t("tree.acp.description", record.provider, acpRelativeTime(record.updatedAt));
+  item.description = runtimeStatus ? `${formatRuntimeStatusBadge(runtimeStatus)} · ${baseDesc}` : baseDesc;
   item.tooltip = [
     title,
     t("tree.acp.tooltipAcpAgent", record.provider),
+    runtimeStatus ? formatRuntimeStatusTooltip(runtimeStatus) : undefined,
     t("tree.acp.tooltipProject", record.projectPath),
     t("tree.acp.tooltipMessages", record.messageCount),
     record.acpSessionId ? t("tree.acp.tooltipAcpSession", record.acpSessionId) : undefined,

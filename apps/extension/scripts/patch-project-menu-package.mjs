@@ -76,62 +76,124 @@ function patchManifest() {
 
   const projectMoreTrigger = {
     submenu: "agentResume.projectMore",
-    when: "view == agentResume.sessions && viewItem =~ /agentResume\\.project/",
+    when: "view == agentResume.sessions && viewItem =~ /agentResume\\.project/ && viewItem != agentResume.project.archived",
     group: "navigation@50"
   };
 
-  const openFolderProjectEntry = {
-    command: "agentResume.openFolder",
-    when: "view == agentResume.sessions && viewItem =~ /agentResume\\.project/",
-    group: "navigation@0"
-  };
+  const archivedProjectEntries = [
+    {
+      command: "agentResume.openFolder",
+      when: "view == agentResume.sessions && viewItem == agentResume.project.archived",
+      group: "navigation@0"
+    },
+    {
+      command: "agentResume.unarchiveProject",
+      when: "view == agentResume.sessions && viewItem == agentResume.project.archived",
+      group: "navigation@1"
+    },
+    {
+      command: "agentResume.openProjectNote",
+      when: "view == agentResume.sessions && viewItem == agentResume.project.archived",
+      group: "navigation@2"
+    }
+  ];
 
   const notesContextEntries = [
     {
       command: "agentResume.openNote",
-      when: "view == agentResume.notes && viewItem == agentResume.notes.note",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "inline@1"
     },
     {
+      command: "agentResume.unarchiveNote",
+      when: "view == agentResume.notes && viewItem == agentResume.notes.note.archived",
+      group: "inline@2"
+    },
+    {
       command: "agentResume.setNoteGtdStatus",
-      when: "view == agentResume.notes && viewItem == agentResume.notes.note",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@1"
     },
     {
       command: "agentResume.renameNote",
-      when: "view == agentResume.notes && viewItem == agentResume.notes.note",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@2"
     },
     {
+      command: "agentResume.archiveNote",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && viewItem == agentResume.notes.note",
+      group: "1_notes@2a"
+    },
+    {
+      command: "agentResume.unarchiveNote",
+      when: "view == agentResume.notes && viewItem == agentResume.notes.note.archived",
+      group: "1_notes@2a"
+    },
+    {
       command: "agentResume.deleteNote",
-      when: "view == agentResume.notes && viewItem == agentResume.notes.note",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@3"
     },
     {
       command: "agentResume.revealNoteInOS",
-      when: "view == agentResume.notes && viewItem == agentResume.notes.note",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@4"
     },
     {
       command: "agentResume.copyNotePath",
-      when: "view == agentResume.notes && viewItem == agentResume.notes.note",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@5"
     },
     {
       command: "agentResume.sendNoteToHerdr",
-      when: "view == agentResume.notes && viewItem == agentResume.notes.note",
+      when: "(view == agentResume.notes || view == agentResume.gtd) && (viewItem == agentResume.notes.note || viewItem == agentResume.notes.note.archived)",
       group: "1_notes@6"
     },
     {
       command: "agentResume.newNote",
       when:
-        "view == agentResume.notes && (viewItem == agentResume.notes.project || viewItem == agentResume.notes.session)",
+        "view == agentResume.notes && (viewItem == agentResume.notes.libraryRoot || viewItem == agentResume.notes.project || viewItem == agentResume.notes.session || viewItem == agentResume.notes.folder)",
       group: "inline@1"
+    },
+    {
+      command: "agentResume.newNoteFolder",
+      when:
+        "view == agentResume.notes && (viewItem == agentResume.notes.libraryRoot || viewItem == agentResume.notes.project || viewItem == agentResume.notes.session || viewItem == agentResume.notes.folder)",
+      group: "inline@2"
+    },
+    {
+      command: "agentResume.unarchiveNoteFolder",
+      when:
+        "view == agentResume.notes && (viewItem == agentResume.notes.project.archived || viewItem == agentResume.notes.session.archived || viewItem == agentResume.notes.folder.archived)",
+      group: "inline@1"
+    },
+    {
+      command: "agentResume.renameNoteFolder",
+      when: "view == agentResume.notes && viewItem == agentResume.notes.folder",
+      group: "1_notes@folder1"
+    },
+    {
+      command: "agentResume.archiveNoteFolder",
+      when:
+        "view == agentResume.notes && (viewItem == agentResume.notes.project || viewItem == agentResume.notes.session || viewItem == agentResume.notes.folder)",
+      group: "1_notes@folder2"
+    },
+    {
+      command: "agentResume.unarchiveNoteFolder",
+      when:
+        "view == agentResume.notes && (viewItem == agentResume.notes.project.archived || viewItem == agentResume.notes.session.archived || viewItem == agentResume.notes.folder.archived)",
+      group: "1_notes@folder2"
+    },
+    {
+      command: "agentResume.deleteNoteFolder",
+      when:
+        "view == agentResume.notes && (viewItem == agentResume.notes.folder || viewItem == agentResume.notes.folder.archived)",
+      group: "1_notes@folder3"
     },
     {
       command: "agentResume.importNotes",
       when:
-        "view == agentResume.notes && (viewItem == agentResume.notes.project || viewItem == agentResume.notes.session || viewItem == agentResume.notes.note)",
+        "view == agentResume.notes && (viewItem == agentResume.notes.libraryRoot || viewItem == agentResume.notes.project || viewItem == agentResume.notes.session || viewItem == agentResume.notes.folder || viewItem == agentResume.notes.note)",
       group: "1_notes@import"
     }
   ];
@@ -140,12 +202,27 @@ function patchManifest() {
     { command: "agentResume.filterNotes", when: "view == agentResume.notes", group: "navigation@0" },
     { command: "agentResume.clearNotesFilter", when: "view == agentResume.notes", group: "navigation@1" },
     { command: "agentResume.newNote", when: "view == agentResume.notes", group: "navigation@2" },
+    { command: "agentResume.newNoteFolder", when: "view == agentResume.notes", group: "navigation@2b" },
     { command: "agentResume.importNotes", when: "view == agentResume.notes", group: "navigation@3" },
     { command: "agentResume.refreshNotes", when: "view == agentResume.notes", group: "navigation@4" },
     { command: "agentResume.openNotesFolder", when: "view == agentResume.notes", group: "navigation@5" }
   ];
 
+  const gtdContextEntries = [
+    {
+      command: "agentResume.clearDoneGtdStatus",
+      when: "view == agentResume.gtd && viewItem == agentResume.gtdStatus.done",
+      group: "inline@1"
+    },
+    {
+      command: "agentResume.clearDoneGtdStatus",
+      when: "view == agentResume.gtd && viewItem == agentResume.gtdStatus.done",
+      group: "1_gtd@1"
+    }
+  ];
+
   pkg.contributes.menus["view/item/context"] = [
+    ...expandBlock(gtdContextEntries),
     ...expandBlock(notesContextEntries),
     ...expandBlock(sessionBlocks.sessionMenuPrefix),
     ...expandBlock(sessionBlocks.mainSessionMenu),
@@ -154,15 +231,41 @@ function patchManifest() {
     ...handoffBlocks.sessionHandoffTrigger,
     ...handoffBlocks.acpContextEntries,
     ...handoffBlocks.acpHandoffTrigger,
-    ...expandBlock([openFolderProjectEntry]),
+    ...expandBlock(archivedProjectEntries),
     ...expandBlock(projectBlocks.mainProjectMenu),
     ...expandBlock(sessionBlocks.projectSortExtras),
     ...expandBlock([projectMoreTrigger])
   ];
 
+  const currentProjectFilterTitleEntries = [
+    "agentResume.sessions",
+    "agentResume.acpChats",
+    "agentResume.gtd",
+    "agentResume.notes"
+  ].flatMap((viewId) => [
+    {
+      command: "agentResume.enableCurrentProjectFilter",
+      when: `view == ${viewId} && !agentResume.currentProjectFilter.enabled`,
+      group: "navigation@-1"
+    },
+    {
+      command: "agentResume.disableCurrentProjectFilter",
+      when: `view == ${viewId} && agentResume.currentProjectFilter.enabled`,
+      group: "navigation@-1"
+    }
+  ]);
+
   const previousTitle = pkg.contributes.menus["view/title"] ?? [];
   pkg.contributes.menus["view/title"] = [
-    ...previousTitle.filter((entry) => !String(entry.when ?? "").includes("view == agentResume.notes")),
+    ...previousTitle.filter((entry) => {
+      const when = String(entry.when ?? "");
+      const cmd = String(entry.command ?? "");
+      return (
+        !when.includes("view == agentResume.notes") &&
+        !/^agentResume\.(?:(?:zh-cn|ja)\.)?(?:enable|disable)CurrentProjectFilter$/.test(cmd)
+      );
+    }),
+    ...expandBlock(currentProjectFilterTitleEntries),
     ...expandBlock(notesTitleEntries),
     {
       command: "agentResume.openSettings",
@@ -241,7 +344,7 @@ function ensureSessionConfiguration(pkg) {
           "openInGhostty",
           "previewSession",
           "renameSession",
-          "removeSessionFromPanel",
+          "archiveSession",
           "autoRenameSession"
         ]
       },
@@ -262,7 +365,7 @@ function ensureSessionConfiguration(pkg) {
           "openInGhostty",
           "previewSession",
           "renameSession",
-          "removeSessionFromPanel",
+          "archiveSession",
           "autoRenameSession"
         ]
       },
@@ -272,7 +375,7 @@ function ensureSessionConfiguration(pkg) {
         "openInGhostty",
         "previewSession",
         "renameSession",
-        "removeSessionFromPanel",
+        "archiveSession",
         "autoRenameSession"
       ],
       description: "Preferred display order for all configurable session context menu actions."

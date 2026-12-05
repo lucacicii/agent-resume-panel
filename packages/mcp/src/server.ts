@@ -1,0 +1,2049 @@
+import * as fs from "node:fs/promises";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import {
+  type AgentProvider,
+  type CatalogArchiveScope,
+  GTD_STATUSES,
+  type GtdStatus,
+  type NoteOwner,
+  type NoteRecord,
+  NotesStore,
+  absFromRelMdPath,
+  archiveNoteDirectories,
+  archiveNotes,
+  archiveProjectInCatalog,
+  archiveSessionsInCatalog,
+  clearNotesGtdByStatus,
+  clearNotesGtdStatus,
+  clearSessionGtdByStatus,
+  clearSessionsGtdStatus,
+  ensureExtensionCatalogSchema,
+  findExistingCatalogSessionKeys,
+  getCatalogSessionDetail,
+  getNoteById,
+  getNoteByRelPath,
+  getNoteSubtree,
+  getParentLink,
+  isArchivableRelDir,
+  listAllNoteDirectories,
+  listAllNotes,
+  listChildLinks,
+  listLibraryNotes,
+  listProjectNotes,
+  listProjectPathVariants,
+  listProjects,
+  listSessionNotes,
+  listTasks,
+  normalizeRelDir,
+  ownerRelDirWithSubPath,
+  parseNoteDocument,
+  queryCatalogSessions,
+  queryUnifiedSearch,
+  readNoteFile,
+  readSessionTranscriptSlice,
+  reconcileNotesIndex,
+  resolveIndexedProjectId,
+  setNotesGtdStatus,
+  setSessionsGtdStatus,
+  syncAgentSessions,
+  syncSearchIndex,
+  unarchiveNoteDirectories,
+  unarchiveNotesWithAncestors,
+  unarchiveProjectInCatalog,
+  unarchiveSessionsInCatalog,
+  type SearchProjectScopeInput,
+  type UnifiedSearchHit
+} from "@agent-resume/core";
+import { z } from "zod";
+import type { McpResolvedPaths } from "./config.js";
+
+export const MCP_SERVER_NAME = "agent-resume";
+export const MCP_SERVER_VERSION = "0.1.0";
+
+const PROVIDER_VALUES = [
+  "codex",
+  "claude",
+  "agy",
+  "grok",
+  "opencode",
+  "pi",
+  "prime",
+  "omp",
+  "cursor",
+  "cursor-ide",
+  "alma",
+  "chat"
+] as const satisfies readonly AgentProvider[];
+
+const GTD_FILTER_VALUES = [...GTD_STATUSES, "untagged", "any-tagged"] as const;
+const ARCHIVE_SCOPE_VALUES = ["active", "archived", "all"] as const satisfies readonly CatalogArchiveScope[];
+
+const SessionTargetSchema = z.object({
+  provider: z.enum(PROVIDER_VALUES).describe("Agent provider."),
+  sessionId: z.string().min(1).describe("Agent session ID.")
+});
+
+function collectSessionTargets(input: {
+  provider?: AgentProvider;
+  sessionId?: string;
+  sessions?: Array<{ provider: AgentProvider; sessionId: string }>;
+}): { keys: Array<{ provider: AgentProvider; id: string }>; error?: string } {
+  const raw: Array<{ provider: AgentProvider; id: string }> = [];
+  const hasProvider = input.provider !== undefined;
+  const trimmedSessionId = input.sessionId?.trim();
+  const hasSessionId = Boolean(trimmedSessionId);
+  if (hasProvider !== hasSessionId) {
+    return {
+      keys: [],
+      error: "Both provider and non-empty sessionId are required when specifying a single session."
+    };
+  }
+  if (hasProvider && trimmedSessionId) {
+    raw.push({ provider: input.provider!, id: trimmedSessionId });
+  }
+  for (const item of input.sessions ?? []) {
+    const id = item.sessionId.trim();
+    if (!id) {
+      return { keys: [], error: "Each entry in sessions must include a non-empty sessionId." };
+    }
+    raw.push({ provider: item.provider, id });
+  }
+  const deduped = new Map<string, { provider: AgentProvider; id: string }>();
+  for (const item of raw) {
+    deduped.set(`${item.provider}:${item.id}`, item);
+  }
+  const keys = [...deduped.values()];
+  if (keys.length === 0) {
+    return {
+      keys: [],
+      error: "Provide either { provider, sessionId } or a non-empty sessions array."
+    };
+  }
+  if (keys.length > 200) {
+    return {
+      keys: [],
+      error: "At most 200 sessions can be updated in a single call."
+    };
+  }
+  return { keys };
+}
+
+function resolveProjectTargetInput(input: { projectId?: string; projectPath?: string }): string | undefined {
+  const id = input.projectId?.trim();
+  if (id) {
+    return id;
+  }
+  const dir = input.projectPath?.trim();
+  return dir || undefined;
+}
+
+async function syncSearchIndexIfPresent(paths: McpResolvedPaths): Promise<void> {
+  if (!(await fileExists(paths.searchIndexDbPath))) {
+    return;
+  }
+  await syncSearchIndex({
+    catalogDbPath: paths.catalogDbPath,
+    indexDbPath: paths.searchIndexDbPath,
+    panelHome: paths.panelHome,
+    antigravityHome: paths.antigravityHome,
+    opencodeHome: paths.opencodeHome,
+    almaHome: paths.almaHome
+  });
+}
+
+const MCP_SEARCH_MAX_BYTES = 7_800;
+const MCP_SUMMARY_MAX_CHARS = 180;
+const MCP_LAST_ASSISTANT_MAX_CHARS = 220;
+const MCP_SNIPPET_DEFAULT_CHARS = 140;
+const MCP_GET_SESSION_DEFAULT_MAX_CHARS = 5_500;
+
+function truncateInline(raw: string, maxChars: number): string {
+  const normalized = raw.replace(/\s+/g, " ").trim();
+  if (normalized.length <= maxChars) {
+    return normalized;
+  }
+  return `${normalized.slice(0, Math.max(20, maxChars - 1)).trimEnd()}…`;
+}
+
+function compactSearchHitForMcp(hit: UnifiedSearchHit, tight = false): UnifiedSearchHit {
+  const summaryCap = tight ? 110 : MCP_SUMMARY_MAX_CHARS;
+  const lastCap = tight ? 130 : MCP_LAST_ASSISTANT_MAX_CHARS;
+  const snippetCap = tight ? 120 : 160;
+
+  const summary = hit.summary ? truncateInline(hit.summary, summaryCap) : undefined;
+  const lastAssistantSnippet = hit.lastAssistantSnippet
+    ? truncateInline(hit.lastAssistantSnippet, lastCap)
+    : undefined;
+
+  let snippets = hit.snippets?.length
+    ? (tight ? hit.snippets.slice(0, 1) : hit.snippets).map((s) => truncateInline(s, snippetCap))
+    : undefined;
+  if (snippets && snippets.length === 0) {
+    snippets = undefined;
+  }
+
+  const hasSnippetsArray = Boolean(snippets && snippets.length > 0);
+  let snippet = hit.snippet;
+  if (hasSnippetsArray) {
+    snippet = undefined;
+  } else if (snippet && summary) {
+    const sn = truncateInline(snippet, summaryCap);
+    if (summary.startsWith(sn.slice(0, Math.min(48, sn.length)))) {
+      snippet = undefined;
+    } else {
+      snippet = sn;
+    }
+  } else if (snippet) {
+    snippet = truncateInline(snippet, summaryCap);
+  }
+
+  const out: UnifiedSearchHit = {
+    ...hit,
+    ...(summary ? { summary } : { summary: undefined }),
+    ...(snippet ? { snippet } : { snippet: undefined }),
+    ...(snippets ? { snippets } : { snippets: undefined }),
+    ...(lastAssistantSnippet ? { lastAssistantSnippet } : { lastAssistantSnippet: undefined })
+  };
+  if (out.summary === undefined) delete out.summary;
+  if (out.snippet === undefined) delete out.snippet;
+  if (out.snippets === undefined) delete out.snippets;
+  if (out.lastAssistantSnippet === undefined) delete out.lastAssistantSnippet;
+  return out;
+}
+
+function fitMergedSearchBudget(
+  rawItems: UnifiedSearchHit[],
+  meta: {
+    total: number;
+    offset: number;
+    indexedCounts: { sessions: number; acp: number; notes: number };
+    queryTimeMs: number;
+    lastSyncedAt?: string;
+  },
+  maxBytes = MCP_SEARCH_MAX_BYTES
+) {
+  const build = (items: UnifiedSearchHit[], truncatedByBudget = false) => ({
+    mode: "merged" as const,
+    items,
+    total: meta.total,
+    hasMore: truncatedByBudget || meta.offset + items.length < meta.total,
+    ...(truncatedByBudget ? { truncatedByBudget: true } : {}),
+    indexedCounts: meta.indexedCounts,
+    queryTimeMs: meta.queryTimeMs,
+    ...(meta.lastSyncedAt ? { lastSyncedAt: meta.lastSyncedAt } : {})
+  });
+
+  let payload = build(rawItems.map((h) => compactSearchHitForMcp(h, false)));
+  if (Buffer.byteLength(JSON.stringify(payload), "utf8") <= maxBytes) {
+    return payload;
+  }
+
+  const tightItems = rawItems.map((h) => compactSearchHitForMcp(h, true));
+  payload = build(tightItems);
+  if (Buffer.byteLength(JSON.stringify(payload), "utf8") <= maxBytes) {
+    return payload;
+  }
+
+  const trimmed = [...tightItems];
+  while (trimmed.length > 1) {
+    trimmed.pop();
+    const candidate = build(trimmed, true);
+    if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= maxBytes) {
+      return candidate;
+    }
+  }
+  return build(trimmed, trimmed.length < rawItems.length);
+}
+
+function fitColumnsSearchBudget(
+  result: {
+    sessions: { items: UnifiedSearchHit[]; total: number; hasMore: boolean };
+    acp: { items: UnifiedSearchHit[]; total: number; hasMore: boolean };
+    notes: { items: UnifiedSearchHit[]; total: number; hasMore: boolean };
+    indexedCounts: { sessions: number; acp: number; notes: number };
+    queryTimeMs: number;
+  },
+  syncedAt: string | undefined,
+  maxBytes = MCP_SEARCH_MAX_BYTES
+) {
+  const build = (
+    cols: {
+      sessions: { items: UnifiedSearchHit[]; total: number; hasMore: boolean };
+      acp: { items: UnifiedSearchHit[]; total: number; hasMore: boolean };
+      notes: { items: UnifiedSearchHit[]; total: number; hasMore: boolean };
+    },
+    truncatedByBudget = false
+  ) => ({
+    sessions: cols.sessions,
+    acp: cols.acp,
+    notes: cols.notes,
+    ...(truncatedByBudget ? { truncatedByBudget: true } : {}),
+    indexedCounts: result.indexedCounts,
+    queryTimeMs: result.queryTimeMs,
+    ...(syncedAt ? { lastSyncedAt: syncedAt } : {})
+  });
+
+  const makeCols = (tight: boolean) => ({
+    sessions: { ...result.sessions, items: result.sessions.items.map((h) => compactSearchHitForMcp(h, tight)) },
+    acp: { ...result.acp, items: result.acp.items.map((h) => compactSearchHitForMcp(h, tight)) },
+    notes: { ...result.notes, items: result.notes.items.map((h) => compactSearchHitForMcp(h, tight)) }
+  });
+
+  let payload = build(makeCols(false));
+  if (Buffer.byteLength(JSON.stringify(payload), "utf8") <= maxBytes) {
+    return payload;
+  }
+
+  const cols = makeCols(true);
+  payload = build(cols);
+  if (Buffer.byteLength(JSON.stringify(payload), "utf8") <= maxBytes) {
+    return payload;
+  }
+
+  let truncated = false;
+  while (cols.sessions.items.length + cols.acp.items.length + cols.notes.items.length > 1) {
+    const target = [cols.sessions, cols.acp, cols.notes].sort(
+      (a, b) => b.items.length - a.items.length
+    )[0];
+    if (target.items.length <= 0) break;
+    target.items.pop();
+    target.hasMore = true;
+    truncated = true;
+    const candidate = build(cols, truncated);
+    if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= maxBytes) {
+      return candidate;
+    }
+  }
+  return build(cols, truncated);
+}
+
+function jsonToolResult(payload: unknown) {
+  return {
+    content: [
+      {
+        type: "text" as const,
+        text: JSON.stringify(payload)
+      }
+    ]
+  };
+}
+
+const CATALOG_SYNC_TTL_MS = 60_000;
+const CATALOG_MTIME_AVOID_MS = 30_000;
+const SEARCH_SYNC_TTL_MS = 30_000;
+const RELATIVE_TIME_RE = /^(\d+(?:\.\d+)?)\s*(m|min|h|hr|d|w)$/i;
+
+function parseTimeFilterMs(
+  raw: string | undefined,
+  nowMs = Date.now()
+): { ms?: number; error?: string } {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return {};
+  }
+  const rel = RELATIVE_TIME_RE.exec(trimmed);
+  if (rel) {
+    const amount = Number(rel[1]);
+    const unit = rel[2].toLowerCase();
+    const unitMs =
+      unit === "m" || unit === "min"
+        ? 60_000
+        : unit === "h" || unit === "hr"
+          ? 3_600_000
+          : unit === "d"
+            ? 86_400_000
+            : 7 * 86_400_000;
+    return { ms: Math.floor(nowMs - amount * unitMs) };
+  }
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (Number.isFinite(num) && num > 0) {
+      return { ms: num > 1e12 ? Math.floor(num) : Math.floor(num * 1000) };
+    }
+  }
+  const parsed = Date.parse(trimmed);
+  if (Number.isFinite(parsed) && parsed > 0) {
+    return { ms: Math.floor(parsed) };
+  }
+  return {
+    error: `Invalid time filter '${raw}'. Use relative duration (e.g. '24h', '7d', '30m') or ISO-8601 date/timestamp.`
+  };
+}
+
+async function fileMtimeMsSafe(filePath: string): Promise<number> {
+  try {
+    const st = await fs.stat(filePath);
+    return Math.floor(st.mtimeMs);
+  } catch {
+    return 0;
+  }
+}
+
+function errorToolResult(message: string) {
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text" as const,
+        text: message
+      }
+    ]
+  };
+}
+
+async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function collectNoteIdTargets(input: {
+  noteId?: string;
+  noteIds?: string[];
+}): { ids: string[]; error?: string } {
+  const raw: string[] = [];
+  if (input.noteId !== undefined) {
+    const trimmed = input.noteId.trim();
+    if (!trimmed) {
+      return { ids: [], error: "noteId must be non-empty when provided." };
+    }
+    raw.push(trimmed);
+  }
+  for (const id of input.noteIds ?? []) {
+    const trimmed = id.trim();
+    if (!trimmed) {
+      return { ids: [], error: "Each entry in noteIds must be non-empty." };
+    }
+    raw.push(trimmed);
+  }
+  const ids = [...new Set(raw)];
+  if (ids.length === 0) {
+    return { ids: [], error: "Provide either noteId or a non-empty noteIds array." };
+  }
+  if (ids.length > 200) {
+    return { ids: [], error: "At most 200 notes can be updated in a single call." };
+  }
+  return { ids };
+}
+
+function resolveNoteDirectoryInput(input: {
+  relDir?: string;
+  scope?: "library" | "project" | "session";
+  projectPath?: string;
+  provider?: AgentProvider;
+  sessionId?: string;
+  subPath?: string;
+}): { relDir?: string; owner?: NoteOwner; subPath?: string; error?: string } {
+  if (input.relDir?.trim()) {
+    try {
+      return { relDir: normalizeRelDir(input.relDir.trim()) };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+  if (!input.scope) {
+    return { error: "Provide relDir or scope (library, project, session)." };
+  }
+  let owner: NoteOwner;
+  if (input.scope === "library") {
+    owner = { scope: "library" };
+  } else if (input.scope === "project") {
+    if (!input.projectPath?.trim()) {
+      return { error: "projectPath is required when scope='project'." };
+    }
+    owner = { scope: "project", projectPath: input.projectPath.trim() };
+  } else {
+    if (!input.provider || !input.sessionId?.trim()) {
+      return { error: "provider and sessionId are required when scope='session'." };
+    }
+    owner = {
+      scope: "session",
+      provider: input.provider,
+      sessionId: input.sessionId.trim(),
+      projectPath: input.projectPath?.trim() || undefined
+    };
+  }
+  try {
+    return {
+      relDir: ownerRelDirWithSubPath(owner, input.subPath),
+      owner,
+      subPath: input.subPath?.trim() || undefined
+    };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function filterNoteRecords(
+  notes: NoteRecord[],
+  options: {
+    gtdStatus?: GtdStatus | "untagged" | "any-tagged";
+    includeArchived?: boolean;
+    archiveScope?: CatalogArchiveScope;
+    relDir?: string;
+    limit?: number;
+  }
+): NoteRecord[] {
+  let filtered = notes;
+  const effectiveScope: CatalogArchiveScope =
+    options.archiveScope ?? (options.includeArchived ? "all" : "active");
+  if (effectiveScope === "active") {
+    filtered = filtered.filter((n) => n.archivedAtMs === undefined);
+  } else if (effectiveScope === "archived") {
+    filtered = filtered.filter((n) => n.archivedAtMs !== undefined);
+  }
+  if (options.relDir) {
+    const cleanDir = normalizeRelDir(options.relDir);
+    filtered = filtered.filter(
+      (n) => n.relDir === cleanDir || n.relDir.startsWith(`${cleanDir}/`)
+    );
+  }
+  if (options.gtdStatus === "untagged") {
+    filtered = filtered.filter((n) => !n.gtdStatus);
+  } else if (options.gtdStatus === "any-tagged") {
+    filtered = filtered.filter((n) => Boolean(n.gtdStatus));
+  } else if (options.gtdStatus) {
+    filtered = filtered.filter((n) => n.gtdStatus === options.gtdStatus);
+  }
+  const limit = Math.max(1, Math.min(options.limit ?? 50, 200));
+  return filtered.slice(0, limit);
+}
+
+export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
+  const server = new McpServer({
+    name: MCP_SERVER_NAME,
+    version: MCP_SERVER_VERSION
+  });
+
+  let lastCatalogSyncMs = 0;
+  let lastSearchSyncMs = 0;
+  let lastSyncedAtIso: string | undefined;
+  let activeFreshSync: Promise<void> | undefined;
+
+  async function ensureFreshSearchIndex(forceRefresh = false): Promise<string | undefined> {
+    if (activeFreshSync) {
+      await activeFreshSync;
+      return lastSyncedAtIso;
+    }
+
+    const run = async () => {
+      const now = Date.now();
+      let catalogMtime = await fileMtimeMsSafe(paths.catalogDbPath);
+
+      // Refresh catalog from native agent homes when configured (skip if VS Code recently wrote catalog.db)
+      if (paths.catalogSyncOptions) {
+        const shouldSyncCatalog =
+          forceRefresh ||
+          catalogMtime === 0 ||
+          (now - lastCatalogSyncMs > CATALOG_SYNC_TTL_MS &&
+            now - catalogMtime > CATALOG_MTIME_AVOID_MS);
+        if (shouldSyncCatalog) {
+          try {
+            await ensureExtensionCatalogSchema(paths.catalogDbPath);
+            await syncAgentSessions({
+              ...paths.catalogSyncOptions,
+              dbPath: paths.catalogDbPath,
+              panelHome: paths.panelHome,
+              stalePolicy: "off"
+            });
+            lastCatalogSyncMs = Date.now();
+            catalogMtime = await fileMtimeMsSafe(paths.catalogDbPath);
+          } catch {
+            // Keep serving existing catalog data if a provider directory is unavailable
+          }
+        }
+      }
+
+      if (catalogMtime === 0) {
+        return;
+      }
+
+      const hasSearchIndex = await fileExists(paths.searchIndexDbPath);
+      const shouldSyncSearch =
+        forceRefresh ||
+        !hasSearchIndex ||
+        Date.now() - lastSearchSyncMs > SEARCH_SYNC_TTL_MS ||
+        catalogMtime > lastSearchSyncMs;
+
+      if (shouldSyncSearch) {
+        await ensureExtensionCatalogSchema(paths.catalogDbPath);
+        await syncSearchIndex({
+          catalogDbPath: paths.catalogDbPath,
+          indexDbPath: paths.searchIndexDbPath,
+          panelHome: paths.panelHome,
+          antigravityHome: paths.antigravityHome,
+          opencodeHome: paths.opencodeHome,
+          almaHome: paths.almaHome
+        });
+        lastSearchSyncMs = Date.now();
+        lastSyncedAtIso = new Date(lastSearchSyncMs).toISOString();
+      }
+    };
+
+    activeFreshSync = run().finally(() => {
+      activeFreshSync = undefined;
+    });
+    await activeFreshSync;
+    return lastSyncedAtIso;
+  }
+
+  async function resolveSearchProjectScope(
+    rawProjectPath?: string
+  ): Promise<SearchProjectScopeInput | undefined> {
+    const trimmed = rawProjectPath?.trim();
+    if (!trimmed) {
+      return undefined;
+    }
+    try {
+      const resolvedId = await resolveIndexedProjectId(paths.catalogDbPath, trimmed);
+      if (resolvedId) {
+        const variants = await listProjectPathVariants(paths.catalogDbPath, resolvedId);
+        return {
+          projectPath: trimmed,
+          projectId: resolvedId,
+          candidatePaths: variants.map((v) => v.absolutePath)
+        };
+      }
+    } catch {
+      // Fall back to raw path scope
+    }
+    return { projectPath: trimmed };
+  }
+
+  server.registerTool(
+    "search_agent_resume",
+    {
+      title: "Search Notes & Agent Sessions",
+      description:
+        "Search the user's local coding-agent history (Claude, Codex, Antigravity, Pi, Alma, OpenCode, ACP chats) and Markdown notes/tasks. USE THIS FIRST whenever the user asks to recall past work ('我记得...', '之前/本周做过...', 'A做了没有', '什么时候改的/提交的', '哪个项目/分支', '最近跑了哪些任务'), locate which project/branch/session handled a topic, or check task conclusions — before scanning the filesystem. Pass 2-6 synonym/alias variants in `queries` for fuzzy topics. Returns compact leads (projectPath, branch, updatedAtIso, snippets, lastAssistantSnippet) so you can follow up with get_session or local git/code tools.",
+      inputSchema: {
+        query: z
+          .string()
+          .optional()
+          .describe("Search keywords (empty returns most recently updated items)."),
+        queries: z
+          .array(z.string().min(1))
+          .max(6)
+          .optional()
+          .describe(
+            "Optional 2-6 synonym/alias keyword variants (e.g. ['导出', 'excel', 'xlsx', 'export']) fused via RRF for higher recall on fuzzy topics."
+          ),
+        types: z
+          .array(z.enum(["session", "acp", "note"]))
+          .optional()
+          .describe("Document columns to search. Defaults to all: ['session', 'acp', 'note']."),
+        providers: z
+          .array(z.enum(PROVIDER_VALUES))
+          .optional()
+          .describe("Optional agent provider filter (e.g. ['claude', 'codex', 'agy'])."),
+        projectPath: z
+          .string()
+          .optional()
+          .describe("Optional project directory path or logical projectId (automatically resolves aliases/worktrees)."),
+        gtdStatus: z
+          .enum(GTD_FILTER_VALUES)
+          .optional()
+          .describe("Optional GTD status filter (e.g. inbox, next, waiting, done, untagged, any-tagged)."),
+        since: z
+          .string()
+          .optional()
+          .describe("Filter items updated at or after this time (e.g. '24h', '7d', '2026-12-01', or ISO-8601)."),
+        until: z
+          .string()
+          .optional()
+          .describe("Filter items updated at or before this time (relative duration or ISO-8601)."),
+        archiveScope: z
+          .enum(ARCHIVE_SCOPE_VALUES)
+          .optional()
+          .describe("Archive filter: 'active' (archived=0), 'archived' (archived=1), or 'all'."),
+        mode: z
+          .enum(["merged", "columns"])
+          .optional()
+          .describe("Result layout: 'merged' (default, single relevance-ranked Top-K list capped under 8KB) or 'columns' (split by sessions/acp/notes)."),
+        snippetChars: z
+          .number()
+          .int()
+          .min(80)
+          .max(800)
+          .optional()
+          .describe("Max characters per context snippet (default 140)."),
+        maxSnippets: z
+          .number()
+          .int()
+          .min(1)
+          .max(5)
+          .optional()
+          .describe("Max non-overlapping context snippets per body hit (default 2)."),
+        refresh: z
+          .boolean()
+          .optional()
+          .describe("Force incremental catalog & search index sync before querying (default false; auto-syncs on TTL)."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe("Max results in 'merged' mode (default 8), or per column in 'columns' mode (default 6). Response is automatically capped under 8KB."),
+        offset: z.number().int().min(0).optional().describe("Pagination offset.")
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({
+      query,
+      queries,
+      types,
+      providers,
+      projectPath,
+      gtdStatus,
+      since,
+      until,
+      archiveScope,
+      mode,
+      snippetChars,
+      maxSnippets,
+      refresh,
+      limit,
+      offset
+    }) => {
+      const nowMs = Date.now();
+      const sinceParsed = parseTimeFilterMs(since, nowMs);
+      if (sinceParsed.error) {
+        return errorToolResult(sinceParsed.error);
+      }
+      const untilParsed = parseTimeFilterMs(until, nowMs);
+      if (untilParsed.error) {
+        return errorToolResult(untilParsed.error);
+      }
+
+      const syncedAt = await ensureFreshSearchIndex(Boolean(refresh));
+
+      const effectiveMode = mode ?? "merged";
+      const hasCatalog = await fileExists(paths.catalogDbPath);
+      if (!hasCatalog) {
+        const empty =
+          effectiveMode === "merged"
+            ? {
+                mode: "merged" as const,
+                warning: `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`,
+                items: [],
+                total: 0,
+                hasMore: false
+              }
+            : {
+                warning: `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`,
+                sessions: { items: [], total: 0, hasMore: false },
+                acp: { items: [], total: 0, hasMore: false },
+                notes: { items: [], total: 0, hasMore: false }
+              };
+        return jsonToolResult(empty);
+      }
+
+      const projectScope = await resolveSearchProjectScope(projectPath);
+      const safeOffset = Math.max(0, Math.floor(offset ?? 0));
+
+      if (effectiveMode === "merged") {
+        const mergedLimit = Math.max(1, Math.min(Math.floor(limit ?? 8), 100));
+        const perColumnFetch = Math.min(200, safeOffset + mergedLimit);
+        const result = await queryUnifiedSearch({
+          indexDbPath: paths.searchIndexDbPath,
+          query: query ?? "",
+          queries,
+          columns: types,
+          providers,
+          projectScope,
+          gtdFilter: gtdStatus ?? null,
+          sinceMs: sinceParsed.ms,
+          untilMs: untilParsed.ms,
+          archiveScope,
+          snippetChars: snippetChars ?? MCP_SNIPPET_DEFAULT_CHARS,
+          maxSnippets: maxSnippets ?? 2,
+          sessionsPage: { offset: 0, limit: perColumnFetch },
+          acpPage: { offset: 0, limit: perColumnFetch },
+          notesPage: { offset: 0, limit: perColumnFetch }
+        });
+
+        const combined: UnifiedSearchHit[] = [
+          ...result.sessions.items,
+          ...result.acp.items,
+          ...result.notes.items
+        ].sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
+
+        const total = result.sessions.total + result.acp.total + result.notes.total;
+        const rawSlice = combined.slice(safeOffset, safeOffset + mergedLimit);
+        return jsonToolResult(
+          fitMergedSearchBudget(rawSlice, {
+            total,
+            offset: safeOffset,
+            indexedCounts: result.indexedCounts,
+            queryTimeMs: result.queryTimeMs,
+            lastSyncedAt: syncedAt
+          })
+        );
+      }
+
+      const page = { limit: limit ?? 6, offset: safeOffset };
+      const result = await queryUnifiedSearch({
+        indexDbPath: paths.searchIndexDbPath,
+        query: query ?? "",
+        queries,
+        columns: types,
+        providers,
+        projectScope,
+        gtdFilter: gtdStatus ?? null,
+        sinceMs: sinceParsed.ms,
+        untilMs: untilParsed.ms,
+        archiveScope,
+        snippetChars: snippetChars ?? MCP_SNIPPET_DEFAULT_CHARS,
+        maxSnippets: maxSnippets ?? 2,
+        sessionsPage: page,
+        acpPage: page,
+        notesPage: page
+      });
+
+      return jsonToolResult(fitColumnsSearchBudget(result, syncedAt));
+    }
+  );
+
+  server.registerTool(
+    "list_notes",
+    {
+      title: "List Notes & Tasks",
+      description:
+        "List Agent Resume Panel Markdown notes or GTD tasks filtered by scope (library/project/session), project path, session, or GTD status.",
+      inputSchema: {
+        scope: z
+          .enum(["all", "library", "project", "session"])
+          .optional()
+          .describe("Note scope filter (default 'all')."),
+        projectPath: z
+          .string()
+          .optional()
+          .describe("Project path (required when scope='project', optional filter otherwise)."),
+        provider: z
+          .enum(PROVIDER_VALUES)
+          .optional()
+          .describe("Session provider when querying session-scoped notes."),
+        sessionId: z
+          .string()
+          .optional()
+          .describe("Session ID when querying session-scoped notes."),
+        gtdStatus: z.enum(GTD_FILTER_VALUES).optional().describe("Optional GTD status filter."),
+        tasksOnly: z
+          .boolean()
+          .optional()
+          .describe("When true, return only task notes (frontmatter work: true)."),
+        relDir: z
+          .string()
+          .optional()
+          .describe("Optional relative directory prefix under notes/ (e.g. 'library/specs')."),
+        includeArchived: z
+          .boolean()
+          .optional()
+          .describe("Legacy flag: when true and archiveScope is omitted, includes archived notes ('all')."),
+        archiveScope: z
+          .enum(ARCHIVE_SCOPE_VALUES)
+          .optional()
+          .describe("Filter by note archive status: 'active' (default), 'archived', or 'all'."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Max notes to return (default 50).")
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ scope, projectPath, provider, sessionId, gtdStatus, tasksOnly, relDir, includeArchived, archiveScope, limit }) => {
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return jsonToolResult({ notes: [], total: 0 });
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      let notes: NoteRecord[];
+      if (tasksOnly) {
+        notes = await listTasks(paths.catalogDbPath);
+        if (scope && scope !== "all") {
+          notes = notes.filter((n) => n.scope === scope);
+        }
+        if (projectPath?.trim()) {
+          const target = projectPath.trim();
+          notes = notes.filter(
+            (n) =>
+              n.projectPath === target ||
+              n.work?.primaryProject === target ||
+              Boolean(n.work?.projects?.includes(target))
+          );
+        }
+      } else if (scope === "library") {
+        notes = await listLibraryNotes(paths.catalogDbPath);
+      } else if (scope === "project") {
+        if (!projectPath?.trim()) {
+          return errorToolResult("projectPath is required when scope='project'.");
+        }
+        notes = await listProjectNotes(paths.catalogDbPath, projectPath.trim());
+      } else if (scope === "session") {
+        if (!provider || !sessionId?.trim()) {
+          return errorToolResult("provider and sessionId are required when scope='session'.");
+        }
+        notes = await listSessionNotes(paths.catalogDbPath, provider, sessionId.trim());
+      } else {
+        notes = await listAllNotes(paths.catalogDbPath, 500);
+        if (projectPath?.trim()) {
+          const target = projectPath.trim();
+          notes = notes.filter((n) => n.projectPath === target || n.projectPath?.startsWith(`${target}/`));
+        }
+        if (provider) {
+          notes = notes.filter((n) => n.provider === provider);
+        }
+        if (sessionId?.trim()) {
+          notes = notes.filter((n) => n.agentSessionId === sessionId.trim());
+        }
+      }
+
+      let normalizedRelDir: string | undefined;
+      if (relDir?.trim()) {
+        try {
+          normalizedRelDir = normalizeRelDir(relDir.trim());
+        } catch (error) {
+          return errorToolResult(error instanceof Error ? error.message : String(error));
+        }
+      }
+
+      const filtered = filterNoteRecords(notes, {
+        gtdStatus,
+        includeArchived,
+        archiveScope,
+        relDir: normalizedRelDir,
+        limit
+      });
+      return jsonToolResult({
+        total: filtered.length,
+        notes: filtered.map((note) => ({
+          ...note,
+          absPath: absFromRelMdPath(paths.panelHome, note.relMdPath)
+        }))
+      });
+    }
+  );
+
+  server.registerTool(
+    "read_note",
+    {
+      title: "Read Note Content",
+      description:
+        "Read full Markdown content, parsed frontmatter, and parent/child note links for a note by noteId or relMdPath.",
+      inputSchema: {
+        noteId: z.string().optional().describe("Note UUID."),
+        relMdPath: z
+          .string()
+          .optional()
+          .describe("Relative Markdown path under panelHome (e.g. notes/library/xxx.md).")
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ noteId, relMdPath }) => {
+      if (!noteId?.trim() && !relMdPath?.trim()) {
+        return errorToolResult("Provide either noteId or relMdPath.");
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(`Catalog database not found at ${paths.catalogDbPath}.`);
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const note = noteId?.trim()
+        ? await getNoteById(paths.catalogDbPath, noteId.trim())
+        : await getNoteByRelPath(paths.catalogDbPath, relMdPath!.trim());
+      if (!note) {
+        return errorToolResult("Note not found.");
+      }
+
+      const absPath = absFromRelMdPath(paths.panelHome, note.relMdPath);
+      const rawContent = await readNoteFile(absPath);
+      const parsed = parseNoteDocument(rawContent);
+      const [parentLink, childLinks, subtree] = await Promise.all([
+        getParentLink(paths.catalogDbPath, note.noteId),
+        listChildLinks(paths.catalogDbPath, note.noteId),
+        getNoteSubtree(paths.catalogDbPath, note.noteId)
+      ]);
+
+      return jsonToolResult({
+        note: {
+          ...note,
+          absPath
+        },
+        frontmatter: parsed.frontmatter,
+        body: parsed.body,
+        rawContent,
+        links: {
+          parent: parentLink ?? null,
+          children: childLinks,
+          subtree
+        }
+      });
+    }
+  );
+
+  server.registerTool(
+    "list_sessions",
+    {
+      title: "List Agent Sessions",
+      description:
+        "List indexed coding agent sessions (Codex, Claude Code, Antigravity, Cursor, OpenCode, Grok, Pi, Prime, OMP, ACP Chat) with filtering.",
+      inputSchema: {
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Filter by agent provider."),
+        projectPath: z.string().optional().describe("Filter by project path."),
+        gtdStatus: z.enum(GTD_FILTER_VALUES).optional().describe("Filter by session GTD status."),
+        search: z
+          .string()
+          .optional()
+          .describe("Substring filter against session title, summary, project path, branch, or ID."),
+        includeArchived: z
+          .boolean()
+          .optional()
+          .describe("Include provider-native archived sessions such as Codex/Cursor native archive flags (default true)."),
+        archiveScope: z
+          .enum(ARCHIVE_SCOPE_VALUES)
+          .optional()
+          .describe("Filter by Agent Resume Panel archive status: 'active' (default), 'archived', or 'all'."),
+        limit: z.number().int().min(1).max(200).optional().describe("Page size (default 30)."),
+        offset: z.number().int().min(0).optional().describe("Pagination offset (default 0).")
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ provider, projectPath, gtdStatus, search, includeArchived, archiveScope, limit, offset }) => {
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return jsonToolResult({ sessions: [], total: 0, hasMore: false });
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const result = await queryCatalogSessions(paths.catalogDbPath, {
+        provider,
+        projectPath,
+        gtdStatus,
+        search,
+        includeArchived,
+        archiveScope: archiveScope ?? "active",
+        limit,
+        offset
+      });
+      return jsonToolResult(result);
+    }
+  );
+
+  server.registerTool(
+    "get_session",
+    {
+      title: "Get Session Detail & Transcript",
+      description:
+        "Read a specific coding-agent session's metadata, linked notes, and timestamped role-labeled conversation turns. Defaults to view='head' (5500 chars to stay inline under 8KB; pass larger maxChars if needed). Use view='tail' to check final outcome/completion status, view='around' with aroundQuery to jump straight to where a topic was discussed, or view='range' with fromTurn/toTurn to paginate. Set includeTurns=true only if you also need the structured turns array alongside formatted transcript text.",
+      inputSchema: {
+        provider: z.enum(PROVIDER_VALUES).describe("Agent provider (e.g. codex, claude, agy, chat)."),
+        sessionId: z.string().min(1).describe("Session ID."),
+        includeTranscript: z
+          .boolean()
+          .optional()
+          .describe("Whether to load conversation transcript text (default true)."),
+        includeTurns: z
+          .boolean()
+          .optional()
+          .describe("Whether to also include the structured turns array alongside formatted transcript (default false to avoid duplicate payload)."),
+        view: z
+          .enum(["head", "tail", "around", "range"])
+          .optional()
+          .describe(
+            "Slice mode: 'head' (default, from start), 'tail' (latest turns/conclusion), 'around' (context around aroundQuery), or 'range' (fromTurn..toTurn)."
+          ),
+        maxTurns: z
+          .number()
+          .int()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Max conversation turns to return (default 40)."),
+        fromTurn: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe("1-based start turn index (used with view='range')."),
+        toTurn: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe("1-based inclusive end turn index (used with view='range')."),
+        aroundQuery: z
+          .string()
+          .optional()
+          .describe("Keyword(s) to locate matching turns when view='around'."),
+        contextTurns: z
+          .number()
+          .int()
+          .min(0)
+          .max(20)
+          .optional()
+          .describe("Turns before and after each matched turn in view='around' (default 3)."),
+        maxChars: z
+          .number()
+          .int()
+          .min(500)
+          .max(512_000)
+          .optional()
+          .describe("Max transcript characters to return (default 5500 to fit inline under 8KB).")
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({
+      provider,
+      sessionId,
+      includeTranscript,
+      includeTurns,
+      view,
+      maxTurns,
+      fromTurn,
+      toTurn,
+      aroundQuery,
+      contextTurns,
+      maxChars
+    }) => {
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(`Catalog database not found at ${paths.catalogDbPath}.`);
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const detail = await getCatalogSessionDetail(paths.catalogDbPath, provider, sessionId);
+      if (!detail) {
+        return errorToolResult(`Session not found: ${provider}:${sessionId}`);
+      }
+
+      const linkedNotes = await listSessionNotes(paths.catalogDbPath, provider, sessionId);
+      const slice =
+        includeTranscript === false
+          ? undefined
+          : await readSessionTranscriptSlice({
+              panelHome: paths.panelHome,
+              antigravityHome: paths.antigravityHome,
+              provider,
+              sessionId,
+              transcriptRefsRaw: detail.transcriptRefsRaw,
+              view,
+              maxTurns,
+              fromTurn,
+              toTurn,
+              aroundQuery,
+              contextTurns,
+              maxChars: maxChars ?? MCP_GET_SESSION_DEFAULT_MAX_CHARS
+            });
+
+      return jsonToolResult({
+        session: detail.session,
+        transcriptKind: detail.transcriptKind,
+        linkedNotes: linkedNotes.map((n) => ({
+          ...n,
+          absPath: absFromRelMdPath(paths.panelHome, n.relMdPath)
+        })),
+        ...(slice
+          ? {
+              transcript: slice.transcript,
+              transcriptMeta: {
+                view: slice.view,
+                totalTurns: slice.totalTurns,
+                returnedTurns: slice.returnedTurns,
+                startTurn: slice.startTurn,
+                endTurn: slice.endTurn,
+                truncated: slice.truncated,
+                ...(slice.matchedTurnIndices ? { matchedTurnIndices: slice.matchedTurnIndices } : {})
+              },
+              ...(includeTurns ? { turns: slice.turns } : {})
+            }
+          : {})
+      });
+    }
+  );
+
+  server.registerTool(
+    "list_projects",
+    {
+      title: "List Indexed Projects",
+      description:
+        "List logical projects tracked by Agent Resume Panel along with aliases, paths, and session counts. Supports optional substring search and limit to keep output compact.",
+      inputSchema: {
+        search: z
+          .string()
+          .optional()
+          .describe("Optional case-insensitive substring filter on project alias, path, or ID."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Max projects to return (default 50)."),
+        includeHidden: z
+          .boolean()
+          .optional()
+          .describe("Legacy flag: when true and archiveScope is omitted, lists all projects ('all')."),
+        archiveScope: z
+          .enum(ARCHIVE_SCOPE_VALUES)
+          .optional()
+          .describe("Filter by panel project archive status: 'active' (default), 'archived', or 'all'.")
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ search, limit, includeHidden, archiveScope }) => {
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return jsonToolResult({ total: 0, returned: 0, hasMore: false, projects: [] });
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+      const effectiveScope: CatalogArchiveScope = archiveScope ?? (includeHidden ? "all" : "active");
+      let projects = await listProjects(paths.catalogDbPath, {
+        includeHidden: includeHidden ?? false,
+        archiveScope: effectiveScope
+      });
+      const kw = search?.trim().toLowerCase();
+      if (kw) {
+        projects = projects.filter((p) => {
+          const hay = [p.projectId, p.alias, p.localPath, p.portableKey]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase();
+          return hay.includes(kw);
+        });
+      }
+      const total = projects.length;
+      const cap = Math.max(1, Math.min(Math.floor(limit ?? 50), 200));
+      const sliced = projects.slice(0, cap);
+      return jsonToolResult({
+        total,
+        returned: sliced.length,
+        hasMore: sliced.length < total,
+        projects: sliced
+      });
+    }
+  );
+
+  async function resolveCatalogSessions(keys: Array<{ provider: AgentProvider; id: string }>) {
+    const matched = await findExistingCatalogSessionKeys(paths.catalogDbPath, keys);
+    const matchedSet = new Set(matched.map((item) => `${item.provider}:${item.id}`));
+    const notFound = keys
+      .filter((item) => !matchedSet.has(`${item.provider}:${item.id}`))
+      .map((item) => ({ provider: item.provider, sessionId: item.id }));
+    return { matched, notFound };
+  }
+
+  async function resolveCatalogNotes(ids: readonly string[]) {
+    const existingIds: string[] = [];
+    const notFound: string[] = [];
+    for (const id of ids) {
+      const note = await getNoteById(paths.catalogDbPath, id);
+      if (note) {
+        existingIds.push(note.noteId);
+      } else {
+        notFound.push(id);
+      }
+    }
+    return { existingIds, notFound };
+  }
+
+  async function runSessionArchiveMutation(
+    mode: "archive" | "unarchive",
+    input: {
+      provider?: AgentProvider;
+      sessionId?: string;
+      sessions?: Array<{ provider: AgentProvider; sessionId: string }>;
+    }
+  ) {
+    const collected = collectSessionTargets(input);
+    if (collected.error) {
+      return errorToolResult(collected.error);
+    }
+    if (!(await fileExists(paths.catalogDbPath))) {
+      return errorToolResult(
+        `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+      );
+    }
+    await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+    const { matched, notFound } = await resolveCatalogSessions(collected.keys);
+
+    const changedCount =
+      matched.length === 0
+        ? 0
+        : mode === "archive"
+          ? await archiveSessionsInCatalog(paths.catalogDbPath, matched)
+          : await unarchiveSessionsInCatalog(paths.catalogDbPath, matched);
+
+    if (matched.length > 0) {
+      await syncSearchIndexIfPresent(paths);
+    }
+
+    if (mode === "archive") {
+      return jsonToolResult({
+        archivedCount: changedCount,
+        matchedCount: matched.length,
+        notFound,
+        nativeHistoryDeleted: false
+      });
+    }
+    return jsonToolResult({
+      unarchivedCount: changedCount,
+      matchedCount: matched.length,
+      notFound
+    });
+  }
+
+  server.registerTool(
+    "archive_session",
+    {
+      title: "Archive Agent Sessions",
+      description:
+        "Hide one or more indexed sessions from recent session lists in Agent Resume Panel without deleting native agent transcripts or files.",
+      inputSchema: {
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Provider for single-session archive."),
+        sessionId: z.string().optional().describe("Session ID for single-session archive."),
+        sessions: z
+          .array(SessionTargetSchema)
+          .max(200)
+          .optional()
+          .describe("Batch of { provider, sessionId } pairs to archive (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => runSessionArchiveMutation("archive", input)
+  );
+
+  server.registerTool(
+    "unarchive_session",
+    {
+      title: "Unarchive Agent Sessions",
+      description:
+        "Restore one or more archived sessions back to active session lists (also restores their parent project if archived).",
+      inputSchema: {
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Provider for single-session restore."),
+        sessionId: z.string().optional().describe("Session ID for single-session restore."),
+        sessions: z
+          .array(SessionTargetSchema)
+          .max(200)
+          .optional()
+          .describe("Batch of { provider, sessionId } pairs to unarchive (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => runSessionArchiveMutation("unarchive", input)
+  );
+
+  server.registerTool(
+    "archive_project",
+    {
+      title: "Archive Indexed Project",
+      description:
+        "Archive an indexed project and its sessions in Agent Resume Panel without deleting any native history files. Automatically unarchives when a new session appears from the same project directory.",
+      inputSchema: {
+        projectId: z.string().optional().describe("Logical project ID (e.g. 'proj_...')."),
+        projectPath: z.string().optional().describe("Indexed project directory path.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => {
+      const target = resolveProjectTargetInput(input);
+      if (!target) {
+        return errorToolResult("Provide either projectId or projectPath.");
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const resolvedProjectId = await resolveIndexedProjectId(paths.catalogDbPath, target);
+      if (!resolvedProjectId) {
+        return errorToolResult(`Indexed project not found for '${target}'.`);
+      }
+
+      const result = await archiveProjectInCatalog(paths.catalogDbPath, resolvedProjectId);
+      await syncSearchIndexIfPresent(paths);
+
+      return jsonToolResult({
+        projectId: result.projectId,
+        archivedSessions: result.archivedSessions,
+        nativeHistoryDeleted: false,
+        autoUnarchiveOnNewSession: true
+      });
+    }
+  );
+
+  server.registerTool(
+    "unarchive_project",
+    {
+      title: "Unarchive Indexed Project",
+      description:
+        "Restore an archived project in Agent Resume Panel and optionally restore its archived sessions.",
+      inputSchema: {
+        projectId: z.string().optional().describe("Logical project ID (e.g. 'proj_...')."),
+        projectPath: z.string().optional().describe("Indexed project directory path."),
+        restoreSessions: z
+          .boolean()
+          .optional()
+          .describe("Also restore archived sessions under this project (default true).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => {
+      const target = resolveProjectTargetInput(input);
+      if (!target) {
+        return errorToolResult("Provide either projectId or projectPath.");
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const resolvedProjectId = await resolveIndexedProjectId(paths.catalogDbPath, target);
+      if (!resolvedProjectId) {
+        return errorToolResult(`Indexed project not found for '${target}'.`);
+      }
+
+      const restoreSessions = input.restoreSessions ?? true;
+      const result = await unarchiveProjectInCatalog(paths.catalogDbPath, resolvedProjectId, {
+        restoreSessions
+      });
+      await syncSearchIndexIfPresent(paths);
+
+      return jsonToolResult({
+        projectId: result.projectId,
+        unarchivedSessions: result.unarchivedSessions,
+        restoreSessions
+      });
+    }
+  );
+
+  server.registerTool(
+    "list_note_directories",
+    {
+      title: "List Note Directories",
+      description:
+        "List indexed note directories (project folders, session folders, and custom nested subdirectories) with archive state.",
+      inputSchema: {
+        scope: z
+          .enum(["all", "library", "project", "session"])
+          .optional()
+          .describe("Directory scope filter (default 'all')."),
+        relDir: z
+          .string()
+          .optional()
+          .describe("Filter to directories at or under a relative directory path under notes/."),
+        projectPath: z.string().optional().describe("Filter by project path."),
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Filter by session provider."),
+        sessionId: z.string().optional().describe("Filter by session ID."),
+        archiveScope: z
+          .enum(ARCHIVE_SCOPE_VALUES)
+          .optional()
+          .describe("Filter by directory archive status: 'active' (default), 'archived', or 'all'.")
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ scope, relDir, projectPath, provider, sessionId, archiveScope }) => {
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return jsonToolResult({ total: 0, directories: [] });
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      let dirs = await listAllNoteDirectories(paths.catalogDbPath);
+      if (dirs.length === 0) {
+        await reconcileNotesIndex(paths.catalogDbPath, paths.panelHome);
+        dirs = await listAllNoteDirectories(paths.catalogDbPath);
+      }
+
+      const effectiveScope: CatalogArchiveScope = archiveScope ?? "active";
+      if (effectiveScope === "active") {
+        dirs = dirs.filter((d) => d.archivedAtMs === undefined);
+      } else if (effectiveScope === "archived") {
+        dirs = dirs.filter((d) => d.archivedAtMs !== undefined);
+      }
+      if (scope && scope !== "all") {
+        dirs = dirs.filter((d) => d.scope === scope);
+      }
+      if (relDir?.trim()) {
+        let clean: string;
+        try {
+          clean = normalizeRelDir(relDir.trim());
+        } catch (error) {
+          return errorToolResult(error instanceof Error ? error.message : String(error));
+        }
+        dirs = dirs.filter((d) => d.relDir === clean || d.relDir.startsWith(`${clean}/`));
+      }
+      if (projectPath?.trim()) {
+        const target = projectPath.trim();
+        dirs = dirs.filter((d) => d.projectPath === target || d.projectPath?.startsWith(`${target}/`));
+      }
+      if (provider) {
+        dirs = dirs.filter((d) => d.provider === provider);
+      }
+      if (sessionId?.trim()) {
+        dirs = dirs.filter((d) => d.agentSessionId === sessionId.trim());
+      }
+
+      return jsonToolResult({ total: dirs.length, directories: dirs });
+    }
+  );
+
+  server.registerTool(
+    "create_note_directory",
+    {
+      title: "Create Note Directory",
+      description:
+        "Create a custom nested subdirectory inside library, a project note directory, a session note directory, or an existing directory. Auto-unarchives archived ancestor directories.",
+      inputSchema: {
+        name: z.string().min(1).describe("New folder name (single directory segment)."),
+        parentRelDir: z
+          .string()
+          .optional()
+          .describe("Existing parent relative directory under notes/ (e.g. 'library', 'library/specs')."),
+        scope: z
+          .enum(["library", "project", "session"])
+          .optional()
+          .describe("Owner scope when parentRelDir is omitted."),
+        projectPath: z.string().optional().describe("Project path when scope='project'."),
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
+        sessionId: z.string().optional().describe("Session ID when scope='session'."),
+        subPath: z.string().optional().describe("Optional nested subpath under the owner directory.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async ({ name, parentRelDir: parentRelInput, scope, projectPath, provider, sessionId, subPath }) => {
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+      const store = new NotesStore(paths.catalogDbPath, paths.panelHome);
+      await store.initialize();
+
+      const resolved = resolveNoteDirectoryInput({
+        relDir: parentRelInput,
+        scope,
+        projectPath,
+        provider,
+        sessionId,
+        subPath
+      });
+      if (resolved.error || !resolved.relDir) {
+        return errorToolResult(resolved.error ?? "Invalid parent directory.");
+      }
+
+      try {
+        const created = await store.createDirectory(
+          resolved.owner && !resolved.subPath ? resolved.owner : { relDir: resolved.relDir },
+          name
+        );
+        return jsonToolResult({ directory: created });
+      } catch (error) {
+        return errorToolResult(error instanceof Error ? error.message : String(error));
+      }
+    }
+  );
+
+  async function runNoteArchiveMutation(
+    mode: "archive" | "unarchive",
+    input: { noteId?: string; noteIds?: string[] }
+  ) {
+    const collected = collectNoteIdTargets(input);
+    if (collected.error) {
+      return errorToolResult(collected.error);
+    }
+    if (!(await fileExists(paths.catalogDbPath))) {
+      return errorToolResult(
+        `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+      );
+    }
+    await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+    const { existingIds, notFound } = await resolveCatalogNotes(collected.ids);
+
+    if (mode === "archive") {
+      if (existingIds.length > 0) {
+        await archiveNotes(paths.catalogDbPath, existingIds);
+        await syncSearchIndexIfPresent(paths);
+      }
+      return jsonToolResult({
+        archivedCount: existingIds.length,
+        notFound,
+        markdownFilesDeleted: false
+      });
+    }
+
+    let unarchivedDirs: string[] = [];
+    if (existingIds.length > 0) {
+      const res = await unarchiveNotesWithAncestors(paths.catalogDbPath, existingIds);
+      unarchivedDirs = res.unarchivedDirs;
+      await syncSearchIndexIfPresent(paths);
+    }
+    return jsonToolResult({
+      unarchivedCount: existingIds.length,
+      unarchivedDirectories: unarchivedDirs,
+      notFound
+    });
+  }
+
+  server.registerTool(
+    "archive_note",
+    {
+      title: "Archive Notes",
+      description:
+        "Archive one or more Markdown notes by noteId without deleting files on disk. Archived notes are excluded from default lists and search.",
+      inputSchema: {
+        noteId: z.string().optional().describe("Single note UUID to archive."),
+        noteIds: z.array(z.string()).max(200).optional().describe("Batch of note UUIDs to archive (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => runNoteArchiveMutation("archive", input)
+  );
+
+  server.registerTool(
+    "unarchive_note",
+    {
+      title: "Unarchive Notes",
+      description:
+        "Restore one or more archived notes back to active lists (also unarchives any archived ancestor note directories).",
+      inputSchema: {
+        noteId: z.string().optional().describe("Single note UUID to restore."),
+        noteIds: z.array(z.string()).max(200).optional().describe("Batch of note UUIDs to restore (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => runNoteArchiveMutation("unarchive", input)
+  );
+
+  server.registerTool(
+    "archive_note_directory",
+    {
+      title: "Archive Note Directory",
+      description:
+        "Archive a note directory (project folder, session folder, or custom subdirectory) along with its nested subdirectories and existing notes without deleting files on disk.",
+      inputSchema: {
+        relDir: z.string().optional().describe("Relative directory under notes/ (e.g. 'library/specs')."),
+        scope: z.enum(["library", "project", "session"]).optional().describe("Owner scope when relDir is omitted."),
+        projectPath: z.string().optional().describe("Project path when scope='project'."),
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
+        sessionId: z.string().optional().describe("Session ID when scope='session'."),
+        subPath: z.string().optional().describe("Optional nested subpath under the owner directory.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => {
+      const resolved = resolveNoteDirectoryInput(input);
+      if (resolved.error || !resolved.relDir) {
+        return errorToolResult(resolved.error ?? "Invalid note directory.");
+      }
+      if (!isArchivableRelDir(resolved.relDir)) {
+        return errorToolResult(`Directory '${resolved.relDir}' cannot be archived.`);
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const res = await archiveNoteDirectories(paths.catalogDbPath, [resolved.relDir]);
+      await syncSearchIndexIfPresent(paths);
+      return jsonToolResult({
+        relDir: resolved.relDir,
+        archivedDirectories: res.archivedDirs,
+        archivedNoteIds: res.archivedNoteIds,
+        markdownFilesDeleted: false
+      });
+    }
+  );
+
+  server.registerTool(
+    "unarchive_note_directory",
+    {
+      title: "Unarchive Note Directory",
+      description:
+        "Restore an archived note directory along with its archived ancestors, nested subdirectories, and archived notes inside it.",
+      inputSchema: {
+        relDir: z.string().optional().describe("Relative directory under notes/ (e.g. 'library/specs')."),
+        scope: z.enum(["library", "project", "session"]).optional().describe("Owner scope when relDir is omitted."),
+        projectPath: z.string().optional().describe("Project path when scope='project'."),
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
+        sessionId: z.string().optional().describe("Session ID when scope='session'."),
+        subPath: z.string().optional().describe("Optional nested subpath under the owner directory.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => {
+      const resolved = resolveNoteDirectoryInput(input);
+      if (resolved.error || !resolved.relDir) {
+        return errorToolResult(resolved.error ?? "Invalid note directory.");
+      }
+      if (!isArchivableRelDir(resolved.relDir)) {
+        return errorToolResult(`Directory '${resolved.relDir}' cannot be unarchived.`);
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const res = await unarchiveNoteDirectories(paths.catalogDbPath, [resolved.relDir]);
+      await syncSearchIndexIfPresent(paths);
+      return jsonToolResult({
+        relDir: resolved.relDir,
+        unarchivedDirectories: res.unarchivedDirs,
+        unarchivedNoteIds: res.unarchivedNoteIds
+      });
+    }
+  );
+
+  server.registerTool(
+    "set_session_gtd_status",
+    {
+      title: "Set Session GTD Status",
+      description:
+        "Assign a GTD status (inbox, next, waiting, someday, reference, done) to one or more CLI agent sessions without modifying native session transcripts. ACP chat sessions ('chat') are not supported.",
+      inputSchema: {
+        status: z.enum(GTD_STATUSES).describe("Target GTD status."),
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Provider for single-session update."),
+        sessionId: z.string().optional().describe("Session ID for single-session update."),
+        sessions: z
+          .array(SessionTargetSchema)
+          .max(200)
+          .optional()
+          .describe("Batch of { provider, sessionId } pairs to update (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ status, provider, sessionId, sessions }) => {
+      const collected = collectSessionTargets({ provider, sessionId, sessions });
+      if (collected.error) {
+        return errorToolResult(collected.error);
+      }
+      if (collected.keys.some((item) => item.provider === "chat")) {
+        return errorToolResult("ACP chat sessions ('chat') do not support GTD status tags.");
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const { matched, notFound } = await resolveCatalogSessions(collected.keys);
+
+      const updatedCount =
+        matched.length > 0 ? await setSessionsGtdStatus(paths.catalogDbPath, matched, status) : 0;
+      if (matched.length > 0) {
+        await syncSearchIndexIfPresent(paths);
+      }
+
+      return jsonToolResult({
+        status,
+        updatedCount,
+        matchedCount: matched.length,
+        notFound
+      });
+    }
+  );
+
+  server.registerTool(
+    "clear_session_gtd_status",
+    {
+      title: "Clear Session GTD Status",
+      description:
+        "Clear GTD status tags either on specific sessions ({ provider, sessionId } or sessions[]) or in bulk for all sessions with a given GTD status (e.g. status='done', optionally scoped to projectPath). Never deletes native sessions.",
+      inputSchema: {
+        status: z
+          .enum(GTD_STATUSES)
+          .optional()
+          .describe("Bulk-clear all sessions with this GTD status (e.g. 'done'). Mutually exclusive with session targets."),
+        projectPath: z
+          .string()
+          .optional()
+          .describe("Optional project directory filter when clearing by status."),
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Provider for single-session clear."),
+        sessionId: z.string().optional().describe("Session ID for single-session clear."),
+        sessions: z
+          .array(SessionTargetSchema)
+          .max(200)
+          .optional()
+          .describe("Batch of { provider, sessionId } pairs to clear (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ status, projectPath, provider, sessionId, sessions }) => {
+      const hasTargetInput =
+        provider !== undefined || sessionId !== undefined || (sessions !== undefined && sessions.length > 0);
+      if (status !== undefined && hasTargetInput) {
+        return errorToolResult(
+          "Provide either { status } (with optional projectPath) or { provider, sessionId } / sessions, not both."
+        );
+      }
+      if (status === undefined && projectPath?.trim()) {
+        return errorToolResult("projectPath can only be used together with status.");
+      }
+
+      if (status !== undefined) {
+        if (!(await fileExists(paths.catalogDbPath))) {
+          return errorToolResult(
+            `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+          );
+        }
+        await ensureExtensionCatalogSchema(paths.catalogDbPath);
+        const clearedCount = await clearSessionGtdByStatus(paths.catalogDbPath, status, projectPath);
+        if (clearedCount > 0) {
+          await syncSearchIndexIfPresent(paths);
+        }
+        return jsonToolResult({
+          mode: "byStatus",
+          status,
+          projectPath: projectPath?.trim() || null,
+          clearedCount
+        });
+      }
+
+      const collected = collectSessionTargets({ provider, sessionId, sessions });
+      if (collected.error) {
+        return errorToolResult(collected.error);
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const { matched, notFound } = await resolveCatalogSessions(collected.keys);
+
+      const clearedCount =
+        matched.length > 0 ? await clearSessionsGtdStatus(paths.catalogDbPath, matched) : 0;
+      if (clearedCount > 0) {
+        await syncSearchIndexIfPresent(paths);
+      }
+
+      return jsonToolResult({
+        mode: "targets",
+        clearedCount,
+        matchedCount: matched.length,
+        notFound
+      });
+    }
+  );
+
+  server.registerTool(
+    "set_note_gtd_status",
+    {
+      title: "Set Note GTD Status",
+      description:
+        "Assign a GTD status (inbox, next, waiting, someday, reference, done) to one or more Markdown notes by noteId without modifying note files on disk.",
+      inputSchema: {
+        status: z.enum(GTD_STATUSES).describe("Target GTD status."),
+        noteId: z.string().optional().describe("Single note UUID to update."),
+        noteIds: z.array(z.string()).max(200).optional().describe("Batch of note UUIDs to update (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ status, noteId, noteIds }) => {
+      const collected = collectNoteIdTargets({ noteId, noteIds });
+      if (collected.error) {
+        return errorToolResult(collected.error);
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const { existingIds, notFound } = await resolveCatalogNotes(collected.ids);
+
+      const updatedCount =
+        existingIds.length > 0 ? await setNotesGtdStatus(paths.catalogDbPath, existingIds, status) : 0;
+      if (existingIds.length > 0) {
+        await syncSearchIndexIfPresent(paths);
+      }
+
+      return jsonToolResult({
+        status,
+        updatedCount,
+        notFound
+      });
+    }
+  );
+
+  server.registerTool(
+    "clear_note_gtd_status",
+    {
+      title: "Clear Note GTD Status",
+      description:
+        "Clear GTD status tags either on specific notes (noteId / noteIds) or in bulk for all notes with a given GTD status (e.g. status='done'). Never modifies Markdown files on disk.",
+      inputSchema: {
+        status: z
+          .enum(GTD_STATUSES)
+          .optional()
+          .describe("Bulk-clear all notes with this GTD status (e.g. 'done'). Mutually exclusive with noteId/noteIds."),
+        noteId: z.string().optional().describe("Single note UUID to clear."),
+        noteIds: z.array(z.string()).max(200).optional().describe("Batch of note UUIDs to clear (up to 200).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ status, noteId, noteIds }) => {
+      const hasTargetInput = noteId !== undefined || (noteIds !== undefined && noteIds.length > 0);
+      if (status !== undefined && hasTargetInput) {
+        return errorToolResult("Provide either { status } or noteId / noteIds, not both.");
+      }
+
+      if (status !== undefined) {
+        if (!(await fileExists(paths.catalogDbPath))) {
+          return errorToolResult(
+            `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+          );
+        }
+        await ensureExtensionCatalogSchema(paths.catalogDbPath);
+        const clearedCount = await clearNotesGtdByStatus(paths.catalogDbPath, status);
+        if (clearedCount > 0) {
+          await syncSearchIndexIfPresent(paths);
+        }
+        return jsonToolResult({
+          mode: "byStatus",
+          status,
+          clearedCount
+        });
+      }
+
+      const collected = collectNoteIdTargets({ noteId, noteIds });
+      if (collected.error) {
+        return errorToolResult(collected.error);
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      const { existingIds, notFound } = await resolveCatalogNotes(collected.ids);
+
+      const clearedCount =
+        existingIds.length > 0 ? await clearNotesGtdStatus(paths.catalogDbPath, existingIds) : 0;
+      if (clearedCount > 0) {
+        await syncSearchIndexIfPresent(paths);
+      }
+
+      return jsonToolResult({
+        mode: "targets",
+        clearedCount,
+        matchedCount: existingIds.length,
+        notFound
+      });
+    }
+  );
+
+  return server;
+}

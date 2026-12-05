@@ -5,28 +5,47 @@ import { t } from "../i18n";
 import { GtdStatus } from "../catalog/gtd";
 import {
   CatalogProjectGroupSummary,
+  queryArchivedProjects,
+  queryArchivedProjectSessionsPage,
   queryProjectGroupSummaries,
   queryProjectSessionsPage,
-  queryRecentSessionsPage
+  queryRecentSessionsPage,
+  queryStandaloneArchivedSessionsPage,
+  SessionKindFilter
 } from "../catalog/query";
 import { isFavoriteProject } from "../favorites/projectFavorites";
+import { buildProjectFilterScope, matchesProjectScope, ProjectFilterScope } from "../filter/projectFilter";
 import { LlmOutputLanguage } from "../llm/languages";
 import { formatProjectLabel, pickProjectDisplayPath, projectGroupKey } from "../projects/projectAliases";
-import type { HerdrSessionMatch } from "../herdr/types";
+import { formatRuntimeStatusBadge, formatRuntimeStatusTooltip } from "../status/format";
+import type { SessionRuntimeStatus } from "../status/types";
 import { relativeTime } from "../util/relativeTime";
 import { ProjectSessionSortMode, projectTreeItemId, sortSessionsForProject } from "./projectSessionSort";
 import { DEFAULT_SECTION_ORDER, SectionKind } from "./sectionOrder";
 import { agentIconPath, fallbackProviderCodicon } from "../icons/agentIcons";
 
-type RootNode = RecentRootNode | FavoritesRootNode | ProjectsRootNode | WarningNode | EmptyNode;
+type RootNode =
+  | RecentRootNode
+  | CurrentProjectRootNode
+  | FavoritesRootNode
+  | ProjectsRootNode
+  | ArchivedRootNode
+  | WarningNode
+  | EmptyNode;
 export type TreeNode =
   | RootNode
   | ProjectNode
   | SessionNode
   | ShowMoreRecentNode
   | ShowMoreProjectsNode
-  | ShowMoreProjectSessionsNode;
-type SectionRootNode = RecentRootNode | FavoritesRootNode | ProjectsRootNode;
+  | ShowMoreProjectSessionsNode
+  | ShowMoreArchivedNode;
+type SectionRootNode =
+  | RecentRootNode
+  | CurrentProjectRootNode
+  | FavoritesRootNode
+  | ProjectsRootNode
+  | ArchivedRootNode;
 
 const recentInitialLimit = 10;
 const recentLimitStep = 10;
@@ -34,10 +53,16 @@ const projectsInitialLimit = 25;
 const projectsLimitStep = 25;
 const projectSessionsInitialLimit = 20;
 const projectSessionsLimitStep = 20;
+const archivedInitialLimit = 20;
+const archivedLimitStep = 20;
 const MESSAGE_COUNT_THRESHOLD = 10;
 
 interface RecentRootNode {
   kind: "recentRoot";
+}
+
+interface CurrentProjectRootNode {
+  kind: "currentProjectRoot";
 }
 
 interface FavoritesRootNode {
@@ -48,6 +73,10 @@ interface ProjectsRootNode {
   kind: "projectsRoot";
 }
 
+interface ArchivedRootNode {
+  kind: "archivedRoot";
+}
+
 interface WarningNode {
   kind: "warning";
   message: string;
@@ -55,6 +84,8 @@ interface WarningNode {
 
 interface EmptyNode {
   kind: "empty";
+  message?: string;
+  description?: string;
 }
 
 interface ShowMoreRecentNode {
@@ -73,7 +104,12 @@ interface ShowMoreProjectSessionsNode {
   remaining: number;
 }
 
-interface ProjectNode {
+interface ShowMoreArchivedNode {
+  kind: "showMoreArchived";
+  remaining: number;
+}
+
+export interface ProjectNode {
   kind: "project";
   projectPath: string;
   projectId?: string;
@@ -81,10 +117,12 @@ interface ProjectNode {
   sessionCount?: number;
   candidatePaths?: string[];
   sessions: AgentSession[];
+  childProjects?: ProjectNode[];
   favorited?: boolean;
+  archived?: boolean;
 }
 
-interface SessionNode {
+export interface SessionNode {
   kind: "session";
   session: AgentSession;
   showProjectName?: boolean;
@@ -99,16 +137,19 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private sectionOrder: SectionKind[] = [...DEFAULT_SECTION_ORDER];
   private recentVisibleCount = recentInitialLimit;
   private projectsVisibleCount = projectsInitialLimit;
+  private archivedVisibleCount = archivedInitialLimit;
   private projectSessionVisibleCounts = new Map<string, number>();
   private catalogConfig?: {
     dbPath: string;
-    maxCap: number;
     outputLanguage?: LlmOutputLanguage;
   };
   private cachedRecentSessions: AgentSession[] = [];
   private cachedRecentTotal = 0;
+  private cachedArchivedTotal = 0;
   private cachedProjectGroups: CatalogProjectGroupSummary[] = [];
   private cachedProjectSessions = new Map<string, AgentSession[]>();
+  private cachedArchivedProjectSessions = new Map<string, AgentSession[]>();
+  private cachedArchivedStandaloneSessions: AgentSession[] = [];
   private summaryOverrides = new Map<string, string>();
   private projectSessionSortMode: (projectPath: string) => ProjectSessionSortMode = () => "updatedDesc";
   private projectAliasResolver: (projectPath: string) => string | undefined = () => undefined;
@@ -116,7 +157,10 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private gtdRawStatusResolver: (session: AgentSession) => GtdStatus | undefined = () => undefined;
   private hasSessionNoteResolver: (session: AgentSession) => boolean = () => false;
   private hasProjectNoteResolver: (projectPath: string) => boolean = () => false;
-  private herdrMatchResolver: (session: AgentSession) => HerdrSessionMatch | undefined = () => undefined;
+  private runtimeStatusResolver: (session: AgentSession) => SessionRuntimeStatus | undefined = () => undefined;
+  private projectFilter?: ProjectFilterScope;
+  private workspaceRoots: string[] = [];
+  private sessionKindFilter: SessionKindFilter = "all";
 
   constructor(private readonly extensionUri?: vscode.Uri) {}
 
@@ -150,8 +194,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     this.onDidChangeTreeDataEmitter.fire();
   }
 
-  setHerdrMatchResolver(resolver: (session: AgentSession) => HerdrSessionMatch | undefined): void {
-    this.herdrMatchResolver = resolver;
+  setRuntimeStatusResolver(resolver: (session: AgentSession) => SessionRuntimeStatus | undefined): void {
+    this.runtimeStatusResolver = resolver;
     this.onDidChangeTreeDataEmitter.fire();
   }
 
@@ -169,7 +213,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       projectDisplayName: (projectPath) => this.getProjectDisplayName(projectPath),
       gtdStatusResolver: (session) => this.gtdStatusResolver(session),
       hasSessionNoteResolver: (session) => this.hasSessionNoteResolver(session),
-      herdrMatchResolver: (session) => this.herdrMatchResolver(session),
+      runtimeStatusResolver: (session) => this.runtimeStatusResolver(session),
       extensionUri: this.extensionUri
     };
   }
@@ -184,21 +228,91 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
 
   setCatalogSource(config: {
     dbPath: string;
-    maxCap: number;
     outputLanguage?: LlmOutputLanguage;
     warnings?: string[];
   }): void {
     this.catalogConfig = {
       dbPath: config.dbPath,
-      maxCap: config.maxCap,
       outputLanguage: config.outputLanguage
     };
     this.warnings = config.warnings ?? [];
     this.recentVisibleCount = recentInitialLimit;
     this.projectsVisibleCount = projectsInitialLimit;
+    this.archivedVisibleCount = archivedInitialLimit;
     this.projectSessionVisibleCounts.clear();
     this.cachedProjectSessions.clear();
+    this.cachedArchivedProjectSessions.clear();
+    this.cachedArchivedStandaloneSessions = [];
     this.onDidChangeTreeDataEmitter.fire();
+  }
+
+  setProjectFilter(filter?: ProjectFilterScope): void {
+    this.projectFilter = filter;
+    this.recentVisibleCount = recentInitialLimit;
+    this.projectsVisibleCount = projectsInitialLimit;
+    this.archivedVisibleCount = archivedInitialLimit;
+    this.projectSessionVisibleCounts.clear();
+    this.cachedProjectSessions.clear();
+    this.cachedArchivedProjectSessions.clear();
+    this.cachedArchivedStandaloneSessions = [];
+    this.onDidChangeTreeDataEmitter.fire();
+  }
+
+  setWorkspaceRoots(roots: string[]): void {
+    this.workspaceRoots = roots.map((r) => r.trim()).filter(Boolean);
+    this.onDidChangeTreeDataEmitter.fire();
+  }
+
+  setSessionKindFilter(filter: SessionKindFilter): void {
+    if (this.sessionKindFilter === filter) {
+      return;
+    }
+    this.sessionKindFilter = filter;
+    this.recentVisibleCount = recentInitialLimit;
+    this.projectsVisibleCount = projectsInitialLimit;
+    this.archivedVisibleCount = archivedInitialLimit;
+    this.projectSessionVisibleCounts.clear();
+    this.cachedProjectSessions.clear();
+    this.cachedArchivedProjectSessions.clear();
+    this.cachedArchivedStandaloneSessions = [];
+    this.onDidChangeTreeDataEmitter.fire();
+  }
+
+  getSessionKindFilter(): SessionKindFilter {
+    return this.sessionKindFilter;
+  }
+
+  private emptyFilterMessage(): string | undefined {
+    if (this.projectFilter) {
+      if (this.sessionKindFilter === "acp") {
+        return t("tree.currentProjectFilter.emptyAcp");
+      }
+      return t("tree.currentProjectFilter.emptySessions");
+    }
+    if (this.sessionKindFilter === "acp") {
+      return t("tree.sessionKindFilter.emptyAcp");
+    }
+    if (this.sessionKindFilter === "cli") {
+      return t("tree.sessionKindFilter.emptyCli");
+    }
+    return undefined;
+  }
+
+  private filteredMemorySessions(includeArchived = false): AgentSession[] {
+    const base = includeArchived
+      ? this.sessions.filter((session) => Boolean(session.panelArchived))
+      : this.sessions.filter((session) => !session.panelArchived);
+    const kindFiltered =
+      this.sessionKindFilter === "acp"
+        ? base.filter((session) => session.provider === "chat")
+        : this.sessionKindFilter === "cli"
+          ? base.filter((session) => session.provider !== "chat")
+          : base;
+    if (!this.projectFilter) {
+      return kindFiltered;
+    }
+    const filter = this.projectFilter;
+    return kindFiltered.filter((session) => matchesProjectScope(session.projectPath, filter));
   }
 
   setData(sessions: AgentSession[], warnings: string[]): void {
@@ -207,8 +321,11 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     this.warnings = warnings;
     this.recentVisibleCount = recentInitialLimit;
     this.projectsVisibleCount = projectsInitialLimit;
+    this.archivedVisibleCount = archivedInitialLimit;
     this.projectSessionVisibleCounts.clear();
     this.cachedProjectSessions.clear();
+    this.cachedArchivedProjectSessions.clear();
+    this.cachedArchivedStandaloneSessions = [];
     this.onDidChangeTreeDataEmitter.fire();
   }
   setFavoriteProjects(projectPaths: string[]): void {
@@ -252,7 +369,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
         return node.sessions;
       }
       const key = node.groupKey ?? projectTreeItemId(node.projectPath);
-      return this.cachedProjectSessions.get(key) ?? [];
+      return (node.archived ? this.cachedArchivedProjectSessions.get(key) : this.cachedProjectSessions.get(key)) ?? [];
     }
     if (isSessionNode(node)) {
       return [node.session];
@@ -270,48 +387,116 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     if (!this.catalogConfig) {
       return node.sessions;
     }
-    const page = await queryProjectSessionsPage(this.catalogConfig.dbPath, {
-      projectPath: node.projectPath,
-      projectId: node.projectId,
-      candidatePaths: node.candidatePaths,
-      sortMode: this.projectSessionSortMode(node.projectPath),
-      limit,
-      offset: 0,
-      outputLanguage: this.catalogConfig.outputLanguage
-    });
+    const page = node.archived
+      ? await queryArchivedProjectSessionsPage(this.catalogConfig.dbPath, {
+          projectPath: node.projectPath,
+          projectId: node.projectId,
+          candidatePaths: node.candidatePaths,
+          sortMode: this.projectSessionSortMode(node.projectPath),
+          limit,
+          offset: 0,
+          outputLanguage: this.catalogConfig.outputLanguage
+        })
+      : await queryProjectSessionsPage(this.catalogConfig.dbPath, {
+          projectPath: node.projectPath,
+          projectId: node.projectId,
+          candidatePaths: node.candidatePaths,
+          sortMode: this.projectSessionSortMode(node.projectPath),
+          limit,
+          offset: 0,
+          outputLanguage: this.catalogConfig.outputLanguage
+        });
     return page.sessions.map((s) => this.applySummaryOverride(s));
   }
+  getSessionDisplayDetails(session: AgentSession): {
+    label: string;
+    description: string;
+    tooltip: string;
+    gtdStatusLabel?: string;
+    hasNote: boolean;
+    runtimeStatus?: SessionRuntimeStatus;
+  } {
+    const item = buildSessionTreeItem(session, this.getSessionTreeItemOptions(false));
+    const tooltipText =
+      typeof item.tooltip === "string"
+        ? item.tooltip
+        : item.tooltip instanceof vscode.MarkdownString
+          ? item.tooltip.value
+          : "";
+    return {
+      label: typeof item.label === "string" ? item.label : session.title,
+      description: typeof item.description === "string" ? item.description : "",
+      tooltip: tooltipText,
+      gtdStatusLabel: this.gtdStatusResolver(session),
+      hasNote: this.hasSessionNoteResolver(session),
+      runtimeStatus: this.runtimeStatusResolver(session)
+    };
+  }
+
+  getProjectTooltipText(projectPath: string): string {
+    return buildProjectTooltip(
+      projectPath,
+      this.projectAliasResolver(projectPath),
+      this.hasProjectNoteResolver(projectPath)
+    );
+  }
+
   getTreeItem(element: TreeNode): vscode.TreeItem {
     switch (element.kind) {
       case "recentRoot":
         return rootItem(t("tree.recentSessions"), "clock", element.kind);
+      case "currentProjectRoot":
+        return rootItem(t("tree.currentProjects"), "folder-opened", element.kind);
       case "favoritesRoot":
         return rootItem(t("tree.favoriteProjects"), "star-full", element.kind);
       case "projectsRoot":
         return rootItem(t("tree.projects"), "folder-library", element.kind);
+      case "archivedRoot":
+        return rootItem(t("tree.archived"), "archive", element.kind, undefined, vscode.TreeItemCollapsibleState.Collapsed);
       case "warning": {
         const item = new vscode.TreeItem(element.message, vscode.TreeItemCollapsibleState.None);
         item.iconPath = new vscode.ThemeIcon("warning");
         return item;
       }
       case "empty": {
-        const item = new vscode.TreeItem(t("tree.noSessionsFound"), vscode.TreeItemCollapsibleState.None);
-        item.description = t("tree.noSessionsFoundDescription");
-        item.iconPath = new vscode.ThemeIcon("info");
+        const item = new vscode.TreeItem(
+          element.message ?? t("tree.noSessionsFound"),
+          vscode.TreeItemCollapsibleState.None
+        );
+        const description = element.message ? element.description : t("tree.noSessionsFoundDescription");
+        if (description) {
+          item.description = description;
+        }
+        item.iconPath = new vscode.ThemeIcon(element.message ? "filter" : "info");
         return item;
       }
       case "project": {
         const alias = this.projectAliasResolver(element.projectPath);
+        const collapsibleState =
+          element.childProjects && element.childProjects.length > 0
+            ? vscode.TreeItemCollapsibleState.Expanded
+            : vscode.TreeItemCollapsibleState.Collapsed;
         const item = new vscode.TreeItem(
           this.getProjectDisplayName(element.projectPath),
-          vscode.TreeItemCollapsibleState.Collapsed
+          collapsibleState
         );
         const count = element.sessionCount ?? element.sessions.length;
         item.description = `${count}`;
         item.tooltip = buildProjectTooltip(element.projectPath, alias, this.hasProjectNoteResolver(element.projectPath));
-        item.id = projectTreeItemId(element.projectPath);
-        item.iconPath = new vscode.ThemeIcon(element.favorited ? "star-full" : "folder");
-        item.contextValue = element.favorited ? "agentResume.project.favorited" : "agentResume.project";
+        const isCurrent = Boolean(element.groupKey?.startsWith("current:"));
+        item.id = element.archived
+          ? `agentResume.project.archived:${element.projectId ?? projectTreeItemId(element.projectPath)}`
+          : isCurrent
+            ? `agentResume.project.current:${element.projectId ?? projectTreeItemId(element.projectPath)}`
+            : projectTreeItemId(element.projectPath);
+        item.iconPath = new vscode.ThemeIcon(
+          element.archived ? "archive" : element.favorited ? "star-full" : "folder"
+        );
+        item.contextValue = element.archived
+          ? "agentResume.project.archived"
+          : element.favorited
+            ? "agentResume.project.favorited"
+            : "agentResume.project";
         return item;
       }
       case "session":
@@ -322,6 +507,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
         return showMoreItem(element.remaining, "agentResume.showMoreProjects");
       case "showMoreProjectSessions":
         return showMoreItem(element.remaining, "agentResume.showMoreProjectSessions", [element.projectKey]);
+      case "showMoreArchived":
+        return showMoreItem(element.remaining, "agentResume.showMoreArchived");
     }
   }
 
@@ -331,7 +518,11 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       if (this.warnings.length) {
         roots.push(...this.warnings.map((message) => ({ kind: "warning" as const, message })));
       }
-      roots.push(...this.sectionOrder.map((kind) => ({ kind })));
+      const visibleSections =
+        this.workspaceRoots.length > 0
+          ? this.sectionOrder
+          : this.sectionOrder.filter((kind) => kind !== "currentProjectRoot");
+      roots.push(...visibleSections.map((kind) => ({ kind })));
       return roots;
     }
 
@@ -339,27 +530,66 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       return this.getCatalogChildren(element);
     }
 
+    const memorySessions = this.filteredMemorySessions();
+    const memoryFavorites = this.projectFilter
+      ? this.favoriteProjects.filter((favoritePath) => matchesProjectScope(favoritePath, this.projectFilter!))
+      : this.favoriteProjects;
+
     if (element.kind === "recentRoot") {
-      const visibleSessions: TreeNode[] = this.sessions
+      if (memorySessions.length === 0) {
+        const emptyMsg = this.emptyFilterMessage();
+        if (emptyMsg) {
+          return [{ kind: "empty", message: emptyMsg }];
+        }
+      }
+      const visibleSessions: TreeNode[] = memorySessions
         .slice(0, this.recentVisibleCount)
         .map((session) => ({
           kind: "session" as const,
           session: this.applySummaryOverride(session),
           showProjectName: true
         } satisfies SessionNode));
-      const remaining = Math.max(0, this.sessions.length - visibleSessions.length);
+      const remaining = Math.max(0, memorySessions.length - visibleSessions.length);
       if (remaining > 0) {
         visibleSessions.push({ kind: "showMoreRecent", remaining });
       }
       return visibleSessions;
     }
 
+    if (element.kind === "currentProjectRoot") {
+      const allActive = this.sessions.filter((session) => !session.panelArchived);
+      const filteredGroups = buildProjectList(memorySessions, this.favoriteProjects);
+      const groups =
+        this.sessionKindFilter === "all"
+          ? filteredGroups
+          : mergeCurrentProjectGroups(
+              buildProjectList(allActive, this.favoriteProjects),
+              filteredGroups,
+              (group) => ({ ...group, sessions: [] })
+            );
+      return collectCurrentProjectNodes(
+        this.workspaceRoots,
+        groups,
+        this.favoriteProjects,
+        (group, scope) =>
+          matchesProjectScope(group.projectPath, scope) ||
+          group.sessions.some((s) => matchesProjectScope(s.projectPath, scope)),
+        (group) => ({
+          kind: "project",
+          projectPath: group.projectPath,
+          groupKey: `current:${projectTreeItemId(group.projectPath)}`,
+          sessions: group.sessions,
+          favorited: group.favorited
+        })
+      );
+    }
+
     if (element.kind === "favoritesRoot") {
-      return buildFavoriteProjectNodes(this.favoriteProjects, this.sessions);
+      return buildFavoriteProjectNodes(memoryFavorites, memorySessions);
     }
 
     if (element.kind === "projectsRoot") {
-      const allProjects = groupByProject(this.sessions, new Set(this.favoriteProjects));
+      const allProjects = groupByProject(memorySessions, new Set(memoryFavorites));
       const visibleProjects: TreeNode[] = allProjects.slice(0, this.projectsVisibleCount);
       const remaining = Math.max(0, allProjects.length - visibleProjects.length);
       if (remaining > 0) {
@@ -368,14 +598,40 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       return visibleProjects;
     }
 
+    if (element.kind === "archivedRoot") {
+      const archivedSessions = this.filteredMemorySessions(true);
+      if (archivedSessions.length === 0) {
+        return [{
+          kind: "empty",
+          message: t("tree.noArchivedItems"),
+          description: t("tree.noArchivedItemsDescription")
+        }];
+      }
+      const visible: TreeNode[] = archivedSessions
+        .slice(0, this.archivedVisibleCount)
+        .map((session) => ({
+          kind: "session" as const,
+          session: this.applySummaryOverride(session),
+          showProjectName: true
+        }));
+      const remaining = Math.max(0, archivedSessions.length - visible.length);
+      if (remaining > 0) {
+        visible.push({ kind: "showMoreArchived", remaining });
+      }
+      return visible;
+    }
+
     if (element.kind === "project") {
       const key = element.groupKey ?? projectTreeItemId(element.projectPath);
       const limit = this.projectSessionVisibleCounts.get(key) ?? projectSessionsInitialLimit;
       const sorted = sortSessionsForProject(element.sessions, this.projectSessionSortMode(element.projectPath));
-      const visible: TreeNode[] = sorted
-        .slice(0, limit)
-        .map((session) => ({ kind: "session" as const, session: this.applySummaryOverride(session) }));
-      const remaining = Math.max(0, sorted.length - visible.length);
+      const visible: TreeNode[] = [
+        ...(element.childProjects ?? []),
+        ...sorted
+          .slice(0, limit)
+          .map((session) => ({ kind: "session" as const, session: this.applySummaryOverride(session) }))
+      ];
+      const remaining = Math.max(0, sorted.length - Math.min(limit, sorted.length));
       if (remaining > 0) {
         visible.push({ kind: "showMoreProjectSessions", projectKey: key, remaining });
       }
@@ -389,7 +645,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   }
 
   showMoreRecent(): void {
-    const maxTotal = this.catalogConfig ? this.cachedRecentTotal : this.sessions.length;
+    const maxTotal = this.catalogConfig ? this.cachedRecentTotal : this.filteredMemorySessions().length;
     this.recentVisibleCount = Math.min(maxTotal, this.recentVisibleCount + recentLimitStep);
     this.onDidChangeTreeDataEmitter.fire();
   }
@@ -406,6 +662,30 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     const current = this.projectSessionVisibleCounts.get(projectKey) ?? projectSessionsInitialLimit;
     this.projectSessionVisibleCounts.set(projectKey, current + projectSessionsLimitStep);
     this.onDidChangeTreeDataEmitter.fire();
+  }
+
+  showMoreArchived(): void {
+    const maxTotal = this.catalogConfig
+      ? this.cachedArchivedTotal
+      : this.filteredMemorySessions(true).length;
+    this.archivedVisibleCount = Math.min(maxTotal, this.archivedVisibleCount + archivedLimitStep);
+    this.onDidChangeTreeDataEmitter.fire();
+  }
+
+  getArchivedSessions(): AgentSession[] {
+    if (!this.catalogConfig) {
+      return this.filteredMemorySessions(true);
+    }
+    const seen = new Map<string, AgentSession>();
+    for (const s of this.cachedArchivedStandaloneSessions) {
+      seen.set(`${s.provider}:${s.id}`, this.applySummaryOverride(s));
+    }
+    for (const list of this.cachedArchivedProjectSessions.values()) {
+      for (const s of list) {
+        seen.set(`${s.provider}:${s.id}`, this.applySummaryOverride(s));
+      }
+    }
+    return [...seen.values()];
   }
 
   getSessions(): AgentSession[] {
@@ -450,11 +730,18 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       const page = await queryRecentSessionsPage(cfg.dbPath, {
         limit: this.recentVisibleCount,
         offset: 0,
-        maxCap: cfg.maxCap,
-        outputLanguage: cfg.outputLanguage
+        outputLanguage: cfg.outputLanguage,
+        projectFilter: this.projectFilter,
+        sessionKindFilter: this.sessionKindFilter
       });
       this.cachedRecentSessions = page.sessions;
       this.cachedRecentTotal = page.total;
+      if (page.sessions.length === 0) {
+        const emptyMsg = this.emptyFilterMessage();
+        if (emptyMsg) {
+          return [{ kind: "empty", message: emptyMsg }];
+        }
+      }
       const visibleSessions: TreeNode[] = page.sessions.map((session) => ({
         kind: "session" as const,
         session: this.applySummaryOverride(session),
@@ -467,13 +754,69 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       return visibleSessions;
     }
 
+    if (element.kind === "currentProjectRoot") {
+      const filteredGroups = await queryProjectGroupSummaries(
+        cfg.dbPath,
+        this.favoriteProjects,
+        undefined,
+        this.sessionKindFilter
+      );
+      const groups =
+        this.sessionKindFilter === "all"
+          ? filteredGroups
+          : mergeCurrentProjectGroups(
+              await queryProjectGroupSummaries(cfg.dbPath, this.favoriteProjects, undefined, "all"),
+              filteredGroups,
+              (group) => ({ ...group, sessionCount: 0 })
+            );
+      return collectCurrentProjectNodes(
+        this.workspaceRoots,
+        groups,
+        this.favoriteProjects,
+        (group, scope) =>
+          matchesProjectScope(group.projectPath, scope) ||
+          group.candidatePaths.some((candidate) => matchesProjectScope(candidate, scope)),
+        (group) => ({
+          kind: "project",
+          projectPath: group.projectPath,
+          projectId: group.projectId,
+          groupKey: `current:${group.groupKey}`,
+          sessionCount: group.sessionCount,
+          candidatePaths: group.candidatePaths,
+          sessions: [],
+          favorited: group.favorited
+        })
+      );
+    }
+
     if (element.kind === "favoritesRoot" || element.kind === "projectsRoot") {
-      this.cachedProjectGroups = await queryProjectGroupSummaries(cfg.dbPath, this.favoriteProjects);
+      const [projectGroups, archivedProjects] = await Promise.all([
+        queryProjectGroupSummaries(
+          cfg.dbPath,
+          this.favoriteProjects,
+          this.projectFilter,
+          this.sessionKindFilter
+        ),
+        element.kind === "favoritesRoot"
+          ? queryArchivedProjects(cfg.dbPath, this.projectFilter, this.sessionKindFilter)
+          : Promise.resolve([])
+      ]);
+      this.cachedProjectGroups = projectGroups;
       if (element.kind === "favoritesRoot") {
         const withSessions = this.cachedProjectGroups.filter((g) => g.favorited);
-        const emptyFavorites = this.favoriteProjects
+        const scopedFavorites = this.projectFilter
+          ? this.favoriteProjects.filter((favoritePath) => matchesProjectScope(favoritePath, this.projectFilter!))
+          : this.favoriteProjects;
+        const isArchivedFavorite = (favoritePath: string): boolean =>
+          archivedProjects.some(
+            (ap) =>
+              isFavoriteProject([favoritePath], ap.projectPath) ||
+              ap.candidatePaths.some((candidate) => isFavoriteProject([favoritePath], candidate))
+          );
+        const emptyFavorites = scopedFavorites
           .filter(
             (favoritePath) =>
+              !isArchivedFavorite(favoritePath) &&
               !withSessions.some(
                 (g) =>
                   isFavoriteProject([favoritePath], g.projectPath) ||
@@ -520,24 +863,89 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       return visible;
     }
 
+    if (element.kind === "archivedRoot") {
+      const [archivedProjects, standalonePage] = await Promise.all([
+        queryArchivedProjects(cfg.dbPath, this.projectFilter, this.sessionKindFilter),
+        queryStandaloneArchivedSessionsPage(cfg.dbPath, {
+          limit: this.archivedVisibleCount,
+          offset: 0,
+          outputLanguage: cfg.outputLanguage,
+          projectFilter: this.projectFilter,
+          sessionKindFilter: this.sessionKindFilter
+        })
+      ]);
+      this.cachedArchivedStandaloneSessions = standalonePage.sessions;
+      this.cachedArchivedTotal = standalonePage.total;
+
+      if (archivedProjects.length === 0 && standalonePage.sessions.length === 0) {
+        return [{
+          kind: "empty",
+          message: t("tree.noArchivedItems"),
+          description: t("tree.noArchivedItemsDescription")
+        }];
+      }
+
+      const nodes: TreeNode[] = [
+        ...archivedProjects.map((ap) => ({
+          kind: "project" as const,
+          projectPath: ap.projectPath,
+          projectId: ap.projectId,
+          groupKey: `archived:${ap.groupKey}`,
+          sessionCount: ap.sessionCount,
+          candidatePaths: ap.candidatePaths,
+          sessions: [] as AgentSession[],
+          archived: true
+        })),
+        ...standalonePage.sessions.map((session) => ({
+          kind: "session" as const,
+          session: this.applySummaryOverride(session),
+          showProjectName: true
+        }))
+      ];
+      const remaining = Math.max(0, standalonePage.total - standalonePage.sessions.length);
+      if (remaining > 0) {
+        nodes.push({ kind: "showMoreArchived", remaining });
+      }
+      return nodes;
+    }
+
     if (element.kind === "project") {
       const key = element.groupKey ?? projectTreeItemId(element.projectPath);
       const limit = this.projectSessionVisibleCounts.get(key) ?? projectSessionsInitialLimit;
-      const page = await queryProjectSessionsPage(cfg.dbPath, {
-        projectPath: element.projectPath,
-        projectId: element.projectId,
-        candidatePaths: element.candidatePaths,
-        sortMode: this.projectSessionSortMode(element.projectPath),
-        limit,
-        offset: 0,
-        outputLanguage: cfg.outputLanguage
-      });
-      this.cachedProjectSessions.set(key, page.sessions);
-      const children: TreeNode[] = page.sessions.map((session) => ({
-        kind: "session" as const,
-        session: this.applySummaryOverride(session)
-      }));
-      const remaining = Math.max(0, page.total - children.length);
+      const page = element.archived
+        ? await queryArchivedProjectSessionsPage(cfg.dbPath, {
+            projectPath: element.projectPath,
+            projectId: element.projectId,
+            candidatePaths: element.candidatePaths,
+            sortMode: this.projectSessionSortMode(element.projectPath),
+            limit,
+            offset: 0,
+            outputLanguage: cfg.outputLanguage,
+            sessionKindFilter: this.sessionKindFilter
+          })
+        : await queryProjectSessionsPage(cfg.dbPath, {
+            projectPath: element.projectPath,
+            projectId: element.projectId,
+            candidatePaths: element.candidatePaths,
+            sortMode: this.projectSessionSortMode(element.projectPath),
+            limit,
+            offset: 0,
+            outputLanguage: cfg.outputLanguage,
+            sessionKindFilter: this.sessionKindFilter
+          });
+      if (element.archived) {
+        this.cachedArchivedProjectSessions.set(key, page.sessions);
+      } else {
+        this.cachedProjectSessions.set(key, page.sessions);
+      }
+      const children: TreeNode[] = [
+        ...(element.childProjects ?? []),
+        ...page.sessions.map((session) => ({
+          kind: "session" as const,
+          session: this.applySummaryOverride(session)
+        }))
+      ];
+      const remaining = Math.max(0, page.total - page.sessions.length);
       if (remaining > 0) {
         children.push({ kind: "showMoreProjectSessions", projectKey: key, remaining });
       }
@@ -548,8 +956,14 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   }
 }
 
-function rootItem(label: string, icon: string, id: string, description?: string): vscode.TreeItem {
-  const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.Expanded);
+function rootItem(
+  label: string,
+  icon: string,
+  id: string,
+  description?: string,
+  collapsibleState: vscode.TreeItemCollapsibleState = vscode.TreeItemCollapsibleState.Expanded
+): vscode.TreeItem {
+  const item = new vscode.TreeItem(label, collapsibleState);
   item.id = id;
   item.description = description;
   item.iconPath = new vscode.ThemeIcon(icon);
@@ -557,7 +971,13 @@ function rootItem(label: string, icon: string, id: string, description?: string)
 }
 
 export function isSectionRoot(node: TreeNode): node is SectionRootNode {
-  return node.kind === "recentRoot" || node.kind === "favoritesRoot" || node.kind === "projectsRoot";
+  return (
+    node.kind === "recentRoot" ||
+    node.kind === "currentProjectRoot" ||
+    node.kind === "favoritesRoot" ||
+    node.kind === "projectsRoot" ||
+    node.kind === "archivedRoot"
+  );
 }
 
 export interface SessionTreeItemOptions {
@@ -565,7 +985,7 @@ export interface SessionTreeItemOptions {
   projectDisplayName?: (projectPath: string) => string;
   gtdStatusResolver?: (session: AgentSession) => string | undefined;
   hasSessionNoteResolver?: (session: AgentSession) => boolean;
-  herdrMatchResolver?: (session: AgentSession) => HerdrSessionMatch | undefined;
+  runtimeStatusResolver?: (session: AgentSession) => SessionRuntimeStatus | undefined;
   extensionUri?: vscode.Uri;
 }
 
@@ -574,16 +994,18 @@ export function buildSessionTreeItem(session: AgentSession, options: SessionTree
   const projectDisplayName = options.projectDisplayName ?? basenameOrPath;
   const gtdStatus = options.gtdStatusResolver?.(session);
   const hasNote = options.hasSessionNoteResolver?.(session) ?? false;
-  const herdrMatch = options.herdrMatchResolver?.(session);
+  const runtimeStatus = options.runtimeStatusResolver?.(session);
 
   const item = new vscode.TreeItem(
     sessionLabel(session, showProjectName, projectDisplayName),
     vscode.TreeItemCollapsibleState.None
   );
-  item.description = sessionDescription(session, hasNote, herdrMatch);
-  item.tooltip = buildSessionTooltip(session, gtdStatus, hasNote, herdrMatch);
+  item.description = sessionDescription(session, hasNote, runtimeStatus);
+  item.tooltip = buildSessionTooltip(session, gtdStatus, hasNote, runtimeStatus);
   item.iconPath = agentIconPath(options.extensionUri, session.provider, session.acpProvider);
-  item.contextValue = `agentResume.session.${session.provider}`;
+  item.contextValue = session.panelArchived
+    ? `agentResume.session.archived.${session.provider}`
+    : `agentResume.session.${session.provider}`;
   item.command = {
     command: session.provider === "chat" ? "agentResume.openChatSession" : "agentResume.openSession",
     title: session.provider === "chat" ? t("tree.commandOpenAcpChat") : t("tree.commandResumeSession"),
@@ -592,36 +1014,21 @@ export function buildSessionTreeItem(session: AgentSession, options: SessionTree
   return item;
 }
 
-function formatHerdrBadge(match: HerdrSessionMatch): string {
-  if (match.kind === "live") {
-    if (match.agentState === "blocked" || match.agentState === "error") {
-      return t("tree.herdrNeedsYou");
-    }
-    if (match.agentState === "working") {
-      return t("tree.herdrWorking");
-    }
-    if (match.agentState === "done") {
-      return t("tree.herdrDone");
-    }
-    return t("tree.herdrLive");
-  }
-  return t("tree.herdrRecorded");
-}
-
 function sessionDescription(
   session: AgentSession,
   hasNote = false,
-  herdrMatch?: HerdrSessionMatch
+  runtimeStatus?: SessionRuntimeStatus
 ): string {
   const provider = providerLabel(session.provider);
   const time =
     session.provider === "chat" && session.acpProvider
       ? t("tree.descriptionAcp", session.acpProvider, relativeTime(session.updatedAt))
       : t("tree.descriptionProvider", provider, relativeTime(session.updatedAt));
-  const parts = [time];
-  if (herdrMatch) {
-    parts.push(formatHerdrBadge(herdrMatch));
+  const parts: string[] = [];
+  if (runtimeStatus) {
+    parts.push(formatRuntimeStatusBadge(runtimeStatus));
   }
+  parts.push(time);
   if (hasNote) {
     parts.push(t("tree.hasNote"));
   }
@@ -665,28 +1072,17 @@ function buildProjectTooltip(projectPath: string, alias?: string, hasNote = fals
   return lines.join("\n");
 }
 
-function formatHerdrTooltip(match: HerdrSessionMatch): string {
-  const details = [
-    match.kind === "live" ? "live" : match.kind === "finished" ? "finished" : "recorded",
-    match.address,
-    match.spaceName ? `space:${match.spaceName}` : undefined,
-    match.kind === "live" && match.agentState ? match.agentState : undefined,
-    match.statusMsg ? match.statusMsg.slice(0, 80) : undefined
-  ].filter(Boolean);
-  return t("tree.tooltipHerdr", details.join(" · "));
-}
-
 function buildSessionTooltip(
   session: AgentSession,
   gtdStatus?: string,
   hasNote = false,
-  herdrMatch?: HerdrSessionMatch
+  runtimeStatus?: SessionRuntimeStatus
 ): string | vscode.MarkdownString {
   const lines = [
     formatTitleWithMessageCount(session),
     t("tree.tooltipProvider", providerLabel(session.provider)),
     session.acpProvider ? t("tree.tooltipAcpAgent", session.acpProvider) : undefined,
-    herdrMatch ? formatHerdrTooltip(herdrMatch) : undefined,
+    runtimeStatus ? formatRuntimeStatusTooltip(runtimeStatus) : undefined,
     gtdStatus ? t("tree.tooltipGtdStatus", gtdStatus) : undefined,
     hasNote ? t("tree.tooltipHasNote") : undefined,
     t("tree.tooltipProject", session.projectPath),
@@ -732,17 +1128,26 @@ interface ProjectGroup {
 }
 
 export function buildProjectList(sessions: AgentSession[], favoriteProjects: string[] = []): ProjectGroup[] {
-  const byGroup = groupSessionsByProject(sessions);
+  // One folder can yield several logical groups (same projectPath, different projectId). Merge by
+  // display path: the tree renders one node per folder and keys its item id by that path, so two
+  // nodes for one folder collide ("Element with id agentResume.project:<path> is already registered").
+  const byPath = new Map<string, AgentSession[]>();
+  for (const projectSessions of groupSessionsByProject(sessions).values()) {
+    const projectPath = pickProjectDisplayPath(projectSessions);
+    const bucket = byPath.get(projectPath);
+    if (bucket) {
+      bucket.push(...projectSessions);
+    } else {
+      byPath.set(projectPath, [...projectSessions]);
+    }
+  }
 
-  return [...byGroup.values()]
-    .map((projectSessions) => {
-      const projectPath = pickProjectDisplayPath(projectSessions);
-      return {
-        projectPath,
-        sessions: projectSessions.sort((a, b) => b.updatedAt - a.updatedAt),
-        favorited: isFavoriteAmong(favoriteProjects, projectPath, projectSessions)
-      };
-    })
+  return [...byPath.entries()]
+    .map(([projectPath, projectSessions]) => ({
+      projectPath,
+      sessions: projectSessions.sort((a, b) => b.updatedAt - a.updatedAt),
+      favorited: isFavoriteAmong(favoriteProjects, projectPath, projectSessions)
+    }))
     .sort((a, b) => latest(b.sessions) - latest(a.sessions) || a.projectPath.localeCompare(b.projectPath));
 }
 
@@ -767,6 +1172,124 @@ function groupSessionsByProject(sessions: AgentSession[]): Map<string, AgentSess
     byGroup.set(key, bucket);
   }
   return byGroup;
+}
+
+const CASE_INSENSITIVE_PATH = process.platform === "win32" || process.platform === "darwin";
+
+function normalizeComparePath(dir: string): string {
+  const resolved = path.resolve(dir);
+  const fsRoot = path.parse(resolved).root;
+  const trimmed = resolved !== fsRoot && resolved.endsWith(path.sep) ? resolved.slice(0, -1) : resolved;
+  return CASE_INSENSITIVE_PATH ? trimmed.toLowerCase() : trimmed;
+}
+
+function isStrictAncestorPath(ancestorPath: string, descendantPath: string): boolean {
+  const normAncestor = normalizeComparePath(ancestorPath);
+  const normDescendant = normalizeComparePath(descendantPath);
+  if (normAncestor === normDescendant) {
+    return false;
+  }
+  const prefix = normAncestor.endsWith(path.sep) ? normAncestor : `${normAncestor}${path.sep}`;
+  return normDescendant.startsWith(prefix);
+}
+
+function nestProjectNodesByPath(nodes: ProjectNode[]): ProjectNode[] {
+  if (nodes.length <= 1) {
+    return nodes;
+  }
+  const byNormPath = new Map<string, ProjectNode>();
+  for (const node of nodes) {
+    node.childProjects = [];
+    byNormPath.set(normalizeComparePath(node.projectPath), node);
+  }
+  const roots: ProjectNode[] = [];
+  for (const node of nodes) {
+    let nearestParent: ProjectNode | undefined;
+    let bestLen = -1;
+    for (const candidate of nodes) {
+      if (candidate === node) {
+        continue;
+      }
+      if (isStrictAncestorPath(candidate.projectPath, node.projectPath)) {
+        const len = normalizeComparePath(candidate.projectPath).length;
+        if (len > bestLen) {
+          bestLen = len;
+          nearestParent = candidate;
+        }
+      }
+    }
+    if (nearestParent) {
+      nearestParent.childProjects!.push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+  return roots;
+}
+
+function mergeCurrentProjectGroups<T extends { projectPath: string }>(
+  allGroups: T[],
+  filteredGroups: T[],
+  withZeroCount: (group: T) => T
+): T[] {
+  const seen = new Set(filteredGroups.map((group) => normalizeComparePath(group.projectPath)));
+  const zeroGroups = allGroups
+    .filter((group) => !seen.has(normalizeComparePath(group.projectPath)))
+    .map(withZeroCount);
+  return [...filteredGroups, ...zeroGroups];
+}
+
+function collectCurrentProjectNodes<T extends { projectPath: string }>(
+  workspaceRoots: string[],
+  groups: T[],
+  favoritePaths: string[],
+  matches: (group: T, scope: ProjectFilterScope) => boolean,
+  toNode: (group: T) => ProjectNode
+): ProjectNode[] {
+  if (!workspaceRoots.length) {
+    return [];
+  }
+  const collected: ProjectNode[] = [];
+  const seenPaths = new Set<string>();
+  for (const rawRoot of workspaceRoots) {
+    const scope = buildProjectFilterScope([rawRoot]);
+    const matched = groups.filter((group) => matches(group, scope));
+    const resolvedRoot = path.resolve(rawRoot);
+    const normRoot = normalizeComparePath(resolvedRoot);
+    if (matched.length > 0) {
+      const hasExactRoot = matched.some((group) => normalizeComparePath(group.projectPath) === normRoot);
+      if (!hasExactRoot && matched.length > 1 && !seenPaths.has(normRoot)) {
+        seenPaths.add(normRoot);
+        collected.push({
+          kind: "project",
+          projectPath: resolvedRoot,
+          groupKey: `current:${projectTreeItemId(resolvedRoot)}`,
+          sessionCount: 0,
+          sessions: [],
+          favorited: isFavoriteProject(favoritePaths, resolvedRoot)
+        });
+      }
+      for (const group of matched) {
+        const norm = normalizeComparePath(group.projectPath);
+        if (seenPaths.has(norm)) {
+          continue;
+        }
+        seenPaths.add(norm);
+        collected.push(toNode(group));
+      }
+    } else if (!seenPaths.has(normRoot)) {
+      seenPaths.add(normRoot);
+      collected.push({
+        kind: "project",
+        projectPath: resolvedRoot,
+        groupKey: `current:${projectTreeItemId(resolvedRoot)}`,
+        sessionCount: 0,
+        sessions: [],
+        favorited: isFavoriteProject(favoritePaths, resolvedRoot)
+      });
+    }
+  }
+  return nestProjectNodesByPath(collected);
 }
 
 function buildFavoriteProjectNodes(favoritePaths: string[], sessions: AgentSession[]): ProjectNode[] {
@@ -842,6 +1365,9 @@ export function providerLabel(provider: AgentSession["provider"]): string {
   }
   if (provider === "cursor-ide") {
     return "cursor ide";
+  }
+  if (provider === "alma") {
+    return "alma";
   }
   return "claude";
 }

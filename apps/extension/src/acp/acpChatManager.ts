@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import type { AcpStatusTracker } from "../status/acpStatusTracker";
 import { AcpChatPanel } from "./acpChatPanel";
 import { AcpSessionRecord } from "./types";
 
@@ -9,7 +10,8 @@ export class AcpChatManager {
 
   constructor(
     private readonly context: vscode.ExtensionContext,
-    private readonly reloadTree: () => Promise<void>
+    private readonly reloadTree: () => Promise<void>,
+    private readonly statusTracker?: AcpStatusTracker
   ) {
     activeAcpChatManager = this;
   }
@@ -21,9 +23,15 @@ export class AcpChatManager {
       return;
     }
 
-    const panel = new AcpChatPanel(this.context, record, this.reloadTree, () => {
-      this.panels.delete(record.id);
-    }, options);
+    const panel = new AcpChatPanel(
+      this.context,
+      record,
+      this.reloadTree,
+      () => {
+        this.panels.delete(record.id);
+      },
+      { ...options, statusTracker: this.statusTracker }
+    );
     this.panels.set(record.id, panel);
   }
 
@@ -40,13 +48,22 @@ export class AcpChatManager {
       () => {
         this.panels.delete(record.id);
       },
-      { existingPanel: panel }
+      { existingPanel: panel, statusTracker: this.statusTracker }
     );
     this.panels.set(record.id, chatPanel);
   }
 
   hasPanel(id: string): boolean {
     return this.panels.has(id);
+  }
+
+  revealPanel(id: string): boolean {
+    const existing = this.panels.get(id);
+    if (!existing) {
+      return false;
+    }
+    existing.reveal();
+    return true;
   }
 
   refreshAllPanels(): void {

@@ -1,0 +1,625 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import {
+  catalogDbPath,
+  ensureExtensionCatalogSchema,
+  newNoteId,
+  noteRelMdPath,
+  reconcileProjectsFromSessions,
+  runSqlite,
+  searchIndexDbPath,
+  setNoteGtdStatus,
+  setSessionGtdStatus,
+  upsertNoteRecord,
+  writeNewNoteFile
+} from "@agent-resume/core";
+import { createAgentResumeMcpServer } from "../dist/index.js";
+
+function parseToolJson(result) {
+  assert.equal(result.isError, undefined);
+  assert.ok(Array.isArray(result.content) && result.content.length > 0);
+  return JSON.parse(result.content[0].text);
+}
+
+test("MCP server queries notes, sessions, projects, and unified search", async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "agent-resume-mcp-test-"));
+  const panelHome = path.join(tmpRoot, "panel-home");
+  const dbPath = catalogDbPath(panelHome);
+  const idxPath = searchIndexDbPath(panelHome);
+
+  try {
+    await ensureExtensionCatalogSchema(dbPath);
+
+    const projectDir = path.join(tmpRoot, "demo-project");
+    const transcriptFile = path.join(tmpRoot, "codex-session.jsonl");
+    await fs.writeFile(
+      transcriptFile,
+      [
+        JSON.stringify({
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "How do we expose notes via MCP?" }]
+          }
+        }),
+        JSON.stringify({
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: "Build a standalone stdio CLI package in packages/mcp." }]
+          }
+        })
+      ].join("\n"),
+      "utf8"
+    );
+
+    const refsJson = JSON.stringify({ kind: "jsonl", paths: [transcriptFile] }).replaceAll("'", "''");
+    const transcriptFile2 = path.join(tmpRoot, "codex-session-2.jsonl");
+    await fs.writeFile(
+      transcriptFile2,
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "Discuss follow-up archive cleanup workflow." }]
+        }
+      }),
+      "utf8"
+    );
+    const refsJson2 = JSON.stringify({ kind: "jsonl", paths: [transcriptFile2] }).replaceAll("'", "''");
+    await runSqlite(
+      dbPath,
+      `INSERT INTO sessions (
+         provider, agent_session_id, title, project_path, updated_at_ms,
+         archived, message_count, model, branch, source, hidden,
+         transcript_kind, transcript_refs, session_summary, native_project_path
+       ) VALUES (
+         'codex', 'sess-123', 'MCP Architecture Discussion', '${projectDir.replaceAll("'", "''")}', 1700000000000,
+         0, 2, 'gpt-5', 'main', 'cli', 0,
+         'jsonl', '${refsJson}', 'Discussed standalone MCP CLI package.', '${projectDir.replaceAll("'", "''")}'
+       ), (
+         'codex', 'sess-456', 'Follow-up MCP Archive Discussion', '${projectDir.replaceAll("'", "''")}', 1700000001000,
+         0, 1, 'gpt-5', 'main', 'cli', 0,
+         'jsonl', '${refsJson2}', 'Discussed non-destructive session archiving.', '${projectDir.replaceAll("'", "''")}'
+       );`
+    );
+    await reconcileProjectsFromSessions(dbPath);
+    await setSessionGtdStatus(dbPath, "codex", "sess-123", "next");
+
+    const noteId = newNoteId();
+    const owner = { scope: "session", provider: "codex", sessionId: "sess-123", projectPath: projectDir };
+    const filename = "2026-11-28-mcp-plan.md";
+    const created = await writeNewNoteFile({
+      panelHome,
+      owner,
+      filename,
+      noteId,
+      body: "# MCP Implementation Notes\n\nExpose list_notes and list_sessions tools."
+    });
+    await upsertNoteRecord(dbPath, {
+      noteId,
+      scope: "session",
+      provider: "codex",
+      agentSessionId: "sess-123",
+      projectPath: projectDir,
+      filename,
+      relDir: path.dirname(noteRelMdPath(owner, filename)),
+      relMdPath: noteRelMdPath(owner, filename),
+      title: "MCP Implementation Notes",
+      contentPreview: "Expose list_notes and list_sessions tools.",
+      createdAtMs: 1700000001000,
+      updatedAtMs: 1700000002000
+    });
+    await setNoteGtdStatus(dbPath, noteId, "inbox");
+
+    const server = createAgentResumeMcpServer({
+      panelHome,
+      catalogDbPath: dbPath,
+      searchIndexDbPath: idxPath,
+      antigravityHome: path.join(tmpRoot, "agy"),
+      opencodeHome: path.join(tmpRoot, "opencode")
+    });
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const listedTools = await client.listTools();
+      const toolNames = listedTools.tools.map((t) => t.name).sort();
+      assert.deepEqual(toolNames, [
+        "archive_note",
+        "archive_note_directory",
+        "archive_project",
+        "archive_session",
+        "clear_note_gtd_status",
+        "clear_session_gtd_status",
+        "create_note_directory",
+        "get_session",
+        "list_note_directories",
+        "list_notes",
+        "list_projects",
+        "list_sessions",
+        "read_note",
+        "search_agent_resume",
+        "set_note_gtd_status",
+        "set_session_gtd_status",
+        "unarchive_note",
+        "unarchive_note_directory",
+        "unarchive_project",
+        "unarchive_session"
+      ]);
+
+      const notesRes = parseToolJson(
+        await client.callTool({ name: "list_notes", arguments: { scope: "all", gtdStatus: "inbox" } })
+      );
+      assert.equal(notesRes.total, 1);
+      assert.equal(notesRes.notes[0].noteId, noteId);
+      assert.equal(notesRes.notes[0].absPath, created.absPath);
+
+      const noteReadRes = parseToolJson(
+        await client.callTool({ name: "read_note", arguments: { noteId } })
+      );
+      assert.match(noteReadRes.body, /Expose list_notes and list_sessions tools/);
+
+      const sessionsRes = parseToolJson(
+        await client.callTool({
+          name: "list_sessions",
+          arguments: { provider: "codex", gtdStatus: "next", search: "Architecture" }
+        })
+      );
+      assert.equal(sessionsRes.total, 1);
+      assert.equal(sessionsRes.sessions[0].id, "sess-123");
+      assert.equal(sessionsRes.sessions[0].gtdStatus, "next");
+
+      const sessionDetailRes = parseToolJson(
+        await client.callTool({
+          name: "get_session",
+          arguments: { provider: "codex", sessionId: "sess-123" }
+        })
+      );
+      assert.equal(sessionDetailRes.linkedNotes.length, 1);
+      assert.match(sessionDetailRes.transcript, /standalone stdio CLI package/);
+
+      const searchRes = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "standalone stdio" }
+        })
+      );
+      assert.equal(searchRes.mode, "merged");
+      assert.equal(searchRes.total, 1);
+      assert.equal(searchRes.items[0].id, "sess-123");
+
+      // Explicit mode="columns" still supported when needed
+      const columnsSearchRes = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "standalone stdio", mode: "columns" }
+        })
+      );
+      assert.equal(columnsSearchRes.sessions.total, 1);
+      assert.equal(columnsSearchRes.sessions.items[0].id, "sess-123");
+
+      // Archive single session + verify active/archived scopes and search index sync
+      const archiveSessionRes = parseToolJson(
+        await client.callTool({
+          name: "archive_session",
+          arguments: { provider: "codex", sessionId: "sess-123" }
+        })
+      );
+      assert.equal(archiveSessionRes.archivedCount, 1);
+      assert.equal(archiveSessionRes.matchedCount, 1);
+      assert.equal(archiveSessionRes.nativeHistoryDeleted, false);
+
+      const activeAfterArchive = parseToolJson(
+        await client.callTool({ name: "list_sessions", arguments: { provider: "codex" } })
+      );
+      assert.equal(activeAfterArchive.total, 1);
+      assert.equal(activeAfterArchive.sessions[0].id, "sess-456");
+
+      const archivedList = parseToolJson(
+        await client.callTool({
+          name: "list_sessions",
+          arguments: { provider: "codex", archiveScope: "archived" }
+        })
+      );
+      assert.equal(archivedList.total, 1);
+      assert.equal(archivedList.sessions[0].id, "sess-123");
+      assert.equal(archivedList.sessions[0].panelArchived, true);
+
+      const searchAfterArchive = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "standalone stdio" }
+        })
+      );
+      assert.equal(searchAfterArchive.total, 0);
+
+      // Transcript file must remain intact on disk
+      const transcriptText = await fs.readFile(transcriptFile, "utf8");
+      assert.match(transcriptText, /standalone stdio CLI package/);
+
+      // Unarchive single session
+      const unarchiveSessionRes = parseToolJson(
+        await client.callTool({
+          name: "unarchive_session",
+          arguments: { provider: "codex", sessionId: "sess-123" }
+        })
+      );
+      assert.equal(unarchiveSessionRes.unarchivedCount, 1);
+
+      const searchAfterUnarchive = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "standalone stdio" }
+        })
+      );
+      assert.equal(searchAfterUnarchive.total, 1);
+
+      // Archive project & validate restoreSessions: false vs true + unknown project error
+      const unknownProjRes = await client.callTool({
+        name: "archive_project",
+        arguments: { projectId: "proj_does_not_exist" }
+      });
+      assert.equal(unknownProjRes.isError, true);
+
+      const archiveProjRes = parseToolJson(
+        await client.callTool({
+          name: "archive_project",
+          arguments: { projectPath: projectDir }
+        })
+      );
+      assert.ok(typeof archiveProjRes.projectId === "string" && archiveProjRes.projectId.length > 0);
+      assert.equal(archiveProjRes.archivedSessions, 2);
+      assert.equal(archiveProjRes.nativeHistoryDeleted, false);
+
+      const activeProjects = parseToolJson(
+        await client.callTool({ name: "list_projects", arguments: { archiveScope: "active" } })
+      );
+      assert.equal(activeProjects.total, 0);
+
+      const archivedProjects = parseToolJson(
+        await client.callTool({ name: "list_projects", arguments: { archiveScope: "archived" } })
+      );
+      assert.equal(archivedProjects.total, 1);
+      assert.equal(archivedProjects.projects[0].sessionCount, 2);
+
+      const restoreProjectOnly = parseToolJson(
+        await client.callTool({
+          name: "unarchive_project",
+          arguments: { projectId: archiveProjRes.projectId, restoreSessions: false }
+        })
+      );
+      assert.equal(restoreProjectOnly.unarchivedSessions, 0);
+      const stillArchivedSessions = parseToolJson(
+        await client.callTool({
+          name: "list_sessions",
+          arguments: { archiveScope: "archived" }
+        })
+      );
+      assert.equal(stillArchivedSessions.total, 2);
+
+      // Re-archive project then unarchive with default restoreSessions=true
+      await client.callTool({
+        name: "archive_project",
+        arguments: { projectId: archiveProjRes.projectId }
+      });
+      const restoreAll = parseToolJson(
+        await client.callTool({
+          name: "unarchive_project",
+          arguments: { projectId: archiveProjRes.projectId }
+        })
+      );
+      assert.equal(restoreAll.unarchivedSessions, 2);
+      assert.equal(restoreAll.restoreSessions, true);
+      const restoredActive = parseToolJson(
+        await client.callTool({ name: "list_sessions", arguments: { archiveScope: "active" } })
+      );
+      assert.equal(restoredActive.total, 2);
+
+      // Note directories & note/directory archiving via MCP
+      const createdDirRes = parseToolJson(
+        await client.callTool({
+          name: "create_note_directory",
+          arguments: { scope: "library", name: "Specs" }
+        })
+      );
+      assert.equal(createdDirRes.directory.relDir, "library/Specs");
+
+      const listDirsRes = parseToolJson(
+        await client.callTool({
+          name: "list_note_directories",
+          arguments: { scope: "library" }
+        })
+      );
+      assert.ok(listDirsRes.directories.some((d) => d.relDir === "library/Specs"));
+
+      const archNoteRes = parseToolJson(
+        await client.callTool({
+          name: "archive_note",
+          arguments: { noteId }
+        })
+      );
+      assert.equal(archNoteRes.archivedCount, 1);
+
+      const activeNotesAfterArch = parseToolJson(
+        await client.callTool({ name: "list_notes", arguments: { scope: "all" } })
+      );
+      assert.equal(activeNotesAfterArch.total, 0);
+
+      const archivedNotesAfterArch = parseToolJson(
+        await client.callTool({
+          name: "list_notes",
+          arguments: { scope: "all", archiveScope: "archived" }
+        })
+      );
+      assert.equal(archivedNotesAfterArch.total, 1);
+
+      const searchAfterNoteArch = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "Implementation Notes", types: ["note"] }
+        })
+      );
+      assert.equal(searchAfterNoteArch.total, 0);
+
+      const unarchNoteRes = parseToolJson(
+        await client.callTool({
+          name: "unarchive_note",
+          arguments: { noteId }
+        })
+      );
+      assert.equal(unarchNoteRes.unarchivedCount, 1);
+
+      const archDirRes = parseToolJson(
+        await client.callTool({
+          name: "archive_note_directory",
+          arguments: { relDir: "library/Specs" }
+        })
+      );
+      assert.deepEqual(archDirRes.archivedDirectories, ["library/Specs"]);
+
+      const archivedDirs = parseToolJson(
+        await client.callTool({
+          name: "list_note_directories",
+          arguments: { archiveScope: "archived" }
+        })
+      );
+      assert.ok(archivedDirs.directories.some((d) => d.relDir === "library/Specs"));
+
+      const unarchDirRes = parseToolJson(
+        await client.callTool({
+          name: "unarchive_note_directory",
+          arguments: { relDir: "library/Specs" }
+        })
+      );
+      assert.deepEqual(unarchDirRes.unarchivedDirectories, ["library/Specs"]);
+
+      // GTD write tools for sessions & notes (set, clear targets, clear by status, ACP rejection)
+      const acpGtdErr = await client.callTool({
+        name: "set_session_gtd_status",
+        arguments: { provider: "chat", sessionId: "acp-1", status: "next" }
+      });
+      assert.equal(acpGtdErr.isError, true);
+
+      const setSessDoneRes = parseToolJson(
+        await client.callTool({
+          name: "set_session_gtd_status",
+          arguments: {
+            status: "done",
+            sessions: [
+              { provider: "codex", sessionId: "sess-456" },
+              { provider: "codex", sessionId: "missing-sess" }
+            ]
+          }
+        })
+      );
+      assert.equal(setSessDoneRes.status, "done");
+      assert.equal(setSessDoneRes.updatedCount, 1);
+      assert.equal(setSessDoneRes.matchedCount, 1);
+      assert.deepEqual(setSessDoneRes.notFound, [{ provider: "codex", sessionId: "missing-sess" }]);
+
+      const searchDoneSessions = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "", types: ["session"], gtdStatus: "done" }
+        })
+      );
+      assert.equal(searchDoneSessions.total, 1);
+      assert.equal(searchDoneSessions.items[0].id, "sess-456");
+
+      const clearDoneByStatusRes = parseToolJson(
+        await client.callTool({
+          name: "clear_session_gtd_status",
+          arguments: { status: "done", projectPath: projectDir }
+        })
+      );
+      assert.equal(clearDoneByStatusRes.mode, "byStatus");
+      assert.equal(clearDoneByStatusRes.clearedCount, 1);
+
+      const searchDoneAfterClear = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "", types: ["session"], gtdStatus: "done" }
+        })
+      );
+      assert.equal(searchDoneAfterClear.total, 0);
+
+      const setNoteDoneRes = parseToolJson(
+        await client.callTool({
+          name: "set_note_gtd_status",
+          arguments: { noteId, status: "done" }
+        })
+      );
+      assert.equal(setNoteDoneRes.updatedCount, 1);
+
+      const listedDoneNotes = parseToolJson(
+        await client.callTool({ name: "list_notes", arguments: { scope: "all", gtdStatus: "done" } })
+      );
+      assert.equal(listedDoneNotes.total, 1);
+
+      const clearNoteDoneRes = parseToolJson(
+        await client.callTool({
+          name: "clear_note_gtd_status",
+          arguments: { status: "done" }
+        })
+      );
+      assert.equal(clearNoteDoneRes.mode, "byStatus");
+      assert.equal(clearNoteDoneRes.clearedCount, 1);
+
+      const resetNoteInboxRes = parseToolJson(
+        await client.callTool({
+          name: "set_note_gtd_status",
+          arguments: { noteId, status: "inbox" }
+        })
+      );
+      assert.equal(resetNoteInboxRes.updatedCount, 1);
+
+      // Also verify target-based clear for session & note
+      await client.callTool({
+        name: "set_session_gtd_status",
+        arguments: { provider: "codex", sessionId: "sess-456", status: "waiting" }
+      });
+      const clearTargetSessRes = parseToolJson(
+        await client.callTool({
+          name: "clear_session_gtd_status",
+          arguments: { provider: "codex", sessionId: "sess-456" }
+        })
+      );
+      assert.equal(clearTargetSessRes.mode, "targets");
+      assert.equal(clearTargetSessRes.clearedCount, 1);
+
+      const clearTargetNoteRes = parseToolJson(
+        await client.callTool({
+          name: "clear_note_gtd_status",
+          arguments: { noteId }
+        })
+      );
+      assert.equal(clearTargetNoteRes.mode, "targets");
+      assert.equal(clearTargetNoteRes.clearedCount, 1);
+
+      await client.callTool({
+        name: "set_note_gtd_status",
+        arguments: { noteId, status: "inbox" }
+      });
+
+      // Upgraded search_agent_resume: multi-query RRF, merged mode, filters, any-tagged, and compact JSON
+      const rawSearchToolRes = await client.callTool({
+        name: "search_agent_resume",
+        arguments: {
+          queries: ["standalone stdio", "nonexistent-alias"],
+          mode: "merged",
+          providers: ["codex"],
+          gtdStatus: "any-tagged",
+          since: "2023-01-01",
+          refresh: true
+        }
+      });
+      assert.ok(!rawSearchToolRes.content[0].text.includes("\n  "), "MCP JSON response should be compact");
+      const mergedRes = parseToolJson(rawSearchToolRes);
+      assert.equal(mergedRes.mode, "merged");
+      assert.equal(mergedRes.total, 1);
+      assert.equal(mergedRes.items[0].id, "sess-123");
+      assert.ok(mergedRes.items[0].lastAssistantSnippet?.includes("standalone stdio CLI package"));
+      assert.ok(typeof mergedRes.lastSyncedAt === "string");
+
+      // Upgraded get_session: default head view omits duplicate turns; includeTurns=true returns turns
+      const headDetail = parseToolJson(
+        await client.callTool({
+          name: "get_session",
+          arguments: { provider: "codex", sessionId: "sess-123", maxTurns: 1 }
+        })
+      );
+      assert.equal(headDetail.transcriptMeta.view, "head");
+      assert.equal(headDetail.transcriptMeta.totalTurns, 2);
+      assert.equal(headDetail.transcriptMeta.returnedTurns, 1);
+      assert.equal(headDetail.turns, undefined);
+      assert.match(headDetail.transcript, /\[Turn #1 \| user\]/);
+
+      const tailDetail = parseToolJson(
+        await client.callTool({
+          name: "get_session",
+          arguments: { provider: "codex", sessionId: "sess-123", view: "tail", maxTurns: 1, includeTurns: true }
+        })
+      );
+      assert.equal(tailDetail.transcriptMeta.view, "tail");
+      assert.equal(tailDetail.transcriptMeta.startTurn, 2);
+      assert.equal(tailDetail.turns[0].role, "assistant");
+      assert.match(tailDetail.transcript, /\[Turn #2 \| assistant\]/);
+
+      const aroundDetail = parseToolJson(
+        await client.callTool({
+          name: "get_session",
+          arguments: {
+            provider: "codex",
+            sessionId: "sess-123",
+            view: "around",
+            aroundQuery: "standalone",
+            contextTurns: 0,
+            includeTurns: true
+          }
+        })
+      );
+      assert.equal(aroundDetail.transcriptMeta.view, "around");
+      assert.deepEqual(aroundDetail.transcriptMeta.matchedTurnIndices, [2]);
+      assert.equal(aroundDetail.turns[0].index, 2);
+
+      // list_projects supports search and limit
+      const projSearch = parseToolJson(
+        await client.callTool({
+          name: "list_projects",
+          arguments: { search: "demo-project", limit: 5 }
+        })
+      );
+      assert.equal(projSearch.total, 1);
+      assert.equal(projSearch.returned, 1);
+      assert.equal(projSearch.hasMore, false);
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+
+    // Verify standalone single-file CJS bundle works outside workspace node_modules over stdio
+    const standalonePath = path.join(tmpRoot, "standalone-mcp.cjs");
+    await fs.copyFile(path.join(import.meta.dirname, "..", "dist", "agent-resume-mcp.cjs"), standalonePath);
+    const stdioClient = new Client({ name: "stdio-test-client", version: "1.0.0" });
+    const stdioTransport = new StdioClientTransport({
+      command: process.execPath,
+      args: [standalonePath, "--panel-home", panelHome],
+      stderr: "pipe"
+    });
+    await stdioClient.connect(stdioTransport);
+    try {
+      const stdioTools = await stdioClient.listTools();
+      assert.equal(stdioTools.tools.length, 20);
+      const stdioNotes = parseToolJson(
+        await stdioClient.callTool({ name: "list_notes", arguments: { scope: "all" } })
+      );
+      assert.equal(stdioNotes.total, 1);
+      assert.equal(stdioNotes.notes[0].noteId, noteId);
+      const stdioArchiveRes = parseToolJson(
+        await stdioClient.callTool({
+          name: "archive_session",
+          arguments: { sessions: [{ provider: "codex", sessionId: "sess-456" }] }
+        })
+      );
+      assert.equal(stdioArchiveRes.archivedCount, 1);
+      await stdioClient.callTool({
+        name: "unarchive_session",
+        arguments: { sessions: [{ provider: "codex", sessionId: "sess-456" }] }
+      });
+    } finally {
+      await stdioClient.close();
+    }
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});

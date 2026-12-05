@@ -60,3 +60,58 @@ export async function clearNoteGtdStatus(dbPath: string, noteId: string): Promis
     `DELETE FROM note_gtd WHERE note_id = '${escapeSqlLiteral(noteId)}';`
   );
 }
+
+/** Batch-upsert GTD status for multiple notes. Returns number of updated rows. */
+export async function setNotesGtdStatus(
+  dbPath: string,
+  noteIds: readonly string[],
+  status: GtdStatus
+): Promise<number> {
+  if (!noteIds.length) {
+    return 0;
+  }
+  const nowMs = Date.now();
+  const statusLit = escapeSqlLiteral(status);
+  const values = noteIds
+    .map((id) => `('${escapeSqlLiteral(id)}', '${statusLit}', ${nowMs})`)
+    .join(", ");
+  await runSqlite(
+    dbPath,
+    `INSERT INTO note_gtd (note_id, status, updated_at_ms)
+     VALUES ${values}
+     ON CONFLICT(note_id) DO UPDATE SET
+       status = excluded.status,
+       updated_at_ms = excluded.updated_at_ms;`
+  );
+  return noteIds.length;
+}
+
+/** Batch-clear GTD status for multiple notes. Returns number of deleted rows. */
+export async function clearNotesGtdStatus(
+  dbPath: string,
+  noteIds: readonly string[]
+): Promise<number> {
+  if (!noteIds.length) {
+    return 0;
+  }
+  const list = noteIds.map((id) => `'${escapeSqlLiteral(id)}'`).join(", ");
+  const rows = await runSqliteJson<{ changes: number }>(
+    dbPath,
+    `DELETE FROM note_gtd WHERE note_id IN (${list});
+     SELECT changes() AS changes;`
+  );
+  return Number(rows[0]?.changes) || 0;
+}
+
+/** Clear all note GTD rows with a given status. Returns number of deleted rows. */
+export async function clearNotesGtdByStatus(
+  dbPath: string,
+  status: GtdStatus
+): Promise<number> {
+  const rows = await runSqliteJson<{ changes: number }>(
+    dbPath,
+    `DELETE FROM note_gtd WHERE status = '${escapeSqlLiteral(status)}';
+     SELECT changes() AS changes;`
+  );
+  return Number(rows[0]?.changes) || 0;
+}

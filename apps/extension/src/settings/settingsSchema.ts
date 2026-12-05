@@ -55,13 +55,17 @@ export function getSettingSections(): SettingSection[] {
           enumLabels: Object.fromEntries(UI_LANGUAGE_OPTIONS.map((value) => [value, getUiLanguageOptionLabel(value)]))
         },
         {
-          key: "maxItems",
-          label: t("settings.fieldMaxItemsLabel"),
-          description: t("settings.fieldMaxItemsDescription"),
-          type: "number",
-          default: 10000,
-          minimum: 20,
-          maximum: 50000
+          key: "sidebarViewMode",
+          label: t("settings.fieldSidebarViewModeLabel"),
+          description: t("settings.fieldSidebarViewModeDescription"),
+          type: "enum",
+          default: "webview",
+          enum: ["webview", "tree", "both"],
+          enumLabels: {
+            webview: t("settings.enum.sidebarViewModeWebview"),
+            tree: t("settings.enum.sidebarViewModeTree"),
+            both: t("settings.enum.sidebarViewModeBoth")
+          }
         },
         {
           key: "editorNewSessionProvider",
@@ -69,7 +73,27 @@ export function getSettingSections(): SettingSection[] {
           description: t("settings.fieldEditorNewSessionProviderDescription"),
           type: "enum",
           default: "codex",
-          enum: ["codex", "claude", "agy", "grok", "opencode", "pi", "prime", "omp", "cursor"],
+          enum: [
+            "codex",
+            "claude",
+            "agy",
+            "grok",
+            "opencode",
+            "pi",
+            "prime",
+            "omp",
+            "cursor",
+            "alma",
+            "acp",
+            "acp:codex",
+            "acp:claude",
+            "acp:agy",
+            "acp:grok",
+            "acp:opencode",
+            "acp:pi",
+            "acp:prime",
+            "acp:omp"
+          ],
           enumLabels: {
             codex: t("settings.enum.editorNewSessionProviderCodex"),
             claude: t("settings.enum.editorNewSessionProviderClaude"),
@@ -79,7 +103,17 @@ export function getSettingSections(): SettingSection[] {
             pi: t("settings.enum.editorNewSessionProviderPi"),
             prime: t("settings.enum.editorNewSessionProviderPrime"),
             omp: t("settings.enum.editorNewSessionProviderOmp"),
-            cursor: "Cursor CLI"
+            cursor: "Cursor CLI",
+            alma: t("settings.enum.editorNewSessionProviderAlma"),
+            acp: t("settings.enum.editorNewSessionProviderAcp"),
+            "acp:codex": "ACP · Codex",
+            "acp:claude": "ACP · Claude",
+            "acp:agy": "ACP · Antigravity",
+            "acp:grok": "ACP · Grok Build",
+            "acp:opencode": "ACP · OpenCode",
+            "acp:pi": "ACP · Pi",
+            "acp:prime": "ACP · Prime Agent",
+            "acp:omp": "ACP · OMP"
           }
         }
       ]
@@ -97,15 +131,6 @@ export function getSettingSections(): SettingSection[] {
           default: ""
         },
         {
-          key: "catalog.syncMaxItems",
-          label: t("settings.fieldCatalogSyncMaxItemsLabel"),
-          description: t("settings.fieldCatalogSyncMaxItemsDescription"),
-          type: "number",
-          default: 10000,
-          minimum: 500,
-          maximum: 50000
-        },
-        {
           key: "catalog.stalePolicy",
           label: t("settings.fieldCatalogStalePolicyLabel"),
           description: t("settings.fieldCatalogStalePolicyDescription"),
@@ -115,18 +140,6 @@ export function getSettingSections(): SettingSection[] {
           enumLabels: {
             off: t("settings.enum.catalogStalePolicyOff"),
             purge: t("settings.enum.catalogStalePolicyPurge")
-          }
-        },
-        {
-          key: "catalog.sidebarMode",
-          label: t("settings.fieldCatalogSidebarModeLabel"),
-          description: t("settings.fieldCatalogSidebarModeDescription"),
-          type: "enum",
-          default: "legacy",
-          enum: ["legacy", "full"],
-          enumLabels: {
-            legacy: t("settings.enum.catalogSidebarModeLegacy"),
-            full: t("settings.enum.catalogSidebarModeFull")
           }
         }
       ]
@@ -204,6 +217,13 @@ export function getSettingSections(): SettingSection[] {
           description: "Cursor IDE User directory containing composer headers. IDE chat bodies are not imported.",
           type: "string",
           default: ""
+        },
+        {
+          key: "almaHome",
+          label: t("settings.fieldAlmaHomeLabel"),
+          description: t("settings.fieldAlmaHomeDescription"),
+          type: "string",
+          default: ""
         }
       ]
     },
@@ -250,6 +270,27 @@ export function getSettingSections(): SettingSection[] {
           key: "showSubagentCursorIde",
           label: "Show Cursor IDE subagent chats",
           description: "Show Cursor IDE subagent composer headers.",
+          type: "boolean",
+          default: false
+        },
+        {
+          key: "showIncognitoAlma",
+          label: t("settings.fieldShowIncognitoAlmaLabel"),
+          description: t("settings.fieldShowIncognitoAlmaDescription"),
+          type: "boolean",
+          default: false
+        },
+        {
+          key: "showSubagentAlma",
+          label: t("settings.fieldShowSubagentAlmaLabel"),
+          description: t("settings.fieldShowSubagentAlmaDescription"),
+          type: "boolean",
+          default: false
+        },
+        {
+          key: "showTempWorkspaceAlma",
+          label: t("settings.fieldShowTempWorkspaceAlmaLabel"),
+          description: t("settings.fieldShowTempWorkspaceAlmaDescription"),
           type: "boolean",
           default: false
         }
@@ -492,6 +533,26 @@ export function getSettingSections(): SettingSection[] {
           ]
         },
         {
+          id: "agy",
+          title: t("settings.groupAcpAgyTitle"),
+          fields: [
+            {
+              key: "acp.agents.agy.command",
+              label: t("settings.fieldAcpLaunchCommandLabel"),
+              description: t("settings.fieldAcpAgyLaunchCommandDescription"),
+              type: "string",
+              default: "agy"
+            },
+            {
+              key: "acp.agents.agy.args",
+              label: t("settings.fieldAcpLaunchArgsLabel"),
+              description: t("settings.fieldAcpAgyLaunchArgsDescription"),
+              type: "stringArray",
+              default: ["acp"]
+            }
+          ]
+        },
+        {
           id: "grok",
           title: t("settings.groupAcpGrokTitle"),
           description: t("settings.groupAcpGrokDescription"),
@@ -632,6 +693,13 @@ export function getSettingSections(): SettingSection[] {
           default: 120000,
           minimum: 1000,
           maximum: 500000
+        },
+        {
+          key: "llm.autoRenameBackground",
+          label: t("settings.fieldLlmAutoRenameBackgroundLabel"),
+          description: t("settings.fieldLlmAutoRenameBackgroundDescription"),
+          type: "boolean",
+          default: false
         }
       ]
     },

@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 
-const PROJECT_VIEW_WHEN = "view == agentResume.sessions && viewItem =~ /agentResume\\.project/";
+const PROJECT_VIEW_WHEN =
+  "view == agentResume.sessions && viewItem =~ /agentResume\\.project/ && viewItem != agentResume.project.archived";
 
 const ACTIONS = [
+  "openFolder",
   "favorite",
   "setProjectAlias",
   "openProject",
@@ -16,9 +18,11 @@ const ACTIONS = [
   "newPiSession",
   "newPrimeSession",
   "newOmpSession",
+  "newAlmaSession",
   "newCodexAppSession",
   "openProjectNote",
-  "deleteProjectNote"
+  "deleteProjectNote",
+  "archiveProject"
 ];
 
 const COMMANDS = {
@@ -33,6 +37,7 @@ const COMMANDS = {
     }
   ],
   setProjectAlias: [{ command: "agentResume.setProjectAlias" }],
+  openFolder: [{ command: "agentResume.openFolder" }],
   openProject: [{ command: "agentResume.openProject" }],
   openInGhostty: [{ command: "agentResume.openInGhostty" }],
   newChatSession: [{ command: "agentResume.newChatSession" }],
@@ -44,9 +49,11 @@ const COMMANDS = {
   newPiSession: [{ command: "agentResume.newPiSession" }],
   newPrimeSession: [{ command: "agentResume.newPrimeSession" }],
   newOmpSession: [{ command: "agentResume.newOmpSession" }],
+  newAlmaSession: [{ command: "agentResume.newAlmaSession" }],
   newCodexAppSession: [{ command: "agentResume.newCodexAppSession" }],
   openProjectNote: [{ command: "agentResume.openProjectNote" }],
-  deleteProjectNote: [{ command: "agentResume.deleteProjectNote" }]
+  deleteProjectNote: [{ command: "agentResume.deleteProjectNote" }],
+  archiveProject: [{ command: "agentResume.archiveProject" }]
 };
 
 const MAIN_SLOT_START = 1;

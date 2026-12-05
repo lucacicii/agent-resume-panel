@@ -55,15 +55,15 @@ export function projectDirKey(projectPath: string): string {
 }
 
 export function sessionNoteRelDir(provider: string, sessionId: string): string {
-  return path.join("sessions", provider, sessionDirKey(sessionId));
+  return path.posix.join("sessions", provider, sessionDirKey(sessionId));
 }
 
 export function sessionNoteAbsDir(panelHome: string, provider: string, sessionId: string): string {
-  return path.join(notesRoot(panelHome), sessionNoteRelDir(provider, sessionId));
+  return path.join(notesRoot(panelHome), ...sessionNoteRelDir(provider, sessionId).split("/"));
 }
 
 export function sessionTodolistRelMdPath(provider: string, sessionId: string): string {
-  return path.join(NOTES_ROOT_SEGMENT, sessionNoteRelDir(provider, sessionId), "todolist.md");
+  return path.join(NOTES_ROOT_SEGMENT, ...sessionNoteRelDir(provider, sessionId).split("/"), "todolist.md");
 }
 
 export function sessionTodolistAbsPath(panelHome: string, provider: string, sessionId: string): string {
@@ -75,9 +75,141 @@ export function ownerRelDir(owner: NoteOwner): string {
     return LIBRARY_REL_DIR;
   }
   if (owner.scope === "project") {
-    return path.join("projects", projectDirKey(owner.projectPath));
+    return path.posix.join("projects", projectDirKey(owner.projectPath));
   }
   return sessionNoteRelDir(owner.provider, owner.sessionId);
+}
+
+/** Validate a single subdirectory name segment (non-empty, no separators, dot-prefix, or `.assets`). */
+export function validateNoteDirName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed || trimmed === "." || trimmed === "..") {
+    throw new Error("Invalid folder name.");
+  }
+  if (trimmed.startsWith(".")) {
+    throw new Error("Folder name cannot start with '.'.");
+  }
+  if (trimmed.toLowerCase().endsWith(".assets")) {
+    throw new Error("Folder name cannot end with '.assets'.");
+  }
+  if (/[<>:"/\\|?*\u0000-\u001f]/.test(trimmed)) {
+    throw new Error("Folder name contains invalid characters.");
+  }
+  return trimmed;
+}
+
+/** Normalize a POSIX-style relative path inside an owner directory, or throw if invalid. */
+export function normalizeSubPath(subPath?: string): string | undefined {
+  if (!subPath || !subPath.trim()) {
+    return undefined;
+  }
+  const segments = subPath
+    .replace(/\\/g, "/")
+    .split("/")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segments.length === 0) {
+    return undefined;
+  }
+  return segments.map((seg) => validateNoteDirName(seg)).join("/");
+}
+
+/** Normalize a `notes/`-relative directory path to POSIX `/` form and reject unsafe segments. */
+export function normalizeRelDir(relDir: string): string {
+  const segments = relDir
+    .replace(/\\/g, "/")
+    .split("/")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segments.length === 0) {
+    throw new Error("Invalid note directory path.");
+  }
+  for (const seg of segments) {
+    if (seg === "." || seg === ".." || seg.toLowerCase().endsWith(".assets")) {
+      throw new Error(`Invalid note directory segment: ${seg}`);
+    }
+  }
+  return segments.join("/");
+}
+
+export function ownerRelDirWithSubPath(owner: NoteOwner, subPath?: string): string {
+  const base = normalizeRelDir(ownerRelDir(owner));
+  const cleanSub = normalizeSubPath(subPath);
+  return cleanSub ? `${base}/${cleanSub}` : base;
+}
+
+export function absDirFromRelDir(panelHome: string, relDir: string): string {
+  const clean = normalizeRelDir(relDir);
+  return path.join(notesRoot(panelHome), ...clean.split("/"));
+}
+
+export function noteRelMdPathInDir(relDir: string, filename: string): string {
+  const clean = normalizeRelDir(relDir);
+  return path.join(NOTES_ROOT_SEGMENT, ...clean.split("/"), filename);
+}
+
+export function noteAbsMdPathInDir(panelHome: string, relDir: string, filename: string): string {
+  return path.join(absDirFromRelDir(panelHome, relDir), filename);
+}
+
+/** Return the canonical owner root relDir (`library`, `projects/<key>`, `sessions/<provider>/<key>`). */
+export function ownerRelDirFromRelDir(relDir: string): string | undefined {
+  const clean = normalizeRelDir(relDir);
+  const parts = clean.split("/");
+  if (parts[0] === LIBRARY_REL_DIR) {
+    return LIBRARY_REL_DIR;
+  }
+  if (parts[0] === "projects" && parts.length >= 2) {
+    return `${parts[0]}/${parts[1]}`;
+  }
+  if (parts[0] === "sessions" && parts.length >= 3) {
+    return `${parts[0]}/${parts[1]}/${parts[2]}`;
+  }
+  return undefined;
+}
+
+/** Return the parent directory within the owner tree, or `undefined` at an owner root. */
+export function parentRelDir(relDir: string): string | undefined {
+  const clean = normalizeRelDir(relDir);
+  const ownerRoot = ownerRelDirFromRelDir(clean);
+  if (!ownerRoot || clean === ownerRoot) {
+    return undefined;
+  }
+  const idx = clean.lastIndexOf("/");
+  return idx > 0 ? clean.slice(0, idx) : undefined;
+}
+
+export function isOwnerRootRelDir(relDir: string): boolean {
+  const clean = normalizeRelDir(relDir);
+  return ownerRelDirFromRelDir(clean) === clean;
+}
+
+/**
+ * Only project/session owner directories and custom subdirectories can be archived.
+ * The `library` root itself (and container segments `projects`, `sessions`, `sessions/<p>`) cannot.
+ */
+export function isArchivableRelDir(relDir: string): boolean {
+  const clean = normalizeRelDir(relDir);
+  const ownerRoot = ownerRelDirFromRelDir(clean);
+  if (!ownerRoot) {
+    return false;
+  }
+  return clean !== LIBRARY_REL_DIR;
+}
+
+/**
+ * Return `[relDir, parent, ...]` for every archivable ancestor directory up to the owner boundary.
+ */
+export function ancestorArchivableRelDirs(relDir: string): string[] {
+  const out: string[] = [];
+  let cur: string | undefined = normalizeRelDir(relDir);
+  while (cur) {
+    if (isArchivableRelDir(cur)) {
+      out.push(cur);
+    }
+    cur = parentRelDir(cur);
+  }
+  return out;
 }
 
 export function ownerAbsDir(panelHome: string, owner: NoteOwner): string {

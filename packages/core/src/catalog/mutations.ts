@@ -1,146 +1,98 @@
 import { escapeSqlLiteral, runSqlite, runSqliteJson } from "../sqlite";
 import { AgentProvider, AgentSession } from "./types";
 
-/**
- * Hard-delete retired Alma catalog rows after provider support was removed.
- * Removes Alma sessions and related satellite rows, then deletes projects that
- * only ever had Alma sessions (mixed projects are kept).
- * Does not delete note files; detaches notes that pointed at Alma sessions.
- */
-export async function purgeRetiredAlmaCatalog(dbPath: string): Promise<{
-  deletedSessions: number;
-  deletedProjects: number;
-}> {
-  let deletedSessions = 0;
-  let deletedProjects = 0;
-
-  try {
-    const almaOnlyProjects = await runSqliteJson<{ project_id: string }>(
-      dbPath,
-      `SELECT p.project_id AS project_id
-       FROM projects p
-       WHERE EXISTS (
-         SELECT 1 FROM sessions s
-         WHERE s.project_id = p.project_id AND s.provider = 'alma'
-       )
-       AND NOT EXISTS (
-         SELECT 1 FROM sessions s
-         WHERE s.project_id = p.project_id AND s.provider != 'alma'
-       );`
-    );
-    const almaOnlyIds = almaOnlyProjects
-      .map((row) => row.project_id)
-      .filter((id) => typeof id === "string" && id.trim().length > 0);
-
-    // Best-effort satellite tables (schema may differ by catalog age).
-    await runSqliteIgnore(dbPath, `DELETE FROM session_gtd WHERE provider = 'alma';`);
-    await runSqliteIgnore(dbPath, `DELETE FROM session_notes WHERE provider = 'alma';`);
-    await runSqliteIgnore(dbPath, `DELETE FROM report_links WHERE provider = 'alma';`);
-    await runSqliteIgnore(
-      dbPath,
-      `UPDATE notes SET provider = NULL, agent_session_id = NULL WHERE provider = 'alma';`
-    );
-
-    const sessionResult = await runSqliteJson<{ changes: number }>(
-      dbPath,
-      `DELETE FROM sessions WHERE provider = 'alma';
-       SELECT changes() AS changes;`
-    );
-    deletedSessions = Number(sessionResult[0]?.changes) || 0;
-
-    await runSqliteIgnore(dbPath, `DELETE FROM sync_state WHERE provider = 'alma';`);
-
-    if (almaOnlyIds.length) {
-      const idList = almaOnlyIds.map((id) => `'${escapeSqlLiteral(id)}'`).join(",");
-      await runSqliteIgnore(dbPath, `DELETE FROM project_local_paths WHERE project_id IN (${idList});`);
-      await runSqliteIgnore(dbPath, `DELETE FROM project_notes WHERE project_id IN (${idList});`);
-      const projectResult = await runSqliteJson<{ changes: number }>(
-        dbPath,
-        `DELETE FROM projects WHERE project_id IN (${idList});
-         SELECT changes() AS changes;`
-      );
-      deletedProjects = Number(projectResult[0]?.changes) || 0;
-    }
-
-    // Empty Alma app-data shells that never linked sessions by project_id.
-    await runSqliteIgnore(
-      dbPath,
-      `DELETE FROM project_local_paths
-       WHERE project_id IN (
-         SELECT project_id FROM projects p
-         WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.project_id = p.project_id)
-           AND (
-             p.portable_key LIKE '%Application Support/alma%'
-             OR p.portable_key LIKE '%/.config/alma%'
-             OR p.portable_key LIKE '~/alma/%'
-             OR p.portable_key LIKE '%/alma/worktrees/%'
-           )
-       );`
-    );
-    const shellResult = await runSqliteJson<{ changes: number }>(
-      dbPath,
-      `DELETE FROM projects
-       WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.project_id = projects.project_id)
-         AND (
-           portable_key LIKE '%Application Support/alma%'
-           OR portable_key LIKE '%/.config/alma%'
-           OR portable_key LIKE '~/alma/%'
-           OR portable_key LIKE '%/alma/worktrees/%'
-         );
-       SELECT changes() AS changes;`
-    ).catch(() => [] as Array<{ changes: number }>);
-    deletedProjects += Number(shellResult[0]?.changes) || 0;
-  } catch {
-    // Catalog may predate tables used here — ignore so sync still completes.
-  }
-
-  return { deletedSessions, deletedProjects };
-}
-
-async function runSqliteIgnore(dbPath: string, sql: string): Promise<void> {
-  try {
-    await runSqlite(dbPath, sql);
-  } catch {
-    // Optional table / older schema
-  }
-}
-
-export async function hideSessionsInCatalog(dbPath: string, sessions: AgentSession[]): Promise<void> {
+/** Mark sessions archived in the panel catalog only (never modifies native provider storage). */
+export async function archiveSessionsInCatalog(
+  dbPath: string,
+  sessions: Array<Pick<AgentSession, "provider" | "id">>
+): Promise<number> {
   if (!sessions.length) {
-    return;
+    return 0;
   }
 
+  const nowMs = Date.now();
   const clauses = sessions.map(
     (session) =>
       `(provider = '${escapeSqlLiteral(session.provider)}' AND agent_session_id = '${escapeSqlLiteral(session.id)}')`
   );
 
-  await runSqlite(dbPath, `UPDATE sessions SET hidden = 1 WHERE ${clauses.join(" OR ")};`);
-}
-
-export async function unhideAllSessionsInCatalog(dbPath: string): Promise<number> {
   const rows = await runSqliteJson<{ changes: number }>(
     dbPath,
-    `UPDATE sessions SET hidden = 0 WHERE hidden = 1;
+    `UPDATE sessions
+     SET hidden = 1,
+         panel_archived_at_ms = COALESCE(panel_archived_at_ms, ${nowMs})
+     WHERE ${clauses.join(" OR ")};
      SELECT changes() AS changes;`
   );
   return Number(rows[0]?.changes) || 0;
 }
 
-export async function unhideSessionInCatalog(
+/** Restore sessions from the panel archive and unarchive their parent project if it was archived. */
+export async function unarchiveSessionsInCatalog(
+  dbPath: string,
+  sessions: Array<Pick<AgentSession, "provider" | "id">>
+): Promise<number> {
+  if (!sessions.length) {
+    return 0;
+  }
+
+  const nowMs = Date.now();
+  const clauses = sessions.map(
+    (session) =>
+      `(provider = '${escapeSqlLiteral(session.provider)}' AND agent_session_id = '${escapeSqlLiteral(session.id)}')`
+  );
+  const where = clauses.join(" OR ");
+
+  const projectRows = await runSqliteJson<{ project_id: string | null }>(
+    dbPath,
+    `SELECT DISTINCT project_id FROM sessions
+     WHERE (${where}) AND project_id IS NOT NULL AND TRIM(project_id) != '';`
+  );
+
+  const rows = await runSqliteJson<{ changes: number }>(
+    dbPath,
+    `UPDATE sessions
+     SET hidden = 0,
+         panel_archived_at_ms = NULL
+     WHERE (${where}) AND hidden = 1;
+     SELECT changes() AS changes;`
+  );
+
+  const projectIds = projectRows
+    .map((row) => row.project_id?.trim())
+    .filter((id): id is string => Boolean(id));
+  if (projectIds.length > 0) {
+    const idList = projectIds.map((id) => `'${escapeSqlLiteral(id)}'`).join(", ");
+    await runSqlite(
+      dbPath,
+      `UPDATE projects
+       SET hidden = 0,
+           archived_at_ms = NULL,
+           last_seen_at_ms = ${nowMs},
+           updated_at_ms = ${nowMs}
+       WHERE project_id IN (${idList}) AND hidden = 1;`
+    );
+  }
+
+  return Number(rows[0]?.changes) || 0;
+}
+
+export async function unarchiveAllSessionsInCatalog(dbPath: string): Promise<number> {
+  const rows = await runSqliteJson<{ changes: number }>(
+    dbPath,
+    `UPDATE sessions SET hidden = 0, panel_archived_at_ms = NULL WHERE hidden = 1;
+     SELECT changes() AS changes;`
+  );
+  return Number(rows[0]?.changes) || 0;
+}
+
+export async function unarchiveSessionInCatalog(
   dbPath: string,
   provider: AgentProvider,
   sessionId: string
 ): Promise<boolean> {
-  const rows = await runSqliteJson<{ changes: number }>(
-    dbPath,
-    `UPDATE sessions SET hidden = 0
-     WHERE provider = '${escapeSqlLiteral(provider)}'
-       AND agent_session_id = '${escapeSqlLiteral(sessionId)}'
-       AND hidden = 1;
-     SELECT changes() AS changes;`
-  );
-  return Number(rows[0]?.changes) > 0;
+  const count = await unarchiveSessionsInCatalog(dbPath, [{ provider, id: sessionId }]);
+  return count > 0;
 }
 
 export async function setUserTitleInCatalog(

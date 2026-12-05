@@ -26,13 +26,22 @@ export {
   loadNoteGtdMap,
   getNoteGtdStatus,
   setNoteGtdStatus,
-  clearNoteGtdStatus
+  setNotesGtdStatus,
+  clearNoteGtdStatus,
+  clearNotesGtdStatus,
+  clearNotesGtdByStatus
 } from "./notes/gtd";
 export {
   loadNoteArchiveMap,
   getNoteArchivedAtMs,
   archiveNotes,
-  unarchiveNotes
+  unarchiveNotes,
+  loadNoteDirArchiveMap,
+  getNoteDirArchivedAtMs,
+  archiveNoteDirectories,
+  unarchiveNoteDirectories,
+  unarchiveNotesWithAncestors,
+  unarchiveAncestorNoteDirsIfArchived
 } from "./notes/archive";
 
 export type { UiLocale, UiLanguagePreference } from "./i18n/locales";
@@ -64,16 +73,45 @@ export {
 export type { AgentProvider, AgentSession, CatalogSessionRow } from "./catalog/types";
 export { toAgentSession } from "./catalog/types";
 export {
+  queryCatalogSessions,
+  findExistingCatalogSessionKeys,
+  getCatalogSessionDetail,
+  readSessionTranscriptText,
+  readSessionTranscriptSlice
+} from "./catalog/queries";
+export type {
+  CatalogArchiveScope,
+  CatalogSessionWithMeta,
+  CatalogSessionQueryOptions,
+  CatalogSessionQueryResult,
+  CatalogSessionDetail,
+  SessionTranscriptView,
+  SessionTranscriptSliceOptions,
+  FormattedSessionTurn,
+  SessionTranscriptSliceResult
+} from "./catalog/queries";
+export {
   ensureExtensionCatalogSchema,
   resetCatalogSchemaCache
 } from "./catalog/db";
 export {
+  AUTO_RENAME_CLAIM_TTL_MS,
+  AUTO_RENAME_MAX_ATTEMPTS,
+  listBackgroundAutoRenameCandidates,
+  claimSessionAutoRename,
+  markSessionAutoRenameDone,
+  markSessionAutoRenameSkipped,
+  markSessionAutoRenameFailed,
+  setUserTitleIfUnsetInCatalog
+} from "./catalog/autoRenameState";
+export type { AutoRenameCandidateQueryOptions } from "./catalog/autoRenameState";
+export {
   setUserTitleInCatalog,
   setSessionSummaryInCatalog,
-  hideSessionsInCatalog,
-  unhideAllSessionsInCatalog,
-  unhideSessionInCatalog,
-  purgeRetiredAlmaCatalog
+  archiveSessionsInCatalog,
+  unarchiveSessionsInCatalog,
+  unarchiveAllSessionsInCatalog,
+  unarchiveSessionInCatalog
 } from "./catalog/mutations";
 export {
   upsertAcpSessionInCatalog,
@@ -110,12 +148,14 @@ export {
   listProjects,
   resolveProjectCwd,
   resolveProjectCwdForPath,
+  resolveIndexedProjectId,
   setProjectLocalPath,
   setProjectPinnedInCatalog,
-  hideProjectInCatalog,
-  unhideProjectInCatalog,
+  archiveProjectInCatalog,
+  unarchiveProjectInCatalog,
+  unarchiveProjectForPathIfArchived,
   setProjectKeptVisibleInCatalog,
-  unhideAllProjectsInCatalog,
+  unarchiveAllProjectsInCatalog,
   getProjectById,
   listProjectPathVariants,
   mergeProjectsInCatalog,
@@ -141,6 +181,7 @@ export type { PreviewHomes, PreviewMessage, SessionPreviewResult } from "./trans
 export {
   DEFAULT_AGENT_HOMES,
   defaultAgentHomeValue,
+  defaultAlmaHome,
   defaultCursorIdeUserDataHome,
   agentHomeDiffersFromDefault,
   sanitizeAgentHomes
@@ -161,7 +202,10 @@ export { GTD_ACTIVE_STATUSES, GTD_STATUSES, isActiveGtdStatus, isGtdStatus } fro
 export {
   getSessionGtdStatus,
   setSessionGtdStatus,
+  setSessionsGtdStatus,
   clearSessionGtdStatus,
+  clearSessionsGtdStatus,
+  clearSessionGtdByStatus,
   loadSessionGtdMap,
   sessionGtdKey
 } from "./gtd/store";
@@ -179,6 +223,18 @@ export {
   isNotesMarkdownPath,
   ownerRelDir,
   ownerAbsDir,
+  ownerRelDirWithSubPath,
+  absDirFromRelDir,
+  noteRelMdPathInDir,
+  noteAbsMdPathInDir,
+  ownerRelDirFromRelDir,
+  parentRelDir,
+  isOwnerRootRelDir,
+  isArchivableRelDir,
+  ancestorArchivableRelDirs,
+  normalizeRelDir,
+  normalizeSubPath,
+  validateNoteDirName,
   noteRelMdPath,
   noteAbsMdPath,
   noteAbsAssetsDir,
@@ -194,7 +250,7 @@ export {
   type NoteOwnerJson,
   LIBRARY_REL_DIR
 } from "./notes/paths";
-export type { NoteRecord, TaskRecord } from "./notes/catalogNotes";
+export type { NoteRecord, NoteDirectoryRecord, TaskRecord } from "./notes/catalogNotes";
 export {
   listAllNotes,
   getNoteById,
@@ -202,6 +258,11 @@ export {
   listSessionNotes,
   listLibraryNotes,
   listProjectNotes,
+  listAllNoteDirectories,
+  getNoteDirectoryByRelDir,
+  upsertNoteDirectoryRecord,
+  deleteNoteDirectoriesByRelDirs,
+  renameNoteDirectoryInCatalog,
   listTasks,
   listTaskSessionDetails,
   listTaskSessionLinks,
@@ -291,3 +352,32 @@ export {
   pathExists,
   fileMtimeMs
 } from "./notes/fs";
+
+export {
+  SEARCH_SCHEMA_VERSION,
+  SEARCH_INDEX_SCHEMA_SQL,
+  ensureSearchIndexSchema,
+  resetSearchIndexSchemaCache,
+  closeSearchReadConnections,
+  hasInProcessSqlite,
+  syncSearchIndex,
+  queryUnifiedSearch,
+  fuzzySubsequenceScore,
+  extractBestSnippet,
+  extractTopSnippets,
+  extractUniqueCjkBigrams,
+  extractLastAssistantSnippet,
+  isCjkBigramTerm,
+  type SessionTurn,
+  type SearchArchiveScope,
+  type SearchDocType,
+  type SearchProjectScopeInput,
+  type SearchPageSpec,
+  type UnifiedSearchRequest,
+  type UnifiedSearchHit,
+  type UnifiedSearchColumnResult,
+  type UnifiedSearchResult,
+  type SyncSearchIndexOptions,
+  type SearchIndexSyncStats
+} from "./search";
+export { searchIndexDbPath } from "./panelHome";

@@ -1,0 +1,157 @@
+# Local MCP Server
+
+Languages: [English](#english) | [简体中文](#简体中文)
+
+Expose your local **Agent Resume Panel** notes, GTD tasks, indexed coding sessions, and conversation transcripts to any MCP-compatible AI client on your machine — **100% local, zero cloud**, working even when VS Code is closed.
+
+---
+
+## English
+
+### Why Use Local MCP? (Example Prompts)
+
+Once enabled, any MCP-compatible coding agent on your machine can query your local **Agent Resume Panel** workspace directly — without copying and pasting transcripts or notes manually:
+
+- **Recall past fixes across tools**: *"Search my Agent Resume sessions for how I fixed the SQLite migration lock in Codex or Claude."*
+- **Pick up GTD work immediately**: *"List my `@next` GTD tasks and read any linked notes for this project."*
+- **Onboard an agent to project context**: *"Read the project notes and latest conversation transcript for `my-repo` before drafting the implementation plan."*
+
+All **query tools** are **local-first and read-only**. The **archive / unarchive** and **note directory** tools are non-destructive and reversible — they only update Agent Resume Panel's `catalog.db` (and sync `search_index.db` if present) and never delete native coding-agent transcripts or files, working even when VS Code is closed.
+
+### Supported Clients
+
+One-click registration from **Agent Resume Settings → Local MCP** or the Command Palette (`Agent Resume: Configure Local MCP Server…`) covers all coding agents supported by Agent Resume Panel plus VS Code / Gemini CLI:
+
+- **Claude Code** (`~/.claude.json`)
+- **Codex CLI** (`~/.codex/config.toml`)
+- **Antigravity** (`~/.gemini/config/mcp_config.json`)
+- **Cursor** (`~/.cursor/mcp.json`)
+- **OpenCode** (`~/.config/opencode/opencode.json`)
+- **Grok Build** (`~/.grok/config.toml`)
+- **Pi** (`~/.pi/agent/mcp.json`)
+- **Prime Agent** (`~/.prime/agent/settings.json`)
+- **OMP** (`~/.omp/agent/mcp.json`)
+- **Alma** (`~/.config/alma/mcp.json`)
+- **VS Code** (User `mcp.json`)
+- **Gemini CLI** (`~/.gemini/settings.json`)
+
+You can also copy ready-to-paste JSON / TOML snippets or copy a **Self-Install Prompt** to let your agent configure itself.
+
+### Quick Setup
+
+1. Open **Agent Resume Settings** (`Agent Resume: Agent Resume Settings`) and switch to **Local MCP**, or run **`Agent Resume: Configure Local MCP Server…`** from the Command Palette.
+2. Choose **Register / Update Local Clients…** and select the clients you want to configure.
+3. Pick **Built-in Local MCP Runtime** (recommended). The extension installs a self-contained runtime to `~/.agent-resume-panel/bin/agent-resume-mcp.cjs` and writes the `agent-resume` MCP entry into each selected client config.
+4. Restart or reload the target AI client if needed.
+
+### Let an Agent Install & Configure Itself (Prompt)
+
+Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (or in **`Agent Resume: Configure Local MCP Server…`**). The extension automatically ensures `~/.agent-resume-panel/bin/agent-resume-mcp.cjs` is up to date, puts a complete prompt containing your exact runtime command and all client config schemas into your clipboard, and lets you paste it directly into any coding agent so it configures itself safely.
+
+> **Works with VS Code closed**  
+> Each client launches `agent-resume-mcp.cjs` as an independent local stdio process reading `~/.agent-resume-panel/`. Closing VS Code does not stop MCP queries.
+
+> **Uninstall / Cleanup**  
+> Run **`Agent Resume: Configure Local MCP Server…` → `Unregister from Clients…`** to cleanly remove the `agent-resume` entry from selected clients (and remove `~/.agent-resume-panel/bin/agent-resume-mcp.cjs` once no clients remain registered).
+
+### Available MCP Tools
+
+| Tool | Purpose |
+|------|---------|
+| `search_agent_resume` | Full-text and fuzzy search across sessions, ACP chats, and notes/tasks |
+| `list_notes` | List notes or GTD tasks filtered by scope (`library` / `project` / `session`), `relDir`, project, session, `archiveScope`, or GTD status |
+| `read_note` | Read full Markdown content, parsed frontmatter, and parent/child note links |
+| `list_note_directories` | List note directories (project folders, session folders, and custom nested subdirectories) with `archiveScope` |
+| `create_note_directory` | Create a custom nested subdirectory under `library`, a project, a session, or an existing `parentRelDir` |
+| `archive_note` | Archive one or more notes by `noteId` without deleting Markdown files on disk |
+| `unarchive_note` | Restore archived notes (and any archived ancestor note directories) back to active lists |
+| `archive_note_directory` | Archive a note directory and its nested subdirectories and notes without deleting files on disk |
+| `unarchive_note_directory` | Restore an archived note directory along with its archived ancestors, subdirectories, and notes |
+| `list_sessions` | List indexed sessions filtered by provider, project, GTD status, keywords, or `archiveScope` (`active` / `archived` / `all`) |
+| `get_session` | Get session metadata, linked notes, and conversation transcript text |
+| `list_projects` | List indexed projects, aliases, and session counts with optional `archiveScope` (`active` / `archived` / `all`) |
+| `archive_session` | Archive one or more sessions in the panel catalog without deleting native agent transcripts |
+| `unarchive_session` | Restore archived sessions (and any archived parent project) back to active lists |
+| `archive_project` | Archive an indexed project and its sessions cleanly (auto-unarchives if a new session starts in that directory) |
+| `unarchive_project` | Restore an archived project and optionally its archived sessions (`restoreSessions`, default `true`) |
+| `set_session_gtd_status` | Set a GTD status (`inbox` / `next` / `waiting` / `someday` / `reference` / `done`) on one or more CLI sessions |
+| `clear_session_gtd_status` | Clear GTD status tags on specific sessions or in bulk by `status` (e.g. `done`, with optional `projectPath`) |
+| `set_note_gtd_status` | Set a GTD status (`inbox` / `next` / `waiting` / `someday` / `reference` / `done`) on one or more notes by `noteId` |
+| `clear_note_gtd_status` | Clear GTD status tags on specific notes (`noteId` / `noteIds`) or in bulk by `status` (e.g. `done`) |
+
+---
+
+## 简体中文
+
+通过本地 **stdio MCP**，把你本机 **Agent Resume Panel** 中的笔记、GTD 任务、各工具历史会话与对话内容开放给支持 MCP 的 AI 客户端使用——**纯本地运行、不经云端**，且 **关闭 VS Code 后依然可用**。
+
+### 为什么启用本地 MCP？（典型提问示例）
+
+启用后，本机任意支持 MCP 的编码 Agent 都能直接检索你在 **Agent Resume Panel** 中积累的上下文，无需反复手动复制对话记录或笔记：
+
+- **跨工具召回历史解法**：*“去 Agent Resume 里搜一下我之前在 Codex 或 Claude 里是怎么解决 SQLite 锁问题的。”*
+- **直接承接 GTD 待办**：*“列出我当前项目的 `@next` GTD 任务，并读取关联笔记。”*
+- **快速对齐项目背景**：*“先读取这个项目的笔记和最近一次对话内容，再帮我制定改动方案。”*
+
+所有**查询类工具**均为**纯本地只读**；**归档 / 恢复**与**目录管理**工具均为非破坏性可逆操作，仅更新 Agent Resume Panel 的 `catalog.db` 状态（并同步已存在的 `search_index.db`），**绝不删除任何原生会话文件或笔记文件**，且同样不依赖 VS Code 处于打开状态。
+
+### 支持的客户端
+
+在 **Agent Resume 设置 → 本地 MCP** 或命令面板运行 **`Agent Resume: Configure Local MCP Server…`**，支持一键写入或移除 Agent Resume Panel 适配的全部 Agent 及编辑器配置：
+
+- **Claude Code**（`~/.claude.json`）
+- **Codex CLI**（`~/.codex/config.toml`）
+- **Antigravity**（`~/.gemini/config/mcp_config.json`）
+- **Cursor**（`~/.cursor/mcp.json`）
+- **OpenCode**（`~/.config/opencode/opencode.json`）
+- **Grok Build**（`~/.grok/config.toml`）
+- **Pi**（`~/.pi/agent/mcp.json`）
+- **Prime Agent**（`~/.prime/agent/settings.json`）
+- **OMP**（`~/.omp/agent/mcp.json`）
+- **Alma**（`~/.config/alma/mcp.json`）
+- **VS Code**（User `mcp.json`）
+- **Gemini CLI**（`~/.gemini/settings.json`）
+
+同时也支持直接复制 JSON / TOML 配置片段，或一键复制 **Agent 自主安装提示词**。
+
+### 快速配置
+
+1. 打开 **Agent Resume 设置**并切换到左侧 **本地 MCP**，或在命令面板运行 **`Agent Resume: Configure Local MCP Server…`**。
+2. 选择 **注册 / 更新本地客户端…** 并勾选需要接入的客户端。
+3. 选择 **内置本地 MCP 运行时**（推荐）：扩展会把单文件运行时释放到 `~/.agent-resume-panel/bin/agent-resume-mcp.cjs`，并自动按各客户端规范增量写入配置。
+4. 按目标客户端要求重启或重载 MCP 连接即可使用。
+
+### 复制提示词让 Agent 自主安装
+
+在 **Agent Resume 设置 → 本地 MCP** 点击 **「复制 Agent 安装提示词」**（或在命令菜单选择 **「复制 Agent 自主安装提示词…」**）：扩展会自动把内置运行时释放到 `~/.agent-resume-panel/bin/agent-resume-mcp.cjs`，并将包含你本机真实可执行路径与各客户端配置规范的完整提示词复制到剪贴板。直接粘贴发给任意 Agent，它就会自行检查、合并配置并验证。
+
+> **关闭 VS Code 后也能用**  
+> 客户端通过独立的本地 stdio 进程启动 `agent-resume-mcp.cjs`，直接读取 `~/.agent-resume-panel/` 下的索引与笔记文件，不依赖 VS Code 处于打开状态。
+
+> **注销与清理**  
+> 在 **`Agent Resume: Configure Local MCP Server…` → `从客户端注销 MCP…`** 中可一键从指定客户端移除 `agent-resume` 条目；当所有客户端都注销后，扩展会自动清理本地释放的运行时文件。
+
+### 提供的 MCP 工具
+
+| 工具名 | 说明 |
+|--------|------|
+| `search_agent_resume` | 跨会话、ACP 对话与笔记/任务的全文及模糊搜索 |
+| `list_notes` | 按范围（独立/项目/会话）、`relDir`、项目路径、会话、`archiveScope` 或 GTD 状态列出笔记或任务 |
+| `read_note` | 读取指定笔记的完整 Markdown 正文、Frontmatter 与父子关联链接 |
+| `list_note_directories` | 列出笔记目录（项目目录、会话目录及自定义嵌套子目录）与归档状态 |
+| `create_note_directory` | 在笔记库、项目、会话或已有目录下创建自定义嵌套子目录 |
+| `archive_note` | 按 `noteId` 归档单篇或批量笔记，不删除磁盘 Markdown 文件 |
+| `unarchive_note` | 取消归档单篇或批量笔记（若祖先目录处于归档状态会联动恢复） |
+| `archive_note_directory` | 归档笔记目录及其子目录和现有笔记，不删除磁盘文件 |
+| `unarchive_note_directory` | 恢复已归档笔记目录及其祖先目录、子目录与目录内笔记 |
+| `list_sessions` | 按 Provider、项目、GTD 状态、关键字或 `archiveScope`（`active` / `archived` / `all`）筛选已索引会话 |
+| `get_session` | 获取单个会话的元数据、关联笔记及对话转录内容 |
+| `list_projects` | 列出已索引项目、别名与会话统计，支持按 `archiveScope`（`active` / `archived` / `all`）筛选 |
+| `archive_session` | 将指定单条或批量会话在面板目录中归档隐藏，绝不删除磁盘原生对话记录 |
+| `unarchive_session` | 取消归档指定单条或批量会话（若所属项目处于归档状态会联动恢复） |
+| `archive_project` | 归档已索引项目及其会话（后续同一目录新增会话时会自动取消项目归档） |
+| `unarchive_project` | 恢复已归档项目，并可选是否连带恢复其下已归档会话（`restoreSessions`，默认 `true`） |
+| `set_session_gtd_status` | 为单条或批量 CLI 会话设置 GTD 状态（`inbox` / `next` / `waiting` / `someday` / `reference` / `done`） |
+| `clear_session_gtd_status` | 清除指定会话的 GTD 状态，或按 `status` 批量清除（如清空 `done`，支持可选 `projectPath` 过滤） |
+| `set_note_gtd_status` | 按 `noteId` 为单篇或批量笔记设置 GTD 状态（`inbox` / `next` / `waiting` / `someday` / `reference` / `done`） |
+| `clear_note_gtd_status` | 清除指定笔记（`noteId` / `noteIds`）的 GTD 状态，或按 `status` 批量清除（如清空 `done`） |

@@ -7,6 +7,7 @@
 | Feature keywords | Code path | Notes |
 | --- | --- | --- |
 | activation and command registration | `apps/extension/src/extension.ts` | Primary composition root for views, commands, and refresh flows. |
+| unified sidebar webview | `apps/extension/src/sidebar/sidebarWebviewProvider.ts`, `apps/extension/media/sidebarPanel.*` | Tabbed WebviewView (`agentResume.panel`) replacing templated menus during gray rollout via `agentResume.sidebarViewMode`. |
 | tree views and drag/drop | `apps/extension/src/tree/`, `apps/extension/src/gtd/`, `apps/extension/src/notes/`, `apps/extension/src/acp/acpChatTree.ts` | Sessions, ACP Chats, GTD, and Notes sidebar surfaces. |
 | settings UI and sync bridge | `apps/extension/src/settings/` | Extension settings webview, schema, and synchronized panel-home settings values. |
 | context menus | `apps/extension/src/menu/`, `apps/extension/scripts/generate-*-menu-contributions.mjs` | Generated project, session, and handoff contributions. |

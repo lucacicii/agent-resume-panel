@@ -2,8 +2,8 @@
   "name": "agent-resume-panel",
   "displayName": "Agent Resume Panel",
   "publisher": "wuzhengzhe",
-  "description": "Browse, search, and resume Codex, Claude Code, Antigravity CLI, Grok Build, OpenCode, Pi, Prime Agent, OMP, and Cursor CLI sessions from a VS Code sidebar — ACP Chat, GTD, multi-note Markdown, LLM assist. Cursor IDE composer metadata is indexed too.",
-  "version": "2.15.1",
+  "description": "Local-first AI agent session history, ACP Chat, GTD, Markdown notes & Local MCP server for Claude Code, Codex, Antigravity, Cursor, OpenCode, OMP, Pi, Prime, Grok & Alma in VS Code — search, preview, auto-rename, summarize, and resume sessions.",
+  "version": "2.31.5",
   "icon": "resources/icon.png",
   "private": true,
   "author": "lucacicii",
@@ -16,6 +16,11 @@
   "bugs": {
     "url": "https://github.com/lucacicii/agent-resume-panel/issues"
   },
+  "qna": "marketplace",
+  "galleryBanner": {
+    "color": "#0d1117",
+    "theme": "dark"
+  },
   "engines": {
     "vscode": "^1.92.0"
   },
@@ -25,37 +30,40 @@
     "Other"
   ],
   "keywords": [
-    "markdown",
-    "gtd",
-    "note",
     "ai",
     "agent",
     "coding agent",
-    "codex",
-    "cursor",
     "claude",
     "claude code",
-    "grok",
-    "opencode",
-    "pi",
+    "codex",
     "antigravity",
+    "cursor",
+    "opencode",
+    "omp",
+    "pi",
+    "grok",
+    "mcp",
+    "mcp server",
+    "acp",
     "session",
+    "session history",
     "resume",
     "chat",
-    "acp",
-    "sidebar",
-    "session os",
-    "preview",
+    "gtd",
+    "markdown",
+    "notes",
     "search",
-    "sqlite",
-    "terminal",
     "llm",
     "summarize",
     "rename",
+    "sidebar",
+    "terminal",
+    "herdr",
     "vscodium"
   ],
   "activationEvents": [
     "onStartupFinished",
+    "onView:agentResume.panel",
     "onView:agentResume.sessions",
     "onView:agentResume.acpChats",
     "onView:agentResume.gtd",
@@ -83,6 +91,7 @@
     "onCommand:agentResume.newPiSession",
     "onCommand:agentResume.newPrimeSession",
     "onCommand:agentResume.newOmpSession",
+    "onCommand:agentResume.newAlmaSession",
     "onCommand:agentResume.newCodexAppSession",
     "onCommand:agentResume.favoriteProject",
     "onCommand:agentResume.unfavoriteProject",
@@ -96,6 +105,7 @@
     "onCommand:agentResume.renameAcpChat",
     "onCommand:agentResume.openAcpSettings",
     "onCommand:agentResume.openSettings",
+    "onCommand:agentResume.configureMcp",
     "onCommand:agentResume.autoRenameSession",
     "onCommand:agentResume.handoffTo.codex",
     "onCommand:agentResume.handoffTo.claude",
@@ -104,13 +114,14 @@
     "onCommand:agentResume.handoffTo.opencode",
     "onCommand:agentResume.handoffTo.pi",
     "onCommand:agentResume.handoffTo.prime",
-    "onCommand:agentResume.handoffTo.omp"
+    "onCommand:agentResume.handoffTo.omp",
+    "onCommand:agentResume.handoffTo.alma"
   ],
   "main": "./out/extension.js",
   "scripts": {
     "merge:manifest": "node scripts/merge-extension-manifest.mjs",
     "precompile": "pnpm run merge:manifest",
-    "compile": "node ../../scripts/run-tsc.mjs --cwd . -p ./",
+    "compile": "node ../../scripts/run-tsc.mjs --cwd . -p ./ && node scripts/copy-mcp-bundle.mjs",
     "watch": "node ../../scripts/run-tsc.mjs --cwd . -p ./ -w",
     "package": "pnpm run compile && node scripts/package.mjs",
     "install:local": "pnpm run package && node scripts/install-local.mjs",
@@ -193,6 +204,11 @@
           "default": "",
           "description": "Optional Cursor IDE User directory. Empty uses the platform default; only composer metadata is read."
         },
+        "agentResume.almaHome": {
+          "type": "string",
+          "default": "",
+          "description": "Optional Alma data directory containing chat_threads.db. Empty uses the platform default."
+        },
         "agentResume.panelHome": {
           "type": "string",
           "default": "~/.agent-resume-panel",
@@ -203,13 +219,6 @@
           "default": "",
           "description": "SQLite catalog database path. Empty uses <panelHome>/catalog.db."
         },
-        "agentResume.catalog.syncMaxItems": {
-          "type": "number",
-          "default": 10000,
-          "minimum": 500,
-          "maximum": 50000,
-          "description": "Maximum sessions per sync pass written into the catalog (per-provider loaders use this cap during sync)."
-        },
         "agentResume.catalog.stalePolicy": {
           "type": "string",
           "enum": [
@@ -217,16 +226,17 @@
             "purge"
           ],
           "default": "off",
-          "description": "When a session disappears from agent storage during sync: off keeps all catalog rows; purge deletes rows not refreshed in the latest sync."
+          "description": "When a session disappears from agent storage during sync: off keeps all catalog rows; purge deletes rows no longer present in agent storage."
         },
-        "agentResume.catalog.sidebarMode": {
+        "agentResume.sidebarViewMode": {
           "type": "string",
           "enum": [
-            "legacy",
-            "full"
+            "webview",
+            "tree",
+            "both"
           ],
-          "default": "legacy",
-          "description": "Sidebar session cap. legacy uses Max Sessions; full shows up to syncMaxItems."
+          "default": "webview",
+          "description": "Sidebar presentation mode: webview (unified panel), tree (legacy tree views), or both."
         },
         "agentResume.acp.autoApprovePermissions": {
           "type": "string",
@@ -268,6 +278,21 @@
             "@agentclientprotocol/claude-agent-acp@latest"
           ],
           "description": "Launch arguments for Claude ACP agent."
+        },
+        "agentResume.acp.agents.agy.command": {
+          "type": "string",
+          "default": "agy",
+          "description": "Launch command for Antigravity ACP agent."
+        },
+        "agentResume.acp.agents.agy.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "acp"
+          ],
+          "description": "Launch arguments for Antigravity ACP agent."
         },
         "agentResume.acp.agents.grok.command": {
           "type": "string",
@@ -367,13 +392,6 @@
           "default": "auto",
           "description": "Extension UI language. auto follows the VS Code display language; choose a language to override."
         },
-        "agentResume.maxItems": {
-          "type": "number",
-          "default": 10000,
-          "minimum": 20,
-          "maximum": 50000,
-          "description": "Maximum number of sessions to load into the panel."
-        },
         "agentResume.terminalMode": {
           "type": "string",
           "enum": [
@@ -456,7 +474,7 @@
             "never"
           ],
           "default": "auto",
-          "description": "Whether New Session commands start inside Herdr: auto (when project matches a Herdr Space), always, or never."
+          "description": "Whether New Session commands start inside Herdr: auto (start in Herdr when local herdr-core is running, auto-creating a Space if needed), always, or never."
         },
         "agentResume.showArchivedCodex": {
           "type": "boolean",
@@ -488,6 +506,21 @@
           "default": false,
           "description": "Show Cursor IDE subagent composer headers."
         },
+        "agentResume.showIncognitoAlma": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show incognito Alma threads in the panel."
+        },
+        "agentResume.showSubagentAlma": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show Alma subagent threads (threads with a parent thread) in the panel."
+        },
+        "agentResume.showTempWorkspaceAlma": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show Alma threads in temporary workspaces."
+        },
         "agentResume.editorNewSessionProvider": {
           "type": "string",
           "enum": [
@@ -499,10 +532,20 @@
             "pi",
             "prime",
             "omp",
-            "cursor"
+            "cursor",
+            "alma",
+            "acp",
+            "acp:codex",
+            "acp:claude",
+            "acp:agy",
+            "acp:grok",
+            "acp:opencode",
+            "acp:pi",
+            "acp:prime",
+            "acp:omp"
           ],
           "default": "codex",
-          "description": "CLI agent provider started by the editor title bar New Session button."
+          "description": "Agent provider (CLI or ACP Chat) started by the editor title bar New Session button."
         },
         "agentResume.claudeResumeMode": {
           "type": "string",
@@ -570,11 +613,17 @@
           "maximum": 500000,
           "description": "Maximum characters of conversation sent to the LLM."
         },
+        "agentResume.llm.autoRenameBackground": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically rename unnamed sessions from the last 10 minutes in the background after refresh or when a Herdr session becomes idle. Requires LLM configuration."
+        },
         "agentResume.projectMenu.mainActions": {
           "type": "array",
           "items": {
             "type": "string",
             "enum": [
+              "openFolder",
               "favorite",
               "setProjectAlias",
               "openProject",
@@ -588,22 +637,26 @@
               "newPiSession",
               "newPrimeSession",
               "newOmpSession",
+              "newAlmaSession",
               "newCodexAppSession",
               "openProjectNote",
-              "deleteProjectNote"
+              "deleteProjectNote",
+              "archiveProject"
             ]
           },
           "default": [
+            "openFolder",
             "newCodexSession",
             "newClaudeSession"
           ],
-          "description": "Project context menu items shown outside Show More. Array order is the preferred sequence. Open Folder is always visible."
+          "description": "Project context menu items shown outside Show More and as hover actions on project rows. Array order is the preferred sequence."
         },
         "agentResume.projectMenu.itemOrder": {
           "type": "array",
           "items": {
             "type": "string",
             "enum": [
+              "openFolder",
               "favorite",
               "setProjectAlias",
               "openProject",
@@ -616,12 +669,15 @@
               "newPiSession",
               "newPrimeSession",
               "newOmpSession",
+              "newAlmaSession",
               "newCodexAppSession",
               "openProjectNote",
-              "deleteProjectNote"
+              "deleteProjectNote",
+              "archiveProject"
             ]
           },
           "default": [
+            "openFolder",
             "favorite",
             "setProjectAlias",
             "openProject",
@@ -634,9 +690,11 @@
             "newPiSession",
             "newPrimeSession",
             "newOmpSession",
+            "newAlmaSession",
             "newCodexAppSession",
             "openProjectNote",
-            "deleteProjectNote"
+            "deleteProjectNote",
+            "archiveProject"
           ],
           "description": "Preferred display order for all configurable project context menu actions."
         },
@@ -650,7 +708,7 @@
               "openInGhostty",
               "previewSession",
               "renameSession",
-              "removeSessionFromPanel",
+              "archiveSession",
               "autoRenameSession",
               "setGtdStatus",
               "collapseParentProject",
@@ -676,7 +734,7 @@
               "openInGhostty",
               "previewSession",
               "renameSession",
-              "removeSessionFromPanel",
+              "archiveSession",
               "autoRenameSession",
               "setGtdStatus",
               "collapseParentProject",
@@ -690,7 +748,7 @@
             "openInGhostty",
             "previewSession",
             "renameSession",
-            "removeSessionFromPanel",
+            "archiveSession",
             "autoRenameSession",
             "setGtdStatus",
             "collapseParentProject",
@@ -727,24 +785,35 @@
     "views": {
       "agentResume": [
         {
+          "id": "agentResume.panel",
+          "name": "Agent Resume",
+          "type": "webview",
+          "icon": "$(layers)",
+          "when": "config.agentResume.sidebarViewMode != 'tree'"
+        },
+        {
           "id": "agentResume.sessions",
           "name": "Sessions",
-          "icon": "$(history)"
+          "icon": "$(history)",
+          "when": "config.agentResume.sidebarViewMode != 'webview'"
         },
         {
           "id": "agentResume.acpChats",
           "name": "ACP Chats",
-          "icon": "$(comment-discussion)"
+          "icon": "$(comment-discussion)",
+          "when": "config.agentResume.sidebarViewMode != 'webview'"
         },
         {
           "id": "agentResume.gtd",
           "name": "GTD",
-          "icon": "$(tag)"
+          "icon": "$(tag)",
+          "when": "config.agentResume.sidebarViewMode != 'webview'"
         },
         {
           "id": "agentResume.notes",
           "name": "Notes",
-          "icon": "$(notebook)"
+          "icon": "$(notebook)",
+          "when": "config.agentResume.sidebarViewMode != 'webview'"
         }
       ]
     },
@@ -838,6 +907,12 @@
         "icon": "$(settings-gear)"
       },
       {
+        "command": "agentResume.configureMcp",
+        "title": "Configure Local MCP Server…",
+        "category": "Agent Resume",
+        "icon": "$(plug)"
+      },
+      {
         "command": "agentResume.collapseParentProject",
         "title": "Collapse Project",
         "category": "Agent Resume"
@@ -885,6 +960,11 @@
       {
         "command": "agentResume.handoffTo.omp",
         "title": "Hand Off to OMP",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.handoffTo.alma",
+        "title": "Hand Off to Alma",
         "category": "Agent Resume"
       },
       {
@@ -2560,28 +2640,13 @@
         "category": "Agent Resume"
       },
       {
-        "command": "agentResume.zh-cn.newPrimeSession",
-        "title": "新建 Prime Agent 会话",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.ja.newPrimeSession",
-        "title": "新しい Prime Agent セッション",
-        "category": "Agent Resume"
-      },
-      {
         "command": "agentResume.newOmpSession",
         "title": "New OMP Session",
         "category": "Agent Resume"
       },
       {
-        "command": "agentResume.zh-cn.newOmpSession",
-        "title": "新建 OMP 会话",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.ja.newOmpSession",
-        "title": "新しい OMP セッション",
+        "command": "agentResume.toggleCurrentProjectFilter",
+        "title": "Toggle Current Project Filter",
         "category": "Agent Resume"
       },
       {
@@ -2620,8 +2685,13 @@
         "category": "Agent Resume"
       },
       {
-        "command": "agentResume.removeSessionFromPanel",
-        "title": "Remove from Panel",
+        "command": "agentResume.archiveSession",
+        "title": "Archive Session",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.unarchiveSession",
+        "title": "Unarchive Session",
         "category": "Agent Resume"
       },
       {
@@ -2633,6 +2703,12 @@
         "command": "agentResume.setSessionGtdStatus",
         "title": "Set GTD Status…",
         "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.clearDoneGtdStatus",
+        "title": "Clear @done GTD Status",
+        "category": "Agent Resume",
+        "icon": "$(clear-all)"
       },
       {
         "command": "agentResume.openSessionNote",
@@ -2670,6 +2746,16 @@
         "category": "Agent Resume"
       },
       {
+        "command": "agentResume.archiveNote",
+        "title": "Archive Note",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.unarchiveNote",
+        "title": "Unarchive Note",
+        "category": "Agent Resume"
+      },
+      {
         "command": "agentResume.deleteNote",
         "title": "Delete Note",
         "category": "Agent Resume"
@@ -2691,6 +2777,32 @@
         "icon": "$(plus)"
       },
       {
+        "command": "agentResume.newNoteFolder",
+        "title": "New Folder…",
+        "category": "Agent Resume",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "agentResume.renameNoteFolder",
+        "title": "Rename Folder",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.archiveNoteFolder",
+        "title": "Archive Folder",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.unarchiveNoteFolder",
+        "title": "Unarchive Folder",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.deleteNoteFolder",
+        "title": "Delete Folder",
+        "category": "Agent Resume"
+      },
+      {
         "command": "agentResume.importNotes",
         "title": "Import Markdown Notes…",
         "category": "Agent Resume",
@@ -2707,6 +2819,18 @@
         "title": "Clear Notes Filter",
         "category": "Agent Resume",
         "icon": "$(clear-all)"
+      },
+      {
+        "command": "agentResume.enableCurrentProjectFilter",
+        "title": "Filter: Current Project",
+        "category": "Agent Resume",
+        "icon": "$(folder)"
+      },
+      {
+        "command": "agentResume.disableCurrentProjectFilter",
+        "title": "Filter: Showing Current Project (Click to Show All)",
+        "category": "Agent Resume",
+        "icon": "$(folder-active)"
       },
       {
         "command": "agentResume.refreshNotes",
@@ -2756,6 +2880,21 @@
         "category": "Agent Resume"
       },
       {
+        "command": "agentResume.linkHerdrTerminal",
+        "title": "Link Herdr Terminal…",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.unlinkHerdrTerminal",
+        "title": "Unlink Herdr Terminal",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.revealInHerdrTerminal",
+        "title": "Reveal in Herdr",
+        "category": "Agent Resume"
+      },
+      {
         "command": "agentResume.sortProjectSessionsUpdatedDesc",
         "title": "Sort by Updated (Newest First)",
         "category": "Agent Resume"
@@ -2783,6 +2922,16 @@
       {
         "command": "agentResume.unfavoriteProject",
         "title": "Remove from Favorites",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.archiveProject",
+        "title": "Archive Project",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.unarchiveProject",
+        "title": "Unarchive Project",
         "category": "Agent Resume"
       },
       {
@@ -2828,6 +2977,11 @@
       {
         "command": "agentResume.newPiSession",
         "title": "New Pi Session",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.newAlmaSession",
+        "title": "New Alma Session",
         "category": "Agent Resume"
       },
       {

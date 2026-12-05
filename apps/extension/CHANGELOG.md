@@ -8,6 +8,235 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.31.5]
+
+#### 新增与改进
+
+- **统一运行时状态监控与状态栏聚合**：新增 `SessionStatusService`、`AcpStatusTracker` 与 `StatusBarMonitor`，整合 Herdr 终端与 ACP Chat 的实时运行状态（`needs_input` / `error` / `working` / `done` / `idle`）及未读完成提示，并在状态栏、侧边栏、Sessions 树、ACP Chat 树与聊天面板中一致呈现。
+
+### [2.31.4]
+
+#### 文档
+
+- **补充 Herdr Core Bridge 联动说明**：在仓库与扩展中英文 `README.md` 及 `docs/panel/resume-and-targets.md` 中完善与 `Herdr Core Bridge` 的互补分工、动态会话标题同步、终端右键快捷操作（预览 / 笔记 / GTD）、手动关联解绑与定位以及恢复目标说明。
+
+### [2.31.3]
+
+#### 改进
+
+- **市场元数据与文档 SEO 优化**：优化扩展 `description`、30 项高相关性 `keywords`、`qna` 与深色 `galleryBanner`，并在中英文 README 补齐 Marketplace / Open VSX 徽章、安装入口及常见 FAQ。
+
+### [2.31.2]
+
+#### 改进
+
+- **移除 `maxItems` 条数上限，全量索引本地会话**：移除 `maxItems`、`catalog.syncMaxItems` 与 `catalog.sidebarMode` 截断配置及查询上限，全量同步所有本地历史会话并按分页加载展示。
+- **基于 `source_sig` 的增量会话同步**：在 `catalog.db` `sessions` 表新增 `source_sig` 签名列，通过文件元数据签名与并发 I/O 跳过未变化会话的读取与写库，仅对变更记录增量落库（Cursor CLI 改为先枚举路径再按需读取元数据）。
+- **ACP Chat 流式输出与工具调用增量更新**：流式输出思考过程与正文时仅追加新增后缀而非重置整块 DOM；正文/思考分片跳过发送不变的 `toolCalls`，工具调用条目按值签名就地局部更新，避免整组重建。
+
+### [2.31.1]
+
+#### 改进
+
+- **收紧子序列模糊匹配，消除长文与 URL 散字母误召回**：Pass 3 模糊子序列匹配不再扫描长篇 `summary`，改为逐个匹配短标识字段（标题、文件名、分支名、项目目录名）并增加跨度与连续/词边界密度校验；`queries[]` 多同义词检索在已有精准命中时不再注入噪声模糊结果。
+- **MCP `search_agent_resume` 默认 `merged` 混排与 8KB 体积硬预算**：默认返回按相关度统一混排的 `merged` Top-K 列表（默认 `limit=8`），移除 `snippet`/`summary`/`snippets` 重复冗余，并通过自适应裁剪将单次响应稳定控制在 **7.8KB** 以内，避免客户端触发落盘截断。
+- **MCP `get_session` 与 `list_projects` 体积瘦身**：`get_session` 默认仅返回格式化后的 `transcript` 与 `transcriptMeta`（默认 `maxChars=5500`，按需传 `includeTurns: true` 获取结构化数组）；`list_projects` 新增 `search` 关键词过滤与 `limit`（默认 `50`）。
+- **强化 MCP 工具意图触发描述**：优化 `search_agent_resume` 与 `get_session` 的 `description`，显式引导客户端 Agent 在回忆跨工具历史任务、项目归属与进度结论时优先检索会话与笔记。
+
+### [2.31.0]
+
+#### 新增
+
+- **搜索引擎 v2（BM25 + 中文 2-gram + 多词 RRF 融合）**：`search_index.db` 升级至 Schema v2（版本变更自动重建），引入 FTS5 原生 `bm25()` 字段加权排序、去重中文 2-gram 倒排虚表（2 字中文词直达毫秒级倒排索引，不再全表 `LIKE`）、多词 AND 优先自动降级 OR 召回，以及多同义词 `queries[]` RRF 融合与多段高密度 `snippets` 抽取。
+- **搜索结果附带结尾结论与可读时间**：建索引时统一解析对话轮次，自动提取每条会话最后一条 `assistant` 回复精简结论（`lastAssistantSnippet`）、总轮次（`turnCount`）及 `updatedAtIso`，便于快速判断任务完成状态与时间线索。
+- **MCP `search_agent_resume` 离线自动同步与增强筛选**：脱离 VS Code 时按 TTL 自动增量同步各 Agent 会话与索引（强制 `stalePolicy: "off"` 并在检测到 `catalog.db` 刚更新时避让），新增 `queries`、`providers`、`since`/`until`（支持 `24h`/`7d`/ISO）、`archiveScope`、`mode: "merged"` 跨类型混排、`snippetChars`/`maxSnippets`、`refresh` 参数，支持项目别名/worktree 联动解析，并切换为紧凑 JSON 节省 Token。
+- **MCP `get_session` 结构化轮次切片读取**：默认保持 `view: "head"`，新增 `tail`（直达收尾结论不截断最后回复）、`around` + `aroundQuery`（按关键词定位前后轮次）与 `range`（`fromTurn`～`toTurn`）模式，输出带 `[Turn #N | ISO时间 | role]` 的结构化对话与 `transcriptMeta`。
+
+#### 改进与修复
+
+- **复用 SQLite 只读连接与参数化查询**：为 `search_index.db` 增加带 `inode` 校验和空闲自动释放的只读连接池，并将查询 SQL 全部改为参数化绑定。
+- **修复 `gtdStatus: "any-tagged"` 与 AGY 会话读取 Bug**：修复 `search_agent_resume` 传入 `any-tagged` 时返回 0 条的过滤错误；修复 `get_session` 读取 `agy` 会话时因 `transcript_refs` 指向 `history.jsonl` 而跳过 `brain/.../transcript_full.jsonl` 导致丢失 assistant 回复与时间戳的问题。
+
+### [2.30.0]
+
+#### 新增
+
+- **ACP 对话支持 GTD 状态与 AI 自动重命名**：ACP 对话（`provider === "chat"`）现已支持在悬停按钮与右键菜单中设置 GTD 状态及手动/后台 AI 自动重命名，并支持从 GTD 视图直接点击打开对应 ACP Chat 面板。
+
+#### 改进
+
+- **后台自动重命名时间窗口调整为 10 分钟**：`agentResume.llm.autoRenameBackground` 后台扫描范围由最近 24 小时调整为最近 10 分钟，并同步更新中/英/日文设置说明文案。
+
+### [2.29.0]
+
+#### 新增
+
+- **GTD Tab 统一展示已打标笔记与会话**：GTD 侧边栏（Webview 与原生 Tree 视图）现已同时聚合显示未归档的 GTD 笔记与 CLI 会话，按更新时间倒序混排并支持「仅当前项目」过滤，且支持直接在 GTD 视图打开或右键管理笔记。
+- **`@完成` 一键清除 GTD 状态**：在 `@完成`（`done`）分组行悬停操作与右键菜单新增「清除 `@完成` GTD 状态」，带二次确认弹窗（不删除会话或笔记本身），一键清理当前范围下所有 `@完成` 会话与笔记。
+- **本地 MCP GTD 读写工具**：新增 `set_session_gtd_status`、`clear_session_gtd_status`、`set_note_gtd_status`、`clear_note_gtd_status` 4 个工具，支持单条/批量设置与清除 GTD 状态（含按 `status` 如 `done` 批量清理），并自动同步 `search_index.db`。
+
+#### 改进
+
+- **GTD 状态全语言翻译补全**：为简体中文（`@收集箱` / `@下一步` / `@等待中` / `@以后再说` / `@参考资料` / `@完成`）与日文（`@インボックス` / `@次の行動` / `@待機中` / `@いつかやる` / `@参考資料` / `@完了`）补全全部 GTD 状态标签翻译。
+
+### [2.28.0]
+
+#### 改进
+
+- **「会话」Tab 一站式整合 ACP 与 CLI 对话**：将统一侧边栏收口为 **`会话 | GTD | 笔记`** 3 个 Tab，在「会话」Tab 内新增 **`全部 / CLI / ACP`** 快速筛选胶囊（自动记忆上次筛选并平滑迁移旧 `ACP 对话` Tab 状态），无需切换 Tab 即可筛选查看、创建或管理 ACP 对话。
+- **当前工作区置顶与父子目录嵌套**：在「收藏项目」上方直接置顶当前打开的工作区项目（附 **`当前`** 徽标），按路径包含关系自动嵌套展示子仓库，并在 `ACP` / `CLI` 筛选下保留全部已知子目录（无该类会话时显示 `0`），方便就地直接新建首条对话。
+- **项目行 hover 随筛选动态切换 & 精简工具栏**：移除工具栏冗余的全局新建按钮，统一由项目行 hover / 右键直接按筛选发起会话——`全部` 模式额外附带「新建 ACP 对话」入口，`CLI` 模式仅保留 CLI 创建项，`ACP` 模式将支持 ACP 的代理一键映射为对应 ACP 对话直达。
+- **ACP 实时同步与右键菜单闭环**：新建、更新或重命名 ACP 对话时即时同步刷新「会话」列表；支持在「会话」Tab 内直接重命名 ACP 对话并隐藏仅限 CLI 的菜单项。
+
+### [2.27.0]
+
+#### 新增
+
+- **笔记自定义嵌套子目录**：支持在 **笔记库 / 项目 / 会话** 视图下新建、重命名、删除自定义嵌套子目录，并支持跨目录移动笔记，按层级分类整理 Markdown 笔记。
+- **笔记与目录非破坏性归档**：支持对单篇笔记、项目/会话目录及自定义子目录执行归档与取消归档（不删除磁盘上的 Markdown 文件）；向已归档目录中新建或恢复笔记时会自动恢复该目录，同时保留原有已归档条目。
+- **本地 MCP 笔记目录与归档工具**：新增 `list_note_directories`、`create_note_directory`、`archive_note`、`unarchive_note`、`archive_note_directory`、`unarchive_note_directory` 6 个工具，并为 `list_notes` 增加 `relDir` 与 `archiveScope` 筛选参数。
+
+#### 改进
+
+- **ACP 与 Notes 侧边栏一键全部折叠**：为 **ACP Chats** 与 **Notes** 视图工具栏补充「全部折叠」按钮，折叠所有展开的项目与自定义子目录分组。
+
+### [2.26.2]
+
+#### 文档
+
+- **修正 Open VSX 商店名称与安装链接**：将仓库根 [README.md](../../README.md) 中的 Open VSX 扩展标识从错误的 `agent-resume-panel-v2` 修正为 `agent-resume-panel`（`wuzhengzhe.agent-resume-panel`），并补充 Open VSX 直达链接（VS Code Marketplace 仍为 `lucacicii.agent-resume-panel-v2`）。
+
+### [2.26.1]
+
+#### 改进
+
+- **项目「打开文件夹」支持自定义菜单与行内悬停**：将 Project 的「打开文件夹」（`openFolder`）纳入「自定义项目菜单」（`projectMenu.mainActions` / `projectMenu.itemOrder`），默认选中且位于第一位，支持与其他项目操作一样拖动排序、配置到项目行上 hover 显示，或取消勾选后收纳进「显示更多」（已归档项目仍保留在右键菜单顶部）。
+
+### [2.26.0]
+
+#### 新增
+
+- **会话管理器分页**：将会话管理器由滚动无限加载升级为标准分页视图，支持首页/上一页/页码/下一页/末页跳转、每页条数切换（`20 / 50 / 100 / 200`，默认 `50`）、跨页保留已勾选会话，以及在 Resync / 切换归档范围 / 归档操作后保留当前搜索词、筛选条件与页码。
+- **ACP 对话文件链接导航**：支持在 ACP Chat 回复与工具调用记录中点击文件、行号、列号或行范围直接跳转到编辑器对应位置（工作区外路径在系统文件管理器中定位）。
+- **本地 MCP 归档与恢复工具**：新增 `archive_session`、`unarchive_session`、`archive_project`、`unarchive_project` 4 个可逆归档工具，为 `list_sessions` 与 `list_projects` 增加 `archiveScope` 参数，并监听 `catalog.db` 外部归档变更以自动刷新面板。
+
+#### 改进
+
+- **「搜索会话」秒开优化**：打开「搜索会话」时不再在创建 Webview 前同步阻塞全量 `refresh`，改为立即弹出面板并并行预热首屏数据，后台异步执行 catalog 刷新与索引同步。
+
+### [2.25.0]
+
+#### 新增
+
+- **会话与项目归档（Archived 分区）**：将「从面板移除」升级为可逆的归档机制，新增侧边栏 **已归档** 分区与项目/会话归档、取消归档操作（原生历史记录始终保留；同一目录下产生新会话时已归档项目会自动取消归档），并在 **Session Manager** 与 **Search** 中补充归档状态筛选与批量归档/恢复支持。
+
+#### 改进
+
+- **Webview 右键 Popover 菜单折叠收纳**：
+  - **Session 右键菜单**：结合 `sessionMenu.mainActions` 与 `sessionMenu.itemOrder` 将未勾选项归入 **`显示更多 ▸`** 子菜单（已归档会话保留「取消归档会话」在一级菜单），并将 Herdr 与 ChatGPT / Codex IDE / Claude Code 面板等外部入口统一收拢至 **`外部打开与 Herdr ▸`** 子菜单。
+  - **Project 右键菜单**：将 11 个新建会话动作统一折叠至 **`新建会话 ▸`** 子菜单，其余项目操作依据 `projectMenu.mainActions` 收纳进 **`显示更多 ▸`** 子菜单。
+  - **子菜单高亮与视觉优化**：展开子菜单时高亮当前激活的父级菜单项并增强子菜单层叠阴影。
+
+### [2.24.1]
+
+#### 新增
+
+- **本地 MCP 服务推广说明与使用引导**：
+  - 在仓库根目录 [README.md](../../README.md)、商店 [apps/extension/README.md](README.md) 与 [MCP 使用文档](../../docs/panel/mcp.md) 中补充本地 stdio MCP（12 款客户端一键配置、零云端、关闭 VS Code 仍可用）亮点说明与典型提问示例，并补齐 Alma 客户端文档。
+  - 在侧边栏底部新增可关闭的本地 MCP 引导横幅（仅在尚未注册任何 MCP 客户端且未关闭时展示），支持「一键配置」「了解详情（直达设置页本地 MCP 分栏）」与状态自动联动刷新。
+  - 在「Agent Resume 设置 → 本地 MCP」新增「启用后你可以这样问 AI」场景卡片与一键复制示例提示词。
+
+### [2.24.0]
+
+#### 新增
+
+- **统一侧边栏 Webview 面板（`agentResume.panel`）**：新增集成 **Sessions / ACP 对话 / GTD / 笔记 Notes** 四合一标签页的侧边栏 Webview 视图，默认启用并支持通过设置项 `agentResume.sidebarViewMode`（`webview` / `tree` / `both`）与旧版原生 TreeView 平滑切换或并存对比。
+- **动态上下文菜单与即时悬停操作**：复用现有 `projectMenu.*` / `sessionMenu.*` 配置动态渲染行内悬停快捷按钮与 `⋯` / 右键浮层菜单（支持官方 Agent 图标、Handoff 与排序子菜单、即时 Tooltip 提示及分区上下移动），无需等待静态菜单模板重载，同时保留原生 `InputBox` / `QuickPick` / `Modal` 二次交互。
+
+### [2.23.0]
+
+#### 新增
+
+- **Alma 会话与客户端集成**：支持只读同步 Alma 本地数据库（`chat_threads.db`）的会话记录与全文检索索引，并通过设置开关按需显示无痕对话（`showIncognitoAlma`）、子代理对话（`showSubagentAlma`）和临时工作区（`showTempWorkspaceAlma`）。
+- **预览、导出与原生重命名**：支持 Alma 对话正文与 `reasoning` 思考过程预览、JSON Transcript 导出，以及优先通过 Alma API（`PUT /api/threads/:id` + `skipUpdatedAt: true`）或离线 SQLite 回退保持时间排序不变的原生重命名。
+- **无 UI 模拟恢复、新建与 Handoff**：通过 Alma REST API（`POST /api/refs/open` 直跳 `alma://thread/<id>`、`/api/workspaces` + `POST /api/threads` 新建绑定项目工作区的对话、`/api/threads/:id/send` 投递 Handoff Brief）完成恢复、新建会话与双向 Handoff，同时支持在「本地 MCP」中一键向 `~/.config/alma/mcp.json` 注册 `agent-resume` MCP 服务并配备官方图标。
+
+### [2.22.0]
+
+#### 新增
+
+- **内置本地 stdio MCP 服务（`@agent-resume/mcp`）**：将 `packages/mcp` 打包为零依赖单文件运行时并随扩展内置分发（`out/mcp-server.cjs`），提供 6 个本地只读查询工具（`search_agent_resume`、`list_notes`、`read_note`、`list_sessions`、`get_session`、`list_projects`），注册后释放至 `~/.agent-resume-panel/bin/agent-resume-mcp.cjs`，关闭 VS Code 后仍可独立使用并在扩展升级时自动同步。
+- **全支持 Agent 一键配置与自主安装提示词**：在命令面板（`Agent Resume: Configure Local MCP Server…`）和「Agent Resume 设置 → 本地 MCP」中支持一键写入/注销 **Claude Code、Codex CLI、Antigravity、Cursor、OpenCode、Grok Build、Pi、Prime Agent、OMP、VS Code、Gemini CLI** 的本地 MCP 配置，并提供「复制 Agent 安装提示词」功能让任意 Agent 自主完成配置与校验。
+- **MCP 服务说明与连通性检测**：设置页内置「本地 MCP」分区展示全部 6 个 MCP 工具说明与各客户端实时注册状态，支持一键执行真实的 stdio JSON-RPC `initialize` / `tools/list` 握手检测。
+
+### [2.21.0]
+
+#### 新增
+
+- **Session / ACP / Notes 三列并行全文模糊搜索**：重构「搜索会话」面板为始终三列并行布局（Sessions | ACP 对话 | 笔记 Notes），各列独立计数、滚动与分页；在 `panelHome/search_index.db` 中基于 SQLite FTS5 `trigram` 索引增量抽取所有本地对话纯文本（覆盖 JSONL 会话、Antigravity `brain` 日志、OpenCode SQLite、ACP 对话与 Notes Markdown 正文），支持中英文子串、多词 `AND`、`<3` 字符短词回退、标题/元数据子序列模糊匹配以及正文命中片段高亮；搜索框右侧提供圆形索引刷新按钮。
+- **项目快捷方式 + 关键字筛选下拉**：保留「全部项目」、收藏与最近项目快捷 Chips，同时新增支持关键字模糊过滤与键盘导航的项目下拉选择器。
+- **预览页面关键字查找（`Ctrl+F` / `Cmd+F`）**：在独立预览页面与搜索预览弹窗头部新增查询图标按钮及 `Ctrl+F` / `Cmd+F` 快捷键，支持 Markdown 与 Raw 双模式下的即时高亮、命中计数与上下跳转。
+
+#### 优化
+
+- **点击搜索结果保留搜索面板并在新视图中打开**：点击 Session、ACP 或 Notes 搜索结果后不再关闭「搜索会话」面板；Notes 与会话/ACP 对话均在旁侧新分栏视图（`ViewColumn.Beside`）中打开。
+
+### [2.20.0]
+
+#### 新增
+
+- **Herdr 终端关联、解绑与定位及扩展 API**：在会话菜单新增「关联 Herdr 终端」「取消关联 Herdr 终端」「在 Herdr 终端中显示」命令（支持 `en`/`zh-cn`/`ja`）；`AgentResumePanelApi` v1 新增 `linkSessionToTerminal` 与 `unlinkSessionFromTerminal` 供 `Herdr Core Bridge` 复用相同的安全校验与语义，`listSessions` 附带 `updatedAt` 并按最近时间倒序返回；解绑时写入 `alma.session.unlinked` 墓碑标记以防带恢复参数的终端被重新自动关联，重新关联或接管时自动清除并写入规范的三段式标签。
+
+#### 修复
+
+- **Herdr 实时会话解析与空闲状态徽标**：每次匹配重新读取终端 `tty` 记录，避免同一 PTY 执行 `/new` 后仍沿用旧会话标签；仅自动接管确实正在运行目标会话的实时终端，拒绝关联运行其他会话的终端；解绑时清除所有指向该会话的终端标签，并为 `idle` 状态实时终端显示区分未匹配会话的 `Herdr 空闲` 徽标。
+- **重命名会话保留原有时间戳**：重命名写入任务/索引/摘要文件时保留原 `mtime` 与会话 `updatedAt`；`sessionSync` 计算最后活跃时间时忽略标题与 `session_info` 记录，并将文本缓存键同时绑定 `ctime` 与 `mtime`。
+- **Handoff 摘要请求失败容错**：`chatCompletion` 自动重试瞬时传输错误并保留底层 `cause` 详情，支持 `llm.requestTimeoutMs`（5s–600s）；请求失败时回退为包含失败原因与更长原文尾部的确定性摘要并发出提示，不再直接中止 Handoff，同时补充空会话错误翻译。
+- **ACP Chat 思考过程块自动滚动**：流式生成思考过程时自动滚动到最新内容。
+
+### [2.19.1]
+
+#### 修复
+
+- **扩展商店 README 文档链接失效**：将 `apps/extension/README.md` 中的相对路径文档链接（如 Antigravity ACP 合规说明、扩展文档与更新日志）改为完整的 GitHub `blob/develop` 链接，避免经 `vsce package` 打包后在 VS Code Marketplace / Open VSX 详情页解析为 404，并同步更新 README 中的版本标注。
+
+### [2.19.0]
+
+#### 新增
+
+- **后台自动重命名（带去重保护）**：支持通过 `agentResume.llm.autoRenameBackground` 在刷新后或 Herdr 会话变为空闲时，自动在后台为最近 24 小时内未重命名的会话生成标题，并对已处理会话进行去重。
+- **Herdr 新建会话自动创建 Space**：在本地 `herdr-core` 运行时，`agentResume.herdrNewSessionMode` 为 `auto` 也会直接通过 Herdr 启动 New Session；若项目路径尚无匹配的 Herdr Space，则自动创建以目录名命名的 Space 并移入终端。
+
+#### 修复
+
+- **Herdr New Session 终端重名回退**：启动新建会话前对 live 终端名称自动去重（如 `pi-new-2`）并在名称冲突时回退无名创建，避免同一 Agent 启动第二个会话时回退到普通 VS Code 终端。
+
+### [2.18.0]
+
+#### 新增
+
+- **「仅看当前项目」全局快速筛选（Toggle）**：在 Sessions、ACP Chats、GTD、Notes 四个侧边栏视图标题栏新增联动开关（`$(folder)` / `$(folder-active)`）及 `agentResume.toggleCurrentProjectFilter` 命令，按当前打开工作区路径（含子目录、符号链接与多根工作区）过滤会话、ACP 对话、GTD 分组计数及 Notes（含关联当前项目的 Library 任务笔记），并在视图副标题展示当前筛选范围。
+
+### [2.17.0]
+
+#### 新增
+
+- **Antigravity (`agy`) ACP 支持**：新增 `agy` 作为 ACP Chat 代理（默认启动命令 `agy acp`），支持在 ACP 对话面板、设置项（`agentResume.acp.agents.agy.*`）、编辑器标题栏新建会话（`acp:agy`）与会话目录中使用，同时支持 en/zh-cn/ja 多语言。
+- **Antigravity ACP 合规边界与文档说明**：保持纯薄客户端直连未修改的官方 `agy acp`，不触碰或代理 OAuth 凭证、不启用向 `agy` 的 ACP Handoff，并在 README 与 ACP Chat 文档中补充政策与合规说明。
+
+### [2.16.0]
+
+#### 新增
+
+- **ACP 对话页面全面重构**：对齐主流编码助手交互体验，支持居中阅读列布局、明暗主题自适应 Agent 图标、可折叠思考过程块、结构化工具调用时间线（点击路径跳转源码）、原地更新的执行计划卡片、`/` 斜杠命令自动补全、代码块复制与消息复制、图片拖拽上传及点击放大灯箱、IME 组词保护与智能自动滚动。
+- **多 Agent 统一配置控件**：归一化各 ACP Agent 的标准 `configOptions`（Model / Mode / 推理强度 / Boolean 开关）与旧版 `modes` / `models` 字段，支持按类别排序与切换，消除重复选项。
+- **编辑器标题栏新建会话支持 ACP**：在设置 `agentResume.editorNewSessionProvider` 中新增 `acp`（每次选择代理）及 `acp:codex`、`acp:claude`、`acp:grok`、`acp:opencode`、`acp:pi`、`acp:prime`、`acp:omp` 直连选项。
+
+#### 修复
+
+- **Pi ACP 启动路径与失效工作目录容错**：显式解析并注入 `PI_ACP_PI_COMMAND`，在历史会话的 `projectPath` 已移动或删除时自动回退到匹配的工作区或主目录，避免 `pi-acp` 误报 `executable not found`。
+- **Pi ACP 重复 Thinking 下拉框**：当响应已返回标准 `configOptions` 时不再从兼容字段 `modes` / `models` 额外合成下拉框。
+
 ### [2.15.1]
 
 #### 优化
@@ -571,6 +800,235 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.31.5]
+
+#### Added & Improved
+
+- **Unified Runtime Status Monitoring & Status Bar Aggregation**: Added `SessionStatusService`, `AcpStatusTracker`, and `StatusBarMonitor` to unify live runtime states (`needs_input`, `error`, `working`, `done`, `idle`) and unread-completion tracking across Herdr terminals and ACP Chats in the status bar, sidebar, tree views, and chat panels.
+
+### [2.31.4]
+
+#### Documentation
+
+- **Document Herdr Core Bridge Integration**: Updated the bilingual root and extension `README.md` files and `docs/panel/resume-and-targets.md` with complementary role details, live status badges, dynamic session title sync, Herdr terminal context actions (Preview / Notes / GTD), manual link/unlink & reveal, and resume target documentation.
+
+### [2.31.3]
+
+#### Improved
+
+- **Marketplace Metadata & README SEO**: Refined extension `description`, 30 targeted `keywords`, `qna`, and dark `galleryBanner`, and added Marketplace / Open VSX badges, install links, and FAQ to README.
+
+### [2.31.2]
+
+#### Improved
+
+- **Remove `maxItems` Caps for Complete Local Session Indexing**: Removed `maxItems`, `catalog.syncMaxItems`, and `catalog.sidebarMode` truncation settings and query limits so all local sessions are synced and paginated cleanly.
+- **Incremental `source_sig` Session Sync**: Added a `source_sig` column to the `sessions` table in `catalog.db` with concurrent file-signature checks to skip re-reading and re-writing unchanged session files (with metadata path enumeration before reading for Cursor CLI).
+- **Incremental ACP Chat Text & Tool-Call Streaming**: Append only new thinking/text suffixes per delta instead of resetting the block DOM, skip unchanged `toolCalls` payloads during text/thinking deltas, and patch tool-call items by value signature rather than rebuilding the group.
+
+### [2.31.1]
+
+#### Improved
+
+- **Tighter Fuzzy Subsequence Matching**: Excluded long `summary` bodies from Pass 3 fuzzy subsequence scanning, matching per short identifier field (`title`, `filename`, `branch`, project directory) with span and contiguity/boundary density thresholds; `queries[]` RRF fusion skips noisy fuzzy expansion when exact/FTS hits already exist.
+- **Default `merged` Mode & 8KB Response Budget for `search_agent_resume`**: Switched the default layout to relevance-ranked `merged` (`limit=8`), removed duplicate `snippet`/`summary` text, and added adaptive compaction capping payloads under **7.8KB** so results stay inline without client truncation.
+- **Slimmer `get_session` & Filterable `list_projects`**: `get_session` omits duplicate `turns` array by default (`includeTurns: true` to opt in, default `maxChars=5500`), and `list_projects` adds `search` and `limit` (default `50`).
+- **Clearer Intent-Driven MCP Tool Descriptions**: Sharpened `search_agent_resume` and `get_session` descriptions so coding agents prioritize history/note lookup on recall prompts before scanning the filesystem.
+
+### [2.31.0]
+
+#### Added
+
+- **Search Engine v2 (BM25 + CJK 2-gram + Multi-Query RRF)**: Upgraded `search_index.db` to schema v2 (automatic rebuild on schema mismatch) with FTS5 native `bm25()` weighted ranking, deduplicated CJK 2-gram FTS inverted indexing (eliminating full-table `LIKE` scans for 2-char Chinese terms), AND-first with automatic OR fallback for multi-term queries, multi-synonym `queries[]` RRF fusion, and multi-window dense `snippets`.
+- **Completion Conclusions & ISO Timestamps in Search Hits**: Unified per-turn transcript extraction now indexes each session's `lastAssistantSnippet`, `turnCount`, `createdAt`, and `updatedAtIso` so callers can assess task outcome and timing directly from search results.
+- **MCP `search_agent_resume` Offline Auto-Sync & Richer Filters**: Added TTL-based incremental catalog + search sync (`stalePolicy: "off"` with `catalog.db` mtime avoidance when VS Code is active), `queries`, `providers`, `since`/`until` (`24h`/`7d`/ISO), `archiveScope`, `mode: "merged"`, `snippetChars`/`maxSnippets`, `refresh`, project alias/worktree scope resolution, and compact JSON output.
+- **MCP `get_session` Structured Turn Slicing**: Keeps `view: "head"` as default and adds `tail` (preserves closing turns within character budget), `around` + `aroundQuery`, and `range` (`fromTurn`..`toTurn`) modes with `[Turn #N | ISO | role]` formatting, `transcriptMeta`, and `turns`.
+
+#### Improved & Fixed
+
+- **SQLite Read Connection Reuse & Parameterized Queries**: Added inode-checked, idle-expiring read-only SQLite connection caching for `search_index.db` and converted search queries to bound SQL parameters.
+- **Fixed `gtdStatus: "any-tagged"` & Antigravity Transcript Reading**: Fixed `any-tagged` GTD filtering returning zero hits in unified search, and fixed `get_session` skipping Antigravity `brain/.../transcript_full.jsonl` logs when `transcript_refs` pointed to `history.jsonl`.
+
+### [2.30.0]
+
+#### Added
+
+- **GTD Status & AI Auto-Rename for ACP Chats**: ACP conversations (`provider === "chat"`) now support **Set GTD Status…** and **Auto Rename Session** (both inline hover / context menu and silent background auto-rename), and clicking an ACP chat from the GTD tab opens its ACP Chat panel directly.
+
+#### Improved
+
+- **10-Minute Window for Background Auto-Rename**: Narrowed the `agentResume.llm.autoRenameBackground` scan window from the last 24 hours to the last 10 minutes, and updated the localized setting descriptions (EN / ZH-CN / JA).
+
+### [2.29.0]
+
+#### Added
+
+- **Unified GTD Sessions & Notes View**: The **GTD** sidebar tab (both Webview and native TreeView) now displays active GTD-tagged Markdown notes alongside CLI sessions, sorted together by last updated timestamp, respecting the **Current Project** filter, and supporting direct note opening and context-menu actions.
+- **One-Click Clear `@done` GTD Status**: Added a **Clear `@done` GTD Status** action (inline hover button + context menu) on the `@done` bucket with a modal confirmation, clearing `@done` tags across both sessions and notes in the active scope without deleting any files or transcripts.
+- **Local MCP GTD Mutation Tools**: Added `set_session_gtd_status`, `clear_session_gtd_status`, `set_note_gtd_status`, and `clear_note_gtd_status` (supporting single, batched, and bulk-by-status clearing such as `status="done"`, with automatic `search_index.db` sync).
+
+#### Improved
+
+- **Complete GTD Status Translations**: Added Simplified Chinese and Japanese translations for all GTD status labels (`@inbox`, `@next`, `@waiting`, `@someday`, `@reference`, and `@done`).
+
+### [2.28.0]
+
+#### Improved
+
+- **Unified ACP & CLI Workflow in Sessions Tab**: Streamlined the unified sidebar to **Sessions | GTD | Notes** and added a persisted **All / CLI / ACP** filter bar inside **Sessions** (automatically migrating saved legacy ACP tab state), so you can browse, create, and manage ACP chats without switching tabs.
+- **Pinned Current Workspace & Nested Sub-Repositories**: Pinned open workspace project(s) directly above **Favorite Projects** with a **Current** badge, nesting child repositories under their parent folder and keeping known workspace sub-directories visible with `0` count under **CLI / ACP** filters for instant session creation.
+- **Filter-Aware Project Hover Actions & Cleaner Toolbar**: Removed redundant global New Session / New ACP toolbar buttons in favor of direct project-row hover and context-menu actions — showing a **New ACP Chat** shortcut alongside CLI actions in **All** mode, CLI-only actions in **CLI** mode, and one-click agent-specific ACP chat launch buttons in **ACP** mode.
+- **Live ACP Sync & Context-Menu Cleanup**: ACP chat creation, updates, and renames now immediately refresh the **Sessions** tree; ACP rows in **Sessions** support inline rename and hide CLI-only menu actions.
+
+### [2.27.0]
+
+#### Added
+
+- **Custom Nested Note Subdirectories**: Create, rename, and delete custom nested subdirectories under **Library**, **Projects**, and **Sessions**, and move notes across folders for hierarchical Markdown note organization.
+- **Non-Destructive Note & Directory Archiving**: Archive and unarchive individual notes, project/session folders, and custom subdirectories without deleting Markdown files on disk; creating or restoring a note inside an archived directory automatically unarchives the folder while keeping older archived items archived.
+- **Local MCP Note Directory & Archive Tools**: Added `list_note_directories`, `create_note_directory`, `archive_note`, `unarchive_note`, `archive_note_directory`, and `unarchive_note_directory`, plus `relDir` and `archiveScope` filtering on `list_notes`.
+
+#### Improved
+
+- **Collapse All in ACP & Notes Sidebar Tabs**: Added a **Collapse All** toolbar button to the **ACP Chats** and **Notes** tabs to collapse expanded project groups and nested note subdirectories in one click.
+
+### [2.26.2]
+
+#### Documentation
+
+- **Fix Open VSX Extension ID & Install Link**: Corrected the Open VSX Registry instructions in the root [README.md](../../README.md) from `agent-resume-panel-v2` to `agent-resume-panel` (`wuzhengzhe.agent-resume-panel`) with a direct Open VSX link, matching the actual registry identifiers (VS Code Marketplace remains `lucacicii.agent-resume-panel-v2`).
+
+### [2.26.1]
+
+#### Improved
+
+- **Customizable Project "Open Folder" & Inline Hover Action**: Added `openFolder` to the **Customize Project Menu** (`projectMenu.mainActions` / `projectMenu.itemOrder`), checked by default and ordered first so it can be reordered, toggled for project-row hover quick actions, or folded into **Show More** when unchecked (archived projects still keep **Open Folder** at the top of their context menu).
+
+### [2.26.0]
+
+#### Added
+
+- **Session Manager Pagination**: Upgraded Session Manager from infinite scroll to classic pagination with first/prev/page-number/next/last navigation, configurable page size (`20 / 50 / 100 / 200`, default `50`), cross-page selection persistence, and preservation of active search/filter/page state across resync, archive-scope switches, and archive actions.
+- **ACP Chat File Navigation**: Click file paths (including line, column, and line-range references) in ACP Chat messages and tool-call locations to jump directly to the target line in the editor (or reveal in OS file explorer when outside the workspace).
+- **Local MCP Archive/Unarchive Tools**: Added reversible `archive_session`, `unarchive_session`, `archive_project`, and `unarchive_project` MCP tools, `archiveScope` filtering on `list_sessions` and `list_projects`, and automatic UI refresh when external `catalog.db` archive changes occur.
+
+#### Improved
+
+- **Faster "Search Sessions" Panel Startup**: Removed blocking full `refresh` before creating the Search Sessions Webview and preloaded the initial search payload in parallel while the Webview boots, deferring catalog refresh to the background.
+
+### [2.25.0]
+
+#### Added
+
+- **Session & Project Archiving (`Archived` Section)**: Replaced panel removal with reversible archiving for both sessions and projects, adding an **Archived** sidebar section and unarchive actions (native history is preserved, and archived projects automatically unarchive when a new session starts in the same directory), along with archive filtering and bulk archive/unarchive in **Session Manager** and **Search**.
+
+#### Improved
+
+- **Webview Context Popover Menu Folding**:
+  - **Session context menu**: Respects `sessionMenu.mainActions` and `sessionMenu.itemOrder` by folding unchecked items into a **`Show More ▸`** submenu (while keeping **Unarchive Session** at top level for archived sessions), and groups Herdr / ChatGPT / Codex IDE / Claude Code panel entries into an **`Open in / Herdr ▸`** submenu.
+  - **Project context menu**: Groups all 11 `new*Session` actions under a **`New Session ▸`** submenu and folds unchecked project actions into **`Show More ▸`** based on `projectMenu.mainActions`.
+  - **Submenu polish**: Highlights the active parent menu item while its submenu is open and strengthens submenu shadow separation.
+
+### [2.24.1]
+
+#### Added
+
+- **Local MCP Server Promotion & Onboarding**:
+  - Highlighted the built-in local stdio MCP server across root [README.md](../../README.md), Marketplace/Open VSX [apps/extension/README.md](README.md), and [MCP docs](../../docs/panel/mcp.md) with concrete example prompts, zero-cloud/offline benefits, and full 12-client coverage (including Alma).
+  - Added a compact, dismissible Local MCP onboarding banner to the bottom of the unified sidebar when no MCP clients are registered yet, with **Set Up MCP…**, **Details** (deep-linking to **Settings → Local MCP**), and automatic hiding once a client is registered.
+  - Added a **"What You Can Ask Your Agent"** example prompts section with one-click copy buttons inside **Agent Resume Settings → Local MCP**.
+
+### [2.24.0]
+
+#### Added
+
+- **Unified Sidebar Webview Panel (`agentResume.panel`)**: Added a unified tabbed WebviewView covering **Sessions / ACP Chats / GTD / Notes** at the top of the Agent Resume sidebar, enabled by default with `agentResume.sidebarViewMode` (`webview` / `tree` / `both`) to switch between or compare alongside legacy TreeViews.
+- **Dynamic Context Menus & Instant Hover Actions**: Replaced static menu-slot expansion inside the Webview with dynamic inline hover buttons and custom `⋯` / right-click popover menus driven by existing `projectMenu.*` / `sessionMenu.*` settings—featuring official provider icons, Handoff and Sort submenus, instant hover tooltips, and section reordering while retaining native `InputBox` / `QuickPick` / `Modal` prompts.
+
+### [2.23.0]
+
+#### Added
+
+- **Alma Session Provider & Search**: Added read-only sync of Alma `chat_threads.db` into the catalog and SQLite FTS5 unified search index, with settings toggles for incognito threads (`showIncognitoAlma`), subagent threads (`showSubagentAlma`), and temporary workspaces (`showTempWorkspaceAlma`), plus configurable `almaHome`.
+- **Preview, Export & Native Rename**: Added Alma transcript preview (including `reasoning` thinking blocks), `alma-thread-*.json` export, and timestamp-preserving rename via `PUT /api/threads/:id` (`skipUpdatedAt: true`) with offline SQLite fallback.
+- **API-Driven Resume, New Chat & Handoff**: Added UI-simulation-free Alma resume (`POST /api/refs/open` with `alma://thread/<id>`), workspace-bound new chat creation (`POST /api/workspaces` + `POST /api/threads`), bidirectional Handoff delivery (`POST /api/threads/:id/send`), official Alma icon, and `~/.config/alma/mcp.json` registration in Local MCP setup.
+
+### [2.22.0]
+
+#### Added
+
+- **Built-in Local Stdio MCP Server (`@agent-resume/mcp`)**: Bundled `packages/mcp` as a zero-dependency single-file runtime (`out/mcp-server.cjs`) inside the extension, exposing 6 read-only local query tools (`search_agent_resume`, `list_notes`, `read_note`, `list_sessions`, `get_session`, `list_projects`). Installed to `~/.agent-resume-panel/bin/agent-resume-mcp.cjs` on registration so it keeps working even when VS Code is closed and stays in sync across extension upgrades.
+- **One-Click Multi-Agent MCP Setup & Agent Self-Install Prompt**: Added `Agent Resume: Configure Local MCP Server…` and a dedicated **Local MCP** section in Agent Resume Settings to register or unregister `agent-resume` across **Claude Code, Codex CLI, Antigravity, Cursor, OpenCode, Grok Build, Pi, Prime Agent, OMP, VS Code, and Gemini CLI**, plus a one-click **Copy Agent Install Prompt** action so any agent can configure itself.
+- **MCP Service Catalog & Live Handshake Verification**: Added tool descriptions, per-client registration badges, and a **Verify MCP Registration** check in Settings that validates registered client configs and runs a live stdio JSON-RPC `initialize` / `tools/list` handshake.
+
+### [2.21.0]
+
+#### Added
+
+- **Parallel 3-Column Full-Text Fuzzy Search (Sessions / ACP / Notes)**: Redesigned the Search panel into a persistent 3-column layout (Sessions | ACP Chats | Notes) with independent counts, scrolling, and pagination; added an incremental SQLite FTS5 `trigram` index (`search_index.db`) extracting pure user/assistant conversation text across JSONL providers, Antigravity `brain` logs, OpenCode SQLite, ACP threads, and Notes Markdown bodies, supporting CJK/English substring search, multi-term queries, `<3`-char fallback, metadata subsequence fuzzy matching, and highlighted body snippets, alongside a circular index-refresh button.
+- **Project Shortcuts & Keyword-Filterable Dropdown**: Kept quick shortcut chips for All / favorited / recent projects and added a searchable project dropdown with keyword filtering and keyboard navigation.
+- **In-Preview Keyword Find (`Ctrl+F` / `Cmd+F`)**: Added a search icon button and `Ctrl+F` / `Cmd+F` find bar to both the standalone Session Preview panel and the Search panel's preview modal, supporting match highlighting, counts, and next/previous navigation across Markdown and Raw modes.
+
+#### Improved
+
+- **Keep Search Panel Open & Open Results Beside**: Clicking a search result no longer closes the Search panel, and Notes now open in `ViewColumn.Beside` alongside Sessions and ACP chats.
+
+### [2.20.0]
+
+#### Added
+
+- **Herdr Terminal Link/Unlink/Reveal Commands & Extension API**: Added `linkHerdrTerminal`, `unlinkHerdrTerminal`, and `revealInHerdrTerminal` session menu commands with `en`/`zh-cn`/`ja` localization; extended `AgentResumePanelApi` v1 with `linkSessionToTerminal` and `unlinkSessionFromTerminal` (sharing the runs-other-session guard and `forgetSession` semantics with `Herdr Core Bridge`), plus `updatedAt` on session summaries sorted most-recent-first; unlinking now writes an `alma.session.unlinked` tombstone to prevent resume-flag argv from resurrecting a removed link, while linking or live adoption clears it and writes the canonical 3-part `<provider>:id:<id>` label.
+
+#### Fixed
+
+- **Herdr Live Session Resolution & Idle Badge**: Re-reads the terminal's `tty` record on every match so `/new` in the same PTY no longer keeps the ended session's label; only adopts live terminals demonstrably running the session and refuses to link terminals running another session; clears all labels naming a session on unlink and renders a distinct `Herdr Idle` badge for idle live matches.
+- **Preserve Session Timestamps on Rename**: Preserves file `mtime` and stamps rewritten summary/index/task metadata with the session's `updatedAt` instead of `Date.now()`; excludes title and `session_info` entries from last-activity timestamps in `sessionSync` and keys its text cache on both `ctime` and `mtime`.
+- **Handoff Brief Resilience & Timeouts**: Retries transient transport failures in `chatCompletion` while preserving the underlying `cause`, honors `llm.requestTimeoutMs` (clamped 5s–600s), falls back to a deterministic brief containing the failure reason and a longer verbatim tail instead of aborting handoff, and translates empty-session errors.
+- **ACP Chat Thinking Block Auto-Scroll**: Automatically scrolls the thinking block to keep the latest streamed content visible.
+
+### [2.19.1]
+
+#### Fixed
+
+- **Broken README Doc Links on Extension Marketplaces**: Replaced relative doc and changelog links in `apps/extension/README.md` (including the Antigravity ACP policy & compliance section) with full GitHub `blob/develop` URLs so `vsce package` no longer rewrites them into 404 links on VS Code Marketplace / Open VSX, and updated the extension version badge in the README.
+
+### [2.19.0]
+
+#### Added
+
+- **Background Auto-Rename with Deduplication**: Added `agentResume.llm.autoRenameBackground` to automatically rename unnamed sessions from the last 24 hours in the background after refresh or when a Herdr session becomes idle, with deduplication.
+- **Auto-Create Herdr Space on New Session**: In `auto` mode, New Session commands now start in Herdr whenever local `herdr-core` is running; if no Space matches the project folder, a Space named after the folder is automatically created and attached.
+
+#### Fixed
+
+- **Herdr New Session Name Collisions**: Deduplicates live terminal names (e.g. `pi-new-2`) and retries without an explicit name on conflict so launching a second session for the same provider stays in Herdr instead of falling back to a plain VS Code terminal.
+
+### [2.18.0]
+
+#### Added
+
+- **Global Current Project Filter Toggle**: Added a synchronized `Filter: Current Project` toggle button (`$(folder)` / `$(folder-active)`) across the Sessions, ACP Chats, GTD, and Notes view title bars (plus `agentResume.toggleCurrentProjectFilter`). Filters SQLite catalog queries and tree data by the open workspace folders (including nested subdirectories, symlinks, multi-root workspaces, and project-linked Library task notes) with live view description indicators and `en`/`zh-cn`/`ja` localization.
+
+### [2.17.0]
+
+#### Added
+
+- **Antigravity (`agy`) ACP Support**: Added `agy` as an ACP Chat provider (default launch `agy acp`) across the ACP Chat panel, settings (`agentResume.acp.agents.agy.*`), editor title-bar new session (`acp:agy`), session catalog, and `en`/`zh-cn`/`ja` locales.
+- **Antigravity ACP Policy & Compliance**: Keeps integration strictly within the thin-client boundary (unmodified `agy acp` over standard stdio, no OAuth extraction/proxying, ACP Handoff excluded for `agy`) and documents policy & compliance details in README and ACP Chat docs.
+
+### [2.16.0]
+
+#### Added
+
+- **ACP Chat UI/UX Redesign**: Aligned with mainstream coding-agent chat workflows — centered thread layout, theme-aware official agent icons, collapsible Thinking/Reasoning block, structured Tool Calls timeline with clickable file locations, in-place Plan checklist updates, `/` slash-command autocomplete, code block & turn copy buttons, drag-and-drop image uploads with lightbox zoom, IME-safe composer, and smart auto-scroll.
+- **Unified Multi-Agent Config Controls**: Normalized ACP `configOptions` (Model / Mode / Reasoning effort / Boolean toggles) alongside legacy `modes` / `models` without duplicating controls.
+- **ACP Support in Editor New Session Provider**: Added `acp` (prompt for ACP agent) and direct `acp:codex`, `acp:claude`, `acp:grok`, `acp:opencode`, `acp:pi`, `acp:prime`, `acp:omp` choices to `agentResume.editorNewSessionProvider`.
+
+#### Fixed
+
+- **Pi ACP executable resolution & missing workspace fallback**: Resolve and pass `PI_ACP_PI_COMMAND`, validate working directories before spawn, and fall back gracefully to the matching workspace folder or home directory when a historical `projectPath` no longer exists.
+- **Duplicate Thinking dropdown in Pi ACP**: Do not synthesize extra selectors from legacy `modes` / `models` shims when the agent already returns standard `configOptions`.
 
 ### [2.15.1]
 

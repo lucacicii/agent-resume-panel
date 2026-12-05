@@ -1,4 +1,4 @@
-export { resolvePanelHome, catalogDbPath } from "./panelHome";
+export { resolvePanelHome, catalogDbPath, searchIndexDbPath } from "./panelHome";
 export {
   UI_LANGUAGE_SETTING,
   UI_LANGUAGE_AUTO,
@@ -21,7 +21,7 @@ export {
   summaryLanguagesMatch
 } from "./i18n";
 export type { UiLocale, UiLanguagePreference } from "./i18n";
-export { sanitizeAgentHomes } from "./transcript/homes";
+export { defaultAlmaHome, sanitizeAgentHomes } from "./transcript/homes";
 export { syncAgentSessions } from "./sessionSync";
 export type { AgentSessionSyncOptions } from "./sessionSync";
 export {
@@ -31,9 +31,12 @@ export {
   setProjectAliasById,
   upsertProjectAliasesBatch,
   ensureProjectsCatalogSchema,
+  ensureProjectForPath,
   listProjects,
-  hideProjectInCatalog,
-  unhideAllProjectsInCatalog,
+  archiveProjectInCatalog,
+  unarchiveProjectInCatalog,
+  unarchiveProjectForPathIfArchived,
+  unarchiveAllProjectsInCatalog,
   setProjectPinnedInCatalog,
   setProjectLocalPath,
   reconcileProjectsFromSessions,
@@ -41,6 +44,11 @@ export {
   mergeProjectsInCatalog,
   splitProjectPathInCatalog
 } from "./catalog/projects";
+export {
+  archiveSessionsInCatalog,
+  unarchiveSessionsInCatalog,
+  unarchiveSessionInCatalog
+} from "./catalog/mutations";
 export type { ProjectRow } from "./catalog/projects";
 export { isForeignUserPath, toPortableKey, expandPortableKey } from "./pathUtils";
 export {
@@ -50,6 +58,18 @@ export {
   sessionDirKey,
   ownerRelDir,
   ownerAbsDir,
+  ownerRelDirWithSubPath,
+  absDirFromRelDir,
+  noteRelMdPathInDir,
+  noteAbsMdPathInDir,
+  ownerRelDirFromRelDir,
+  parentRelDir,
+  isOwnerRootRelDir,
+  isArchivableRelDir,
+  ancestorArchivableRelDirs,
+  normalizeRelDir,
+  normalizeSubPath,
+  validateNoteDirName,
   noteRelMdPath,
   noteAbsMdPath,
   noteAbsAssetsDir,
@@ -68,13 +88,18 @@ export type {
   SessionNoteOwner,
   NoteOwnerJson
 } from "./notes/paths";
-export type { NoteRecord } from "./notes/catalogNotes";
+export type { NoteRecord, NoteDirectoryRecord } from "./notes/catalogNotes";
 export {
   listAllNotes,
   getNoteById,
   getNoteByRelPath,
   listSessionNotes,
   listProjectNotes,
+  listAllNoteDirectories,
+  getNoteDirectoryByRelDir,
+  upsertNoteDirectoryRecord,
+  deleteNoteDirectoriesByRelDirs,
+  renameNoteDirectoryInCatalog,
   upsertNoteRecord,
   deleteNoteRecord,
   deleteNotesByRelPaths,
@@ -85,6 +110,18 @@ export {
   listLegacySessionNotes,
   listLegacyProjectNotes
 } from "./notes/catalogNotes";
+export {
+  loadNoteArchiveMap,
+  getNoteArchivedAtMs,
+  archiveNotes,
+  unarchiveNotes,
+  loadNoteDirArchiveMap,
+  getNoteDirArchivedAtMs,
+  archiveNoteDirectories,
+  unarchiveNoteDirectories,
+  unarchiveNotesWithAncestors,
+  unarchiveAncestorNoteDirsIfArchived
+} from "./notes/archive";
 export { NotesStore } from "./notes/store";
 export type { ImportNotesResult } from "./notes/store";
 export { reconcileNotesIndex, migrateLegacyNotesToDisk } from "./notes/reconcile";
@@ -144,3 +181,39 @@ export {
   ensureExtensionCatalogSchema,
   resetCatalogSchemaCache
 } from "./catalog/db";
+export {
+  AUTO_RENAME_CLAIM_TTL_MS,
+  AUTO_RENAME_MAX_ATTEMPTS,
+  listBackgroundAutoRenameCandidates,
+  claimSessionAutoRename,
+  markSessionAutoRenameDone,
+  markSessionAutoRenameSkipped,
+  markSessionAutoRenameFailed,
+  setUserTitleIfUnsetInCatalog
+} from "./catalog/autoRenameState";
+export type { AutoRenameCandidateQueryOptions } from "./catalog/autoRenameState";
+export {
+  SEARCH_SCHEMA_VERSION,
+  SEARCH_INDEX_SCHEMA_SQL,
+  ensureSearchIndexSchema,
+  resetSearchIndexSchemaCache,
+  closeSearchReadConnections,
+  hasInProcessSqlite,
+  syncSearchIndex,
+  queryUnifiedSearch,
+  fuzzySubsequenceScore,
+  extractBestSnippet,
+  extractTopSnippets
+} from "./search";
+export type {
+  SearchArchiveScope,
+  SearchDocType,
+  SearchProjectScopeInput,
+  SearchPageSpec,
+  UnifiedSearchRequest,
+  UnifiedSearchHit,
+  UnifiedSearchColumnResult,
+  UnifiedSearchResult,
+  SyncSearchIndexOptions,
+  SearchIndexSyncStats
+} from "./search";

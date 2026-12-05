@@ -48,5 +48,10 @@ export class SessionTreeDragDrop implements vscode.TreeDragAndDropController<Tre
 }
 
 function isSectionKindValue(value: unknown): value is SectionKind {
-  return value === "recentRoot" || value === "favoritesRoot" || value === "projectsRoot";
+  return (
+    value === "recentRoot" ||
+    value === "currentProjectRoot" ||
+    value === "favoritesRoot" ||
+    value === "projectsRoot"
+  );
 }

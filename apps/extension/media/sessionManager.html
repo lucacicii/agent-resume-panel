@@ -26,6 +26,11 @@
               spellcheck="false"
             />
           </div>
+          <select id="archive-filter" class="select" aria-label="Archive filter">
+            <option value="active">Active</option>
+            <option value="archived">Archived</option>
+            <option value="all">All</option>
+          </select>
           <select id="age-filter" class="select" aria-label="Age filter">
             <option value="all">All ages</option>
             <option value="7">Older than 7 days</option>
@@ -48,7 +53,8 @@
           </div>
           <div class="bulk-actions">
             <button id="export-selected" type="button" class="btn">Export</button>
-            <button id="hide-selected" type="button" class="btn btn-warn">Remove from panel</button>
+            <button id="unarchive-selected" type="button" class="btn hidden">Unarchive</button>
+            <button id="archive-selected" type="button" class="btn btn-warn">Archive</button>
           </div>
         </div>
       </section>
@@ -64,6 +70,27 @@
           <div id="list-spacer" class="list-spacer"></div>
           <div id="list-rows" class="list-rows"></div>
         </div>
+        <footer id="pagination-bar" class="pagination-bar">
+          <div id="pagination-info" class="pagination-info"></div>
+          <div class="pagination-controls">
+            <label class="page-size-wrap">
+              <span id="page-size-label">Per page</span>
+              <select id="page-size" class="select select-sm" aria-label="Per page">
+                <option value="20">20</option>
+                <option value="50" selected>50</option>
+                <option value="100">100</option>
+                <option value="200">200</option>
+              </select>
+            </label>
+            <div class="page-nav">
+              <button id="page-first" type="button" class="btn btn-sm" aria-label="First page">«</button>
+              <button id="page-prev" type="button" class="btn btn-sm" aria-label="Previous page">‹</button>
+              <div id="page-numbers" class="page-numbers"></div>
+              <button id="page-next" type="button" class="btn btn-sm" aria-label="Next page">›</button>
+              <button id="page-last" type="button" class="btn btn-sm" aria-label="Last page">»</button>
+            </div>
+          </div>
+        </footer>
       </section>
     </div>
     <script nonce="{{nonce}}" src="{{scriptUri}}"></script>

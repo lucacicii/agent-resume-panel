@@ -2,5 +2,7 @@ export {
   loadProjectAliasesMap,
   getProjectAliasFromCatalog,
   setProjectAliasInCatalog,
-  upsertProjectAliasesBatch
+  upsertProjectAliasesBatch,
+  archiveProjectInCatalog,
+  unarchiveProjectInCatalog
 } from "@agent-resume/core/extension";

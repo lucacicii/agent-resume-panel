@@ -16,5 +16,5 @@ export async function resolveSessionById(
   }
 
   const catalog = loadCatalogSettings(config);
-  return querySessionById(catalog.dbPath, provider, id);
+  return querySessionById(catalog.dbPath, provider, id, { includeArchived: true });
 }

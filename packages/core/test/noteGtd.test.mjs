@@ -5,9 +5,12 @@ import path from "node:path";
 import test from "node:test";
 import {
   clearNoteGtdStatus,
+  clearNotesGtdByStatus,
+  clearNotesGtdStatus,
   getNoteGtdStatus,
   NotesStore,
-  setNoteGtdStatus
+  setNoteGtdStatus,
+  setNotesGtdStatus
 } from "../dist/index.js";
 
 test("note GTD status is catalog metadata and never rewrites Markdown", async () => {
@@ -41,6 +44,24 @@ test("note GTD status is catalog metadata and never rewrites Markdown", async ()
     assert.equal(await getNoteGtdStatus(catalogDb, record.noteId), undefined);
     assert.equal((await store.getNote(record.noteId)).gtdStatus, undefined);
     assert.match(await store.readNoteContent(record.noteId), /:::gtd next\nLegacy directive\n:::/);
+
+    const second = await store.createLibraryNote("# Second Note\n");
+    assert.equal(await setNotesGtdStatus(catalogDb, [record.noteId, second.noteId], "done"), 2);
+    assert.equal(await getNoteGtdStatus(catalogDb, record.noteId), "done");
+    assert.equal(await getNoteGtdStatus(catalogDb, second.noteId), "done");
+
+    assert.equal(await clearNotesGtdStatus(catalogDb, [record.noteId]), 1);
+    assert.equal(await getNoteGtdStatus(catalogDb, record.noteId), undefined);
+    assert.equal(await getNoteGtdStatus(catalogDb, second.noteId), "done");
+
+    assert.equal(await clearNotesGtdByStatus(catalogDb, "done"), 1);
+    assert.equal(await getNoteGtdStatus(catalogDb, second.noteId), undefined);
+
+    await store.setNoteGtdStatus(record.noteId, "done");
+    await store.setNoteGtdStatus(second.noteId, "done");
+    assert.equal(await store.clearNotesGtdStatus([record.noteId, second.noteId]), 2);
+    assert.equal((await store.getNote(record.noteId)).gtdStatus, undefined);
+    assert.equal((await store.getNote(second.noteId)).gtdStatus, undefined);
   } finally {
     await fs.rm(panelHome, { recursive: true, force: true });
   }

@@ -12,6 +12,7 @@ interface LocalizedUiRefreshTargets {
   refreshSessionPreview?: () => Promise<void>;
   refreshSessionManager?: () => Promise<void>;
   refreshAcpChatPanels?: () => Promise<void>;
+  refreshSidebarPanel?: () => Promise<void>;
 }
 
 let targets: LocalizedUiRefreshTargets = {};
@@ -33,7 +34,8 @@ export async function refreshAllLocalizedUi(showToast = true): Promise<void> {
     targets.refreshSessionSearch?.(),
     targets.refreshSessionPreview?.(),
     targets.refreshSessionManager?.(),
-    targets.refreshAcpChatPanels?.()
+    targets.refreshAcpChatPanels?.(),
+    targets.refreshSidebarPanel?.()
   ]);
 
   if (showToast) {

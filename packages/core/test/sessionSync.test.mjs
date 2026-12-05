@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
   DEFAULT_AGENT_HOMES,
   catalogDbPath,
+  defaultAlmaHome,
   defaultCursorIdeUserDataHome,
   expandHome,
   loadAllAgentSessions,
@@ -33,8 +34,8 @@ function buildSyncOptions(settings, overrides = {}) {
     ompHome: expandHome(homes.ompHome || DEFAULT_AGENT_HOMES.ompHome),
     cursorHome: expandHome(homes.cursorHome || DEFAULT_AGENT_HOMES.cursorHome),
     cursorIdeUserDataHome: expandHome(homes.cursorIdeUserDataHome || defaultCursorIdeUserDataHome()),
+    almaHome: expandHome(homes.almaHome || defaultAlmaHome()),
     configuredAgentHomes: settings.agentHomes,
-    maxItems: sync.maxItems ?? 10_000,
     stalePolicy: sync.stalePolicy || "off",
     showArchivedCodex: sync.showArchivedCodex === true,
     showArchivedOpenCode: sync.showArchivedOpenCode === true,
@@ -42,6 +43,9 @@ function buildSyncOptions(settings, overrides = {}) {
     showSubagentGrok: sync.showSubagentGrok === true,
     showArchivedCursorIde: sync.showArchivedCursorIde === true,
     showSubagentCursorIde: sync.showSubagentCursorIde === true,
+    showIncognitoAlma: sync.showIncognitoAlma === true,
+    showSubagentAlma: sync.showSubagentAlma === true,
+    showTempWorkspaceAlma: sync.showTempWorkspaceAlma === true,
     ...overrides
   };
 }
@@ -120,7 +124,8 @@ test("syncs ten providers, preserves local enhancements, and isolates provider f
     primeHome: path.join(root, "prime"),
     ompHome: path.join(root, "omp"),
     cursorHome: path.join(root, "cursor"),
-    cursorIdeUserDataHome: path.join(root, "cursor-ide-user")
+    cursorIdeUserDataHome: path.join(root, "cursor-ide-user"),
+    almaHome: path.join(root, "alma")
   };
   await Promise.all(Object.values(homes).map((dir) => mkdir(dir, { recursive: true })));
 
@@ -174,19 +179,32 @@ test("syncs ten providers, preserves local enhancements, and isolates provider f
   await mkdir(path.join(homes.cursorIdeUserDataHome, "workspaceStorage", "workspace-a"), { recursive: true });
   await writeFile(path.join(homes.cursorIdeUserDataHome, "workspaceStorage", "workspace-a", "workspace.json"), JSON.stringify({ folder: "file:///tmp/cursor-ide" }));
 
+  const almaDb = path.join(homes.almaHome, "chat_threads.db");
+  sqlite(almaDb, `CREATE TABLE workspaces(id TEXT PRIMARY KEY,path TEXT NOT NULL,name TEXT NOT NULL,is_temporary INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE chat_threads(id TEXT PRIMARY KEY,title TEXT NOT NULL,model TEXT,is_incognito INTEGER DEFAULT 0,workspace_id TEXT,parent_thread_id TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+    CREATE TABLE chat_messages(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,message TEXT NOT NULL,timestamp TEXT NOT NULL,created_at TEXT NOT NULL);
+    INSERT INTO workspaces VALUES('ws-1','/tmp/alma','alma',0);
+    INSERT INTO chat_threads VALUES('alma-1','Alma title','magpie:test',0,'ws-1',NULL,'2026-01-01T00:00:13Z','2026-01-01T00:00:14Z');
+    INSERT INTO chat_messages VALUES('m-1','alma-1','{"role":"user","parts":[{"type":"text","text":"Alma prompt"}]}','2026-01-01T00:00:14Z','2026-01-01T00:00:14Z');`);
+
   const settings = {
     panelHome: path.join(root, "panel"),
     llm: { baseUrl: "http://localhost", model: "test" },
     embedding: { model: "test" },
     agentHomes: homes,
-    sessionSync: { maxItems: 10000, stalePolicy: "off" }
+    sessionSync: { stalePolicy: "off" }
   };
   const options = buildSyncOptions(settings);
   const firstPromise = syncAgentSessions(options);
   assert.equal(syncAgentSessions(options), firstPromise, "concurrent calls share one task");
   const first = await firstPromise;
-  assert.equal(first.providers.filter((provider) => provider.status === "ok").length, 10);
-  assert.deepEqual(new Set(first.sessions.map((item) => item.provider)), new Set(["codex", "claude", "agy", "grok", "opencode", "pi", "prime", "omp", "cursor", "cursor-ide"]));
+  assert.equal(first.providers.filter((provider) => provider.status === "ok").length, 11);
+  assert.deepEqual(new Set(first.sessions.map((item) => item.provider)), new Set(["codex", "claude", "agy", "grok", "opencode", "pi", "prime", "omp", "cursor", "cursor-ide", "alma"]));
+  const alma = first.sessions.find((item) => item.provider === "alma");
+  assert.equal(alma?.title, "Alma title");
+  assert.equal(alma?.projectPath, "/tmp/alma");
+  assert.equal(alma?.model, "magpie:test");
+  assert.equal(alma?.messageCount, 1);
   const cursor = first.sessions.find((item) => item.provider === "cursor");
   assert.equal(cursor?.title, "Cursor CLI title");
   assert.equal(cursor?.projectPath, "/tmp/cursor");
@@ -297,7 +315,7 @@ test("Claude project_path uses first transcript cwd, not later Bash cd drift", a
     llm: { baseUrl: "http://localhost", model: "test" },
     embedding: { model: "test" },
     agentHomes: { claudeHome },
-    sessionSync: { maxItems: 10000, stalePolicy: "off" }
+    sessionSync: { stalePolicy: "off" }
   };
   const options = buildSyncOptions(settings);
   const result = await syncAgentSessions(options);
@@ -322,7 +340,8 @@ test("keeps Codex ACP threads out of CLI sessions and removes existing catalog d
     primeHome: path.join(root, "prime"),
     ompHome: path.join(root, "omp"),
     cursorHome: path.join(root, "cursor"),
-    cursorIdeUserDataHome: path.join(root, "cursor-ide-user")
+    cursorIdeUserDataHome: path.join(root, "cursor-ide-user"),
+    almaHome: path.join(root, "alma")
   };
   await Promise.all(Object.values(homes).map((dir) => mkdir(dir, { recursive: true })));
 
@@ -366,7 +385,7 @@ test("keeps Codex ACP threads out of CLI sessions and removes existing catalog d
     llm: { baseUrl: "http://localhost", model: "test" },
     embedding: { model: "test" },
     agentHomes: homes,
-    sessionSync: { maxItems: 10000, stalePolicy: "off" }
+    sessionSync: { stalePolicy: "off" }
   };
   const options = buildSyncOptions(settings);
   const first = await syncAgentSessions(options);
@@ -393,49 +412,303 @@ test("keeps Codex ACP threads out of CLI sessions and removes existing catalog d
   assert.deepEqual(acpRows, [{ agent_session_id: "chat-1", acp_provider: "codex" }]);
 });
 
-test("purgeRetiredAlmaCatalog deletes Alma sessions and Alma-only projects", async () => {
-  const { purgeRetiredAlmaCatalog } = await import("../dist/index.js");
-  const root = await mkdtemp(path.join(os.tmpdir(), "agent-resume-alma-purge-"));
-  const dbPath = path.join(root, "catalog.db");
-  // Minimal schema used by purge + list
+test("loadAllAgentSessions filters Alma incognito, subagent, and temporary workspace threads by option", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agent-resume-alma-filter-"));
+  const almaHome = path.join(root, "alma");
+  await mkdir(almaHome, { recursive: true });
+  const almaDb = path.join(almaHome, "chat_threads.db");
   sqlite(
-    dbPath,
-    `CREATE TABLE sessions(
-      provider TEXT NOT NULL, agent_session_id TEXT NOT NULL, title TEXT NOT NULL, project_path TEXT NOT NULL,
-      updated_at_ms INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0, message_count INTEGER, model TEXT, branch TEXT,
-      source TEXT, acp_provider TEXT, user_title TEXT, hidden INTEGER NOT NULL DEFAULT 0, last_synced_at_ms INTEGER,
-      transcript_kind TEXT, transcript_refs TEXT, session_summary TEXT, session_summary_language TEXT, session_summary_at_ms INTEGER,
-      project_id TEXT, native_project_path TEXT, last_exit_waiting INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (provider, agent_session_id)
-    );
-    CREATE TABLE projects(project_id TEXT PRIMARY KEY, portable_key TEXT NOT NULL UNIQUE, alias TEXT NOT NULL DEFAULT '', hidden INTEGER NOT NULL DEFAULT 0, last_seen_at_ms INTEGER, updated_at_ms INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0);
-    CREATE TABLE project_local_paths(project_id TEXT NOT NULL, machine_id TEXT NOT NULL, absolute_path TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, PRIMARY KEY(project_id, machine_id));
-    CREATE TABLE session_gtd(provider TEXT NOT NULL, agent_session_id TEXT NOT NULL, status TEXT, updated_at_ms INTEGER NOT NULL, PRIMARY KEY(provider, agent_session_id));
-    CREATE TABLE sync_state(provider TEXT PRIMARY KEY, last_sync_at_ms INTEGER);
-    INSERT INTO projects VALUES('proj-alma-only','~/Library/Application Support/alma/workspaces/temp-x','',0,1,1,0);
-    INSERT INTO projects VALUES('proj-mixed','~/wb/mixed','',0,1,1,0);
-    INSERT INTO project_local_paths VALUES('proj-alma-only','m1','/tmp/alma-only',1);
-    INSERT INTO sessions VALUES('alma','a1','Alma only','/tmp/alma-only',1,0,NULL,NULL,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,'proj-alma-only',NULL,0);
-    INSERT INTO sessions VALUES('alma','a2','Alma mixed','/tmp/mixed',2,0,NULL,NULL,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,'proj-mixed',NULL,0);
-    INSERT INTO sessions VALUES('codex','c1','Codex mixed','/tmp/mixed',3,0,NULL,NULL,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,'proj-mixed',NULL,0);
-    INSERT INTO session_gtd VALUES('alma','a1','doing',1);
-    INSERT INTO sync_state VALUES('alma',1);`
+    almaDb,
+    `CREATE TABLE workspaces(id TEXT PRIMARY KEY,path TEXT NOT NULL,name TEXT NOT NULL,is_temporary INTEGER NOT NULL DEFAULT 0);
+     CREATE TABLE chat_threads(id TEXT PRIMARY KEY,title TEXT NOT NULL,model TEXT,is_incognito INTEGER DEFAULT 0,workspace_id TEXT,parent_thread_id TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+     CREATE TABLE chat_messages(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,message TEXT NOT NULL,timestamp TEXT NOT NULL,created_at TEXT NOT NULL);
+     INSERT INTO workspaces VALUES('ws-normal','/tmp/alma-normal','normal',0);
+     INSERT INTO workspaces VALUES('ws-temp','/tmp/alma-temp','Temp Workspace',1);
+     INSERT INTO chat_threads VALUES('a-normal','Normal thread','m1',0,'ws-normal',NULL,'2026-01-01T00:00:01Z','2026-01-01T00:00:05Z');
+     INSERT INTO chat_threads VALUES('a-incog','Incognito thread','m1',1,'ws-normal',NULL,'2026-01-01T00:00:01Z','2026-01-01T00:00:04Z');
+     INSERT INTO chat_threads VALUES('a-sub','Subagent thread','m1',0,'ws-normal','a-normal','2026-01-01T00:00:01Z','2026-01-01T00:00:03Z');
+     INSERT INTO chat_threads VALUES('a-temp','Temp workspace thread','m1',0,'ws-temp',NULL,'2026-01-01T00:00:01Z','2026-01-01T00:00:02Z');`
   );
 
-  const result = await purgeRetiredAlmaCatalog(dbPath);
-  assert.equal(result.deletedSessions, 2);
-  assert.equal(result.deletedProjects, 1);
+  const panelHome = path.join(root, "panel");
+  const defaults = await loadAllAgentSessions(
+    buildSyncOptions({ panelHome, agentHomes: { almaHome } })
+  );
+  assert.deepEqual(
+    defaults.sessions.filter((s) => s.provider === "alma").map((s) => s.id),
+    ["a-normal"]
+  );
 
-  const almaLeft = await runSqliteJson(dbPath, "SELECT COUNT(*) AS c FROM sessions WHERE provider='alma';");
-  assert.equal(Number(almaLeft[0].c), 0);
-  const almaProject = await runSqliteJson(dbPath, "SELECT COUNT(*) AS c FROM projects WHERE project_id='proj-alma-only';");
-  assert.equal(Number(almaProject[0].c), 0);
-  const mixed = await runSqliteJson(dbPath, "SELECT COUNT(*) AS c FROM projects WHERE project_id='proj-mixed';");
-  assert.equal(Number(mixed[0].c), 1);
-  const codex = await listVisibleSessions(dbPath, 10);
-  assert.equal(codex.length, 1);
-  assert.equal(codex[0].provider, "codex");
-  const gtd = await runSqliteJson(dbPath, "SELECT COUNT(*) AS c FROM session_gtd WHERE provider='alma';");
-  assert.equal(Number(gtd[0].c), 0);
-  const sync = await runSqliteJson(dbPath, "SELECT COUNT(*) AS c FROM sync_state WHERE provider='alma';");
-  assert.equal(Number(sync[0].c), 0);
+  const withAll = await loadAllAgentSessions(
+    buildSyncOptions({
+      panelHome,
+      agentHomes: { almaHome },
+      sessionSync: {
+        showIncognitoAlma: true,
+        showSubagentAlma: true,
+        showTempWorkspaceAlma: true
+      }
+    })
+  );
+  assert.deepEqual(
+    withAll.sessions.filter((s) => s.provider === "alma").map((s) => s.id),
+    ["a-normal", "a-incog", "a-sub", "a-temp"]
+  );
+});
+
+test("JSONL title and session_info metadata timestamps do not override session body updatedAt", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agent-resume-jsonl-title-ts-"));
+  const piHome = path.join(root, "pi");
+  const ompHome = path.join(root, "omp");
+  const bodyIso = "2026-01-02T03:04:05.000Z";
+  const bodyMs = Date.parse(bodyIso);
+  const laterRenameIso = "2026-11-26T18:00:00.000Z";
+
+  await jsonl(path.join(piHome, "sessions", "pi-renamed.jsonl"), [
+    { type: "session", id: "pi-renamed", cwd: "/tmp/pi", timestamp: "2026-01-02T03:00:00.000Z" },
+    { type: "session_info", name: "Renamed Pi", timestamp: laterRenameIso },
+    { type: "message", timestamp: bodyIso, message: { role: "user", content: "Pi body" } }
+  ]);
+  await jsonl(path.join(ompHome, "sessions", "omp-renamed.jsonl"), [
+    { type: "title", v: 1, title: "Renamed OMP", updatedAt: laterRenameIso },
+    { type: "session", version: 3, id: "omp-renamed", cwd: "/tmp/omp", timestamp: "2026-01-02T03:00:00.000Z" },
+    { type: "message", timestamp: bodyIso, message: { role: "user", content: [{ type: "text", text: "OMP body" }] } }
+  ]);
+
+  const result = await loadAllAgentSessions(buildSyncOptions({
+    panelHome: path.join(root, "panel"),
+    agentHomes: { piHome, ompHome }
+  }));
+
+  const piSession = result.sessions.find((s) => s.provider === "pi" && s.id === "pi-renamed");
+  const ompSession = result.sessions.find((s) => s.provider === "omp" && s.id === "omp-renamed");
+  assert.equal(piSession?.updatedAt, bodyMs);
+  assert.equal(piSession?.title, "Renamed Pi");
+  assert.equal(ompSession?.updatedAt, bodyMs);
+  assert.equal(ompSession?.title, "Renamed OMP");
+});
+
+function isolatedHomes(root, overrides = {}) {
+  return {
+    codexHome: path.join(root, "codex"),
+    claudeHome: path.join(root, "claude"),
+    antigravityHome: path.join(root, "agy"),
+    grokHome: path.join(root, "grok"),
+    opencodeHome: path.join(root, "opencode"),
+    piHome: path.join(root, "pi"),
+    primeHome: path.join(root, "prime"),
+    ompHome: path.join(root, "omp"),
+    cursorHome: path.join(root, "cursor"),
+    cursorIdeUserDataHome: path.join(root, "cursor-ide-user"),
+    almaHome: path.join(root, "alma"),
+    ...overrides
+  };
+}
+
+test("persists source_sig to skip unchanged rewrites and detects in-place edits even when mtime is preserved", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agent-resume-sig-skip-"));
+  const homes = isolatedHomes(root);
+  const { claudeHome, ompHome, codexHome } = homes;
+  await Promise.all([mkdir(claudeHome, { recursive: true }), mkdir(ompHome, { recursive: true }), mkdir(codexHome, { recursive: true })]);
+
+  const claudeFile = path.join(claudeHome, "projects", "-tmp-demo", "claude-stable.jsonl");
+  await jsonl(claudeFile, [
+    { type: "user", sessionId: "claude-stable", cwd: "/tmp/demo", timestamp: "2026-01-01T00:00:01Z", message: { content: "Stable Claude" } }
+  ]);
+  const ompFile = path.join(ompHome, "sessions", "-tmp-demo", "omp-padded.jsonl");
+  const oldTime = new Date("2026-01-01T00:00:02.000Z");
+  await jsonl(ompFile, [
+    { type: "title", v: 1, title: "OMP old", updatedAt: oldTime.toISOString(), pad: "          " },
+    { type: "session", version: 3, id: "omp-padded", cwd: "/tmp/demo", timestamp: oldTime.toISOString() },
+    { type: "message", timestamp: oldTime.toISOString(), message: { role: "user", content: [{ type: "text", text: "Hello" }] } }
+  ]);
+  await utimes(ompFile, oldTime, oldTime);
+
+  const codexDb = path.join(codexHome, "state_1.sqlite");
+  sqlite(codexDb, "CREATE TABLE threads(id TEXT,title TEXT,cwd TEXT,updated_at_ms INTEGER,updated_at INTEGER,model TEXT,git_branch TEXT,archived INTEGER,source TEXT,preview TEXT,first_user_message TEXT); INSERT INTO threads VALUES('codex-stable','Codex stable','/tmp/demo',5000,NULL,'gpt','main',0,NULL,NULL,NULL);");
+
+  const options = buildSyncOptions({
+    panelHome: path.join(root, "panel"),
+    agentHomes: homes
+  });
+
+  await syncAgentSessions(options);
+  const firstRows = await runSqliteJson(
+    options.dbPath,
+    "SELECT provider, agent_session_id, title, last_synced_at_ms, source_sig FROM sessions ORDER BY provider, agent_session_id;"
+  );
+  const firstByKey = new Map(firstRows.map((r) => [`${r.provider}:${r.agent_session_id}`, r]));
+  assert.ok(firstByKey.get("claude:claude-stable")?.source_sig, "claude row stores source_sig");
+  assert.ok(firstByKey.get("omp:omp-padded")?.source_sig, "omp row stores source_sig");
+
+  // Second sync without any source changes must not rewrite unchanged rows
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await syncAgentSessions(options);
+  const secondRows = await runSqliteJson(
+    options.dbPath,
+    "SELECT provider, agent_session_id, title, last_synced_at_ms, source_sig FROM sessions ORDER BY provider, agent_session_id;"
+  );
+  for (const row of secondRows) {
+    const prev = firstByKey.get(`${row.provider}:${row.agent_session_id}`);
+    assert.equal(row.last_synced_at_ms, prev.last_synced_at_ms, `unchanged ${row.provider}:${row.agent_session_id} should skip DB rewrite`);
+  }
+
+  // In-place same-size + restored-mtime edit on OMP must still invalidate via ctime change
+  await jsonl(ompFile, [
+    { type: "title", v: 1, title: "OMP new", updatedAt: oldTime.toISOString(), pad: "          " },
+    { type: "session", version: 3, id: "omp-padded", cwd: "/tmp/demo", timestamp: oldTime.toISOString() },
+    { type: "message", timestamp: oldTime.toISOString(), message: { role: "user", content: [{ type: "text", text: "Hello" }] } }
+  ]);
+  await utimes(ompFile, oldTime, oldTime);
+
+  await syncAgentSessions(options);
+  const afterRows = await runSqliteJson(
+    options.dbPath,
+    "SELECT provider, agent_session_id, title, last_synced_at_ms FROM sessions WHERE provider IN ('claude', 'omp') ORDER BY provider;"
+  );
+  const claudeAfter = afterRows.find((r) => r.provider === "claude");
+  const ompAfter = afterRows.find((r) => r.provider === "omp");
+  assert.equal(ompAfter?.title, "OMP new");
+  assert.equal(claudeAfter?.last_synced_at_ms, firstByKey.get("claude:claude-stable")?.last_synced_at_ms);
+});
+
+test("stalePolicy purge preserves unchanged cached sessions, removes deleted ones, and recovers on filter toggles", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agent-resume-purge-exact-"));
+  const homes = isolatedHomes(root);
+  const { claudeHome, grokHome, codexHome } = homes;
+  await Promise.all([mkdir(claudeHome, { recursive: true }), mkdir(grokHome, { recursive: true }), mkdir(codexHome, { recursive: true })]);
+
+  const keepClaude = path.join(claudeHome, "projects", "-tmp-p", "keep-1.jsonl");
+  const dropClaude = path.join(claudeHome, "projects", "-tmp-p", "drop-1.jsonl");
+  await jsonl(keepClaude, [
+    { type: "user", sessionId: "keep-1", cwd: "/tmp/p", timestamp: "2026-01-01T00:00:01Z", message: { content: "Keep me" } }
+  ]);
+  await jsonl(dropClaude, [
+    { type: "user", sessionId: "drop-1", cwd: "/tmp/p", timestamp: "2026-01-01T00:00:02Z", message: { content: "Delete me" } }
+  ]);
+
+  const grokMainDir = path.join(grokHome, "sessions", "g", "grok-main");
+  const grokSubDir = path.join(grokHome, "sessions", "g", "grok-sub");
+  await mkdir(grokMainDir, { recursive: true });
+  await mkdir(grokSubDir, { recursive: true });
+  await writeFile(path.join(grokMainDir, "summary.json"), JSON.stringify({ info: { id: "grok-main", cwd: "/tmp/p" }, generated_title: "Grok main", updated_at: "2026-01-01T00:00:03Z", num_chat_messages: 2 }));
+  await writeFile(path.join(grokSubDir, "summary.json"), JSON.stringify({ info: { id: "grok-sub", cwd: "/tmp/p" }, generated_title: "Grok sub", session_kind: "subagent", updated_at: "2026-01-01T00:00:01Z", num_chat_messages: 2 }));
+
+  const codexDb = path.join(codexHome, "state_1.sqlite");
+  sqlite(codexDb, `CREATE TABLE threads(id TEXT,title TEXT,cwd TEXT,updated_at_ms INTEGER,updated_at INTEGER,model TEXT,git_branch TEXT,archived INTEGER,source TEXT,preview TEXT,first_user_message TEXT);
+    INSERT INTO threads VALUES('c-active','Active','/tmp/p',4000,NULL,'gpt',NULL,0,NULL,NULL,NULL);
+    INSERT INTO threads VALUES('c-arch','Archived','/tmp/p',1000,NULL,'gpt',NULL,1,NULL,NULL,NULL);`);
+
+  const panelHome = path.join(root, "panel");
+  const baseOpts = buildSyncOptions({
+    panelHome,
+    agentHomes: homes,
+    sessionSync: { stalePolicy: "purge", showArchivedCodex: false, showSubagentGrok: false }
+  });
+
+  await syncAgentSessions(baseOpts);
+  let ids = (await runSqliteJson(baseOpts.dbPath, "SELECT provider || ':' || agent_session_id AS k FROM sessions ORDER BY k;")).map((r) => r.k);
+  assert.deepEqual(ids, ["claude:drop-1", "claude:keep-1", "codex:c-active", "grok:grok-main"]);
+
+  // Delete one Claude session file, keep the other untouched (hits source_sig cache), and enable archived/subagent filters
+  await rm(dropClaude);
+  const expandedOpts = buildSyncOptions({
+    panelHome,
+    agentHomes: homes,
+    sessionSync: { stalePolicy: "purge", showArchivedCodex: true, showSubagentGrok: true }
+  });
+  await syncAgentSessions(expandedOpts);
+  ids = (await runSqliteJson(baseOpts.dbPath, "SELECT provider || ':' || agent_session_id AS k FROM sessions ORDER BY k;")).map((r) => r.k);
+  assert.deepEqual(ids, ["claude:keep-1", "codex:c-active", "codex:c-arch", "grok:grok-main", "grok:grok-sub"]);
+
+  // Toggle subagent/archived back off with purge: filtered-out sessions must be purged while untouched keep-1 survives
+  await syncAgentSessions(baseOpts);
+  ids = (await runSqliteJson(baseOpts.dbPath, "SELECT provider || ':' || agent_session_id AS k FROM sessions ORDER BY k;")).map((r) => r.k);
+  assert.deepEqual(ids, ["claude:keep-1", "codex:c-active", "grok:grok-main"]);
+
+  // Missing provider home directory must NOT wipe existing catalog rows even under purge
+  await rm(claudeHome, { recursive: true, force: true });
+  await syncAgentSessions(baseOpts);
+  ids = (await runSqliteJson(baseOpts.dbPath, "SELECT provider || ':' || agent_session_id AS k FROM sessions ORDER BY k;")).map((r) => r.k);
+  assert.deepEqual(ids, ["claude:keep-1", "codex:c-active", "grok:grok-main"]);
+});
+
+test("Cursor cache validates transcript existence on move/delete and Grok invalidates when .cwd changes", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agent-resume-cursor-grok-cache-"));
+  const homes = isolatedHomes(root);
+  const { cursorHome, grokHome } = homes;
+  await Promise.all([mkdir(cursorHome, { recursive: true }), mkdir(grokHome, { recursive: true })]);
+
+  // Cursor CLI chat with transcript in project-a
+  const chatDir = path.join(cursorHome, "chats", "ws-1", "cursor-cache-1");
+  await mkdir(chatDir, { recursive: true });
+  await writeFile(
+    path.join(chatDir, "meta.json"),
+    JSON.stringify({ schemaVersion: 1, title: "Cursor Cached", cwd: "/tmp/cursor-proj", createdAtMs: 1000, updatedAtMs: 2000, hasConversation: true })
+  );
+  const transcriptA = path.join(cursorHome, "projects", "project-a", "agent-transcripts", "cursor-cache-1", "cursor-cache-1.jsonl");
+  await jsonl(transcriptA, [{ role: "user", message: { content: [{ type: "text", text: "hi" }] } }]);
+
+  // Grok session without info.cwd, relying on group .cwd file
+  const grokGroup = path.join(grokHome, "sessions", "group-cwd");
+  const grokSessionDir = path.join(grokGroup, "grok-cwd-1");
+  await mkdir(grokSessionDir, { recursive: true });
+  await writeFile(path.join(grokGroup, ".cwd"), "/tmp/grok-old\n", "utf8");
+  await writeFile(
+    path.join(grokSessionDir, "summary.json"),
+    JSON.stringify({ info: { id: "grok-cwd-1" }, generated_title: "Grok CWD", updated_at: "2026-01-01T00:00:05Z", num_chat_messages: 2 })
+  );
+
+  const options = buildSyncOptions({
+    panelHome: path.join(root, "panel"),
+    agentHomes: homes
+  });
+
+  await syncAgentSessions(options);
+  let rows = await runSqliteJson(
+    options.dbPath,
+    "SELECT provider, agent_session_id, project_path, transcript_kind, transcript_refs, last_synced_at_ms, source_sig FROM sessions ORDER BY provider;"
+  );
+  const cursor1 = rows.find((r) => r.provider === "cursor");
+  const grok1 = rows.find((r) => r.provider === "grok");
+  assert.ok(cursor1?.source_sig?.startsWith("v1|"), "source_sig includes version prefix");
+  assert.equal(cursor1?.transcript_kind, "jsonl");
+  assert.ok(cursor1?.transcript_refs?.includes("project-a"));
+  assert.equal(grok1?.project_path, "/tmp/grok-old");
+
+  // Second sync without changes hits cache for both Cursor and Grok
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await syncAgentSessions(options);
+  rows = await runSqliteJson(
+    options.dbPath,
+    "SELECT provider, last_synced_at_ms FROM sessions ORDER BY provider;"
+  );
+  assert.equal(rows.find((r) => r.provider === "cursor")?.last_synced_at_ms, cursor1.last_synced_at_ms);
+  assert.equal(rows.find((r) => r.provider === "grok")?.last_synced_at_ms, grok1.last_synced_at_ms);
+
+  // Move Cursor transcript from project-a to project-b without touching meta.json, and update Grok .cwd
+  await rm(transcriptA);
+  const transcriptB = path.join(cursorHome, "projects", "project-b", "agent-transcripts", "cursor-cache-1", "cursor-cache-1.jsonl");
+  await jsonl(transcriptB, [{ role: "user", message: { content: [{ type: "text", text: "hi" }] } }]);
+  await writeFile(path.join(grokGroup, ".cwd"), "/tmp/grok-new\n", "utf8");
+
+  await syncAgentSessions(options);
+  rows = await runSqliteJson(
+    options.dbPath,
+    "SELECT provider, project_path, transcript_kind, transcript_refs FROM sessions ORDER BY provider;"
+  );
+  const cursor2 = rows.find((r) => r.provider === "cursor");
+  const grok2 = rows.find((r) => r.provider === "grok");
+  assert.equal(cursor2?.transcript_kind, "jsonl");
+  assert.ok(cursor2?.transcript_refs?.includes("project-b"), "moved transcript updates cached transcript_refs");
+  assert.equal(grok2?.project_path, "/tmp/grok-new", "Grok .cwd change invalidates cache");
+
+  // Delete Cursor transcript without touching meta.json -> must fall back to unavailable
+  await rm(transcriptB);
+  await syncAgentSessions(options);
+  rows = await runSqliteJson(
+    options.dbPath,
+    "SELECT transcript_kind FROM sessions WHERE provider='cursor' AND agent_session_id='cursor-cache-1';"
+  );
+  assert.equal(rows[0]?.transcript_kind, "unavailable");
 });

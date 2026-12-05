@@ -3,7 +3,14 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { buildNoteDocument, NoteFrontmatter } from "./frontmatter";
 import { noteAssetsDirName } from "./naming";
-import { NoteOwner, ownerAbsDir, ownerJsonPath, serializeOwner } from "./paths";
+import {
+  NoteOwner,
+  absDirFromRelDir,
+  ownerAbsDir,
+  ownerJsonPath,
+  ownerRelDirWithSubPath,
+  serializeOwner
+} from "./paths";
 
 export async function ensureOwnerDir(panelHome: string, owner: NoteOwner): Promise<string> {
   const dir = ownerAbsDir(panelHome, owner);
@@ -36,10 +43,14 @@ export async function writeNewNoteFile(options: {
   noteId: string;
   body?: string;
   createdAtMs?: number;
+  subPath?: string;
 }): Promise<{ absPath: string; noteId: string }> {
-  const { panelHome, owner, filename, noteId } = options;
-  const ownerDir = await ensureOwnerDir(panelHome, owner);
-  const absPath = path.join(ownerDir, filename);
+  const { panelHome, owner, filename, noteId, subPath } = options;
+  await ensureOwnerDir(panelHome, owner);
+  const relDir = ownerRelDirWithSubPath(owner, subPath);
+  const targetDir = absDirFromRelDir(panelHome, relDir);
+  await fs.mkdir(targetDir, { recursive: true });
+  const absPath = path.join(targetDir, filename);
   const createdAtMs = options.createdAtMs ?? Date.now();
   const fm: NoteFrontmatter = {
     id: noteId,

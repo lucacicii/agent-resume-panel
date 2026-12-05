@@ -9,10 +9,11 @@ export type AgentProvider =
   | "omp"
   | "cursor"
   | "cursor-ide"
+  | "alma"
   | "chat";
 
 /** Underlying ACP agent when provider is "chat". */
-type CatalogAcpProvider = "codex" | "claude" | "grok" | "opencode" | "pi" | "prime" | "omp";
+type CatalogAcpProvider = "codex" | "claude" | "agy" | "grok" | "opencode" | "pi" | "prime" | "omp";
 
 export interface AgentSession {
   provider: AgentProvider;
@@ -32,10 +33,14 @@ export interface AgentSession {
   source?: string;
   /**
    * When provider is "chat" (ACP), the underlying ACP agent
-   * (codex / claude / grok / opencode / pi / prime / omp).
+   * (codex / claude / agy / grok / opencode / pi / prime / omp).
    */
   acpProvider?: CatalogAcpProvider;
   archived?: boolean;
+  /** Panel-level archive state (does not mutate native provider storage). */
+  panelArchived?: boolean;
+  /** Timestamp (ms) when archived in the panel catalog. */
+  panelArchivedAtMs?: number;
   messageCount?: number;
   sessionSummary?: string;
   /** Catalog session_summary_at_ms when known. */
@@ -64,6 +69,7 @@ export interface CatalogSessionRow {
   project_id?: string | null;
   native_project_path?: string | null;
   last_exit_waiting?: number | null;
+  panel_archived_at_ms?: number | null;
 }
 
 export function toAgentSession(row: CatalogSessionRow): AgentSession {
@@ -85,6 +91,12 @@ export function toAgentSession(row: CatalogSessionRow): AgentSession {
   if (row.archived) {
     session.archived = true;
   }
+  if (row.hidden) {
+    session.panelArchived = true;
+  }
+  if (row.panel_archived_at_ms != null && Number.isFinite(row.panel_archived_at_ms)) {
+    session.panelArchivedAtMs = Number(row.panel_archived_at_ms);
+  }
   if (row.message_count != null) {
     session.messageCount = row.message_count;
   }
@@ -102,6 +114,7 @@ export function toAgentSession(row: CatalogSessionRow): AgentSession {
     if (
       acp === "codex" ||
       acp === "claude" ||
+      acp === "agy" ||
       acp === "grok" ||
       acp === "opencode" ||
       acp === "pi" ||

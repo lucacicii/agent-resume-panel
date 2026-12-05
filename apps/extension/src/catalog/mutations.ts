@@ -1,18 +1,34 @@
+import {
+  archiveSessionsInCatalog as coreArchiveSessionsInCatalog,
+  unarchiveSessionsInCatalog as coreUnarchiveSessionsInCatalog,
+  unarchiveSessionInCatalog as coreUnarchiveSessionInCatalog
+} from "@agent-resume/core/extension";
 import { AgentSession } from "../history/types";
 import { escapeSqlLiteral, runSqlite, runSqliteJson } from "../history/sqlite";
 import { LlmOutputLanguage } from "../llm/languages";
 
-export async function hideSessionsInCatalog(dbPath: string, sessions: AgentSession[]): Promise<void> {
-  if (!sessions.length) {
-    return;
-  }
+/** Archive sessions in the panel catalog only; never modifies native agent storage. */
+export async function archiveSessionsInCatalog(
+  dbPath: string,
+  sessions: Array<Pick<AgentSession, "provider" | "id">>
+): Promise<number> {
+  return coreArchiveSessionsInCatalog(dbPath, sessions);
+}
 
-  const clauses = sessions.map(
-    (session) =>
-      `(provider = '${escapeSqlLiteral(session.provider)}' AND agent_session_id = '${escapeSqlLiteral(session.id)}')`
-  );
+/** Restore archived sessions from the panel archive (and unarchive parent project if needed). */
+export async function unarchiveSessionsInCatalog(
+  dbPath: string,
+  sessions: Array<Pick<AgentSession, "provider" | "id">>
+): Promise<number> {
+  return coreUnarchiveSessionsInCatalog(dbPath, sessions);
+}
 
-  await runSqlite(dbPath, `UPDATE sessions SET hidden = 1 WHERE ${clauses.join(" OR ")};`);
+export async function unarchiveSessionInCatalog(
+  dbPath: string,
+  provider: AgentSession["provider"],
+  sessionId: string
+): Promise<boolean> {
+  return coreUnarchiveSessionInCatalog(dbPath, provider, sessionId);
 }
 
 export async function setUserTitleInCatalog(
@@ -31,11 +47,6 @@ export async function setUserTitleInCatalog(
     `UPDATE sessions SET user_title = '${escapeSqlLiteral(title)}'
      WHERE provider = '${escapeSqlLiteral(provider)}' AND agent_session_id = '${escapeSqlLiteral(sessionId)}';`
   );
-}
-
-/** Remove from extension UI only; does not modify native agent storage. */
-export async function removeSessionsFromPanel(dbPath: string, sessions: AgentSession[]): Promise<void> {
-  await hideSessionsInCatalog(dbPath, sessions);
 }
 
 export async function setSessionSummaryInCatalog(

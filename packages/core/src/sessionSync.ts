@@ -6,13 +6,12 @@ import { loadAcpSessionRecords, type AcpSessionStoreRecord } from "./acp/store";
 import { AgentSession, AgentProvider } from "./catalog/types";
 import { ensureExtensionCatalogSchema } from "./catalog/db";
 import { syncAcpRecordsIntoCatalog, type AcpCatalogRecordInput } from "./catalog/acpCatalog";
-import { purgeRetiredAlmaCatalog } from "./catalog/mutations";
 import { reconcileProjectsFromSessions } from "./catalog/projects";
 import { escapeSqlLiteral, runSqliteJson, runSqliteReadOnlyJson, runSqliteTransaction } from "./sqlite";
-import { agentHomeDiffersFromDefault, AgentHomeKey, type AgentHomesSettings } from "./transcript/homes";
+import { agentHomeDiffersFromDefault, AgentHomeKey, almaHomeDiffersFromDefault, type AgentHomesSettings } from "./transcript/homes";
 import { candidateAgyRoots } from "./transcript/agyRoots";
 import { listJsonlFiles, findFilesByName } from "./transcript/fs";
-import { findCursorTranscriptFile, listCursorChatMetas } from "./transcript/cursor";
+import { findCursorTranscriptFile, listCursorChatMetaEntries, readCursorChatMeta } from "./transcript/cursor";
 
 export type SyncableAgentProvider = Exclude<AgentProvider, "chat">;
 export type SessionSyncStalePolicy = "off" | "purge";
@@ -30,8 +29,8 @@ export interface AgentSessionSyncOptions {
   ompHome: string;
   cursorHome: string;
   cursorIdeUserDataHome: string;
+  almaHome: string;
   configuredAgentHomes?: AgentHomesSettings;
-  maxItems: number;
   stalePolicy: SessionSyncStalePolicy;
   showArchivedCodex: boolean;
   showArchivedOpenCode: boolean;
@@ -39,6 +38,9 @@ export interface AgentSessionSyncOptions {
   showSubagentGrok: boolean;
   showArchivedCursorIde: boolean;
   showSubagentCursorIde: boolean;
+  showIncognitoAlma: boolean;
+  showSubagentAlma: boolean;
+  showTempWorkspaceAlma: boolean;
 }
 
 export interface AgentSessionProviderSyncResult {
@@ -60,6 +62,30 @@ export interface AgentSessionSyncResult {
 interface LoadedSession extends AgentSession {
   transcriptKind?: string;
   transcriptRefs?: string;
+  sourceSig?: string;
+}
+
+interface CatalogSessionSnapshotRow {
+  provider: string;
+  agent_session_id: string;
+  title: string;
+  project_path: string;
+  native_project_path: string | null;
+  updated_at_ms: number;
+  archived: number;
+  message_count: number | null;
+  model: string | null;
+  branch: string | null;
+  source: string | null;
+  transcript_kind: string | null;
+  transcript_refs: string | null;
+  source_sig: string | null;
+}
+
+interface CatalogSyncSnapshot {
+  byKey: Map<string, CatalogSessionSnapshotRow>;
+  bySourceSig: Map<string, CatalogSessionSnapshotRow>;
+  idsByProvider: Map<string, Set<string>>;
 }
 
 interface ProviderLoadResult {
@@ -68,19 +94,22 @@ interface ProviderLoadResult {
   excludedSessionIds?: string[];
   warning?: string;
   failed?: boolean;
+  missingHome?: boolean;
 }
 
 interface AgentSessionLoadDetails {
   result: AgentSessionSyncResult;
   excludedCodexAcpSessionIds: string[];
+  missingHomeProviders: ReadonlySet<SyncableAgentProvider>;
 }
 
-const PROVIDERS: SyncableAgentProvider[] = ["codex", "claude", "agy", "grok", "opencode", "pi", "prime", "omp", "cursor", "cursor-ide"];
-const textCache = new Map<string, { mtimeMs: number; size: number; value: string }>();
+const PROVIDERS: SyncableAgentProvider[] = ["codex", "claude", "agy", "grok", "opencode", "pi", "prime", "omp", "cursor", "cursor-ide", "alma"];
 const listCache = new Map<string, { expiresAt: number; value: string[] }>();
 const codexOriginatorCache = new Map<string, { mtimeMs: number; size: number; value?: string }>();
 const syncTasks = new Map<string, Promise<AgentSessionSyncResult>>();
 const BATCH_SIZE = 80;
+const FILE_IO_CONCURRENCY = 16;
+const SOURCE_SIG_VERSION = "v1";
 const CODEX_ACP_ORIGINATOR = "@agentclientprotocol/codex-acp";
 const CODEX_SESSION_META_READ_LIMIT = 256 * 1024;
 
@@ -88,13 +117,16 @@ export async function loadAllAgentSessions(options: AgentSessionSyncOptions): Pr
   return (await loadAllAgentSessionDetails(options)).result;
 }
 
-async function loadAllAgentSessionDetails(options: AgentSessionSyncOptions): Promise<AgentSessionLoadDetails> {
+async function loadAllAgentSessionDetails(
+  options: AgentSessionSyncOptions,
+  snapshot?: CatalogSyncSnapshot
+): Promise<AgentSessionLoadDetails> {
   const syncedAt = Date.now();
   const knownCodexAcpSessionIds = await loadCodexAcpSessionIds(options.panelHome);
   const settled = await Promise.all(
     PROVIDERS.map(async (provider) => {
       try {
-        return await loadProvider(provider, options, knownCodexAcpSessionIds);
+        return await loadProvider(provider, options, knownCodexAcpSessionIds, snapshot);
       } catch (error) {
         return {
           provider,
@@ -107,8 +139,7 @@ async function loadAllAgentSessionDetails(options: AgentSessionSyncOptions): Pro
   );
   const sessions = settled
     .flatMap((item) => item.sessions)
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, options.maxItems);
+    .sort((a, b) => b.updatedAt - a.updatedAt);
   const providers = settled.map((item) => ({
     provider: item.provider,
     status: "failed" in item && item.failed ? "error" as const : item.warning ? "warning" as const : "ok" as const,
@@ -129,7 +160,12 @@ async function loadAllAgentSessionDetails(options: AgentSessionSyncOptions): Pro
       ...settled
         .filter((item) => item.provider === "codex")
         .flatMap((item) => item.excludedSessionIds ?? [])
-    ])]
+    ])],
+    missingHomeProviders: new Set(
+      settled
+        .filter((item) => "missingHome" in item && item.missingHome)
+        .map((item) => item.provider)
+    )
   };
 }
 
@@ -142,25 +178,104 @@ export function syncAgentSessions(options: AgentSessionSyncOptions): Promise<Age
   return task;
 }
 
+async function loadCatalogSyncSnapshot(dbPath: string): Promise<CatalogSyncSnapshot> {
+  const byKey = new Map<string, CatalogSessionSnapshotRow>();
+  const bySourceSig = new Map<string, CatalogSessionSnapshotRow>();
+  const idsByProvider = new Map<string, Set<string>>();
+  const rows = await runSqliteJson<CatalogSessionSnapshotRow>(
+    dbPath,
+    `SELECT provider, agent_session_id, title, project_path, native_project_path, updated_at_ms,
+            archived, message_count, model, branch, source, transcript_kind, transcript_refs, source_sig
+     FROM sessions;`
+  );
+  for (const row of rows) {
+    byKey.set(`${row.provider}\0${row.agent_session_id}`, row);
+    if (row.source_sig) {
+      bySourceSig.set(`${row.provider}\0${row.source_sig}`, row);
+    }
+    let set = idsByProvider.get(row.provider);
+    if (!set) {
+      set = new Set<string>();
+      idsByProvider.set(row.provider, set);
+    }
+    set.add(row.agent_session_id);
+  }
+  return { byKey, bySourceSig, idsByProvider };
+}
+
+function isCatalogRowUnchanged(prev: CatalogSessionSnapshotRow, next: LoadedSession): boolean {
+  const nextUpdatedAt = Math.floor(next.updatedAt || 0);
+  const nextArchived = next.archived ? 1 : 0;
+  const nextMessageCount =
+    next.messageCount != null && Number.isFinite(next.messageCount) ? Math.floor(next.messageCount) : null;
+  return (
+    prev.title === next.title &&
+    prev.native_project_path === next.projectPath &&
+    Number(prev.updated_at_ms || 0) === nextUpdatedAt &&
+    (prev.archived ? 1 : 0) === nextArchived &&
+    (prev.message_count ?? null) === nextMessageCount &&
+    (prev.model ?? null) === (next.model ?? null) &&
+    (prev.branch ?? null) === (next.branch ?? null) &&
+    (prev.source ?? null) === (next.source ?? null) &&
+    (prev.transcript_kind ?? null) === (next.transcriptKind ?? null) &&
+    (prev.transcript_refs ?? null) === (next.transcriptRefs ?? null) &&
+    (prev.source_sig ?? null) === (next.sourceSig ?? null)
+  );
+}
+
+function snapshotRowToLoadedSession(row: CatalogSessionSnapshotRow): LoadedSession {
+  return {
+    provider: row.provider as SyncableAgentProvider,
+    id: row.agent_session_id,
+    title: row.title,
+    projectPath: row.native_project_path || row.project_path || os.homedir(),
+    updatedAt: Number(row.updated_at_ms || 0),
+    archived: Boolean(row.archived),
+    messageCount: row.message_count != null ? Number(row.message_count) : undefined,
+    model: row.model ?? undefined,
+    branch: row.branch ?? undefined,
+    source: row.source ?? undefined,
+    transcriptKind: row.transcript_kind ?? undefined,
+    transcriptRefs: row.transcript_refs ?? undefined,
+    sourceSig: row.source_sig ?? undefined
+  };
+}
+
 async function performSync(options: AgentSessionSyncOptions): Promise<AgentSessionSyncResult> {
+  listCache.clear();
   await ensureExtensionCatalogSchema(options.dbPath);
-  const { result, excludedCodexAcpSessionIds } = await loadAllAgentSessionDetails(options);
+  const snapshot = await loadCatalogSyncSnapshot(options.dbPath);
+  const { result, excludedCodexAcpSessionIds, missingHomeProviders } = await loadAllAgentSessionDetails(options, snapshot);
   const loaded = result.sessions as LoadedSession[];
+  const stalePolicy = normalizeStalePolicy(options.stalePolicy);
   for (const providerResult of result.providers) {
     const providerSessions = loaded.filter((session) => session.provider === providerResult.provider);
     if (providerResult.status !== "error") {
-      await upsertProvider(options.dbPath, providerResult.provider, providerSessions, result.syncedAt);
-      await applyProviderStalePolicy(options.dbPath, providerResult.provider, options.stalePolicy, result.syncedAt);
+      const dirtySessions = providerSessions.filter((item) => {
+        const prev = snapshot.byKey.get(`${item.provider}\0${item.id}`);
+        return !prev || !isCatalogRowUnchanged(prev, item);
+      });
+      if (dirtySessions.length > 0) {
+        await upsertProvider(options.dbPath, dirtySessions, result.syncedAt);
+      }
+      if (!missingHomeProviders.has(providerResult.provider)) {
+        const activeIds = new Set(providerSessions.map((item) => item.id));
+        await applyProviderStalePolicy(
+          options.dbPath,
+          providerResult.provider,
+          stalePolicy,
+          activeIds,
+          snapshot.idsByProvider.get(providerResult.provider)
+        );
+      }
     }
     await writeSyncState(options.dbPath, providerResult);
   }
   await deleteCodexAcpCatalogDuplicates(options.dbPath, excludedCodexAcpSessionIds);
-  // Alma support removed: hard-delete leftover Alma catalog rows and Alma-only projects.
-  await purgeRetiredAlmaCatalog(options.dbPath);
 
   // ACP chats: dual-index into catalog from panelHome/acp JSONL (messages stay file-backed).
   try {
-    const acpRecords = await loadAcpCatalogRecords(options.panelHome, options.maxItems);
+    const acpRecords = await loadAcpCatalogRecords(options.panelHome);
     const acpCount = await syncAcpRecordsIntoCatalog(
       options.dbPath,
       options.panelHome,
@@ -186,14 +301,14 @@ async function performSync(options: AgentSessionSyncOptions): Promise<AgentSessi
 }
 
 /** Read panelHome/acp/sessions.jsonl into catalog upsert inputs. */
-async function loadAcpCatalogRecords(panelHome: string, maxItems: number): Promise<AcpCatalogRecordInput[]> {
+async function loadAcpCatalogRecords(panelHome: string): Promise<AcpCatalogRecordInput[]> {
   const file = path.join(panelHome, "acp", "sessions.jsonl");
   if (!(await fileExists(file))) {
     return [];
   }
   let raw = "";
   try {
-    raw = await readCachedText(file);
+    raw = await readTextFile(file);
   } catch {
     return [];
   }
@@ -224,15 +339,14 @@ async function loadAcpCatalogRecords(panelHome: string, maxItems: number): Promi
       /* skip malformed */
     }
   }
-  return [...byId.values()]
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, Math.max(0, maxItems));
+  return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 async function loadProvider(
   provider: SyncableAgentProvider,
   options: AgentSessionSyncOptions,
-  knownCodexAcpSessionIds: ReadonlySet<string>
+  knownCodexAcpSessionIds: ReadonlySet<string>,
+  snapshot?: CatalogSyncSnapshot
 ): Promise<ProviderLoadResult> {
   const home = providerHome(provider, options);
   if (!await fileExists(home)) {
@@ -241,32 +355,34 @@ async function loadProvider(
       provider,
       sessions: [],
       warning: configured ? `${label(provider)} data directory not found at ${home}.` : undefined,
-      failed: false
+      failed: false,
+      missingHome: true
     };
   }
   switch (provider) {
     case "codex": return loadCodex(options, knownCodexAcpSessionIds);
-    case "claude": return { provider, sessions: await loadClaude(options.claudeHome, options.maxItems) };
-    case "agy": return { provider, sessions: await loadAgy(options.antigravityHome, options.maxItems) };
-    case "grok": return { provider, sessions: await loadGrok(options.grokHome, options.maxItems, options.showSubagentGrok) };
+    case "claude": return { provider, sessions: await loadClaude(options.claudeHome, snapshot) };
+    case "agy": return { provider, sessions: await loadAgy(options.antigravityHome) };
+    case "grok": return { provider, sessions: await loadGrok(options.grokHome, options.showSubagentGrok, snapshot) };
     case "opencode": return loadOpenCode(options);
-    case "pi": return { provider, sessions: await loadPi(options.piHome, options.maxItems) };
-    case "prime": return { provider, sessions: await loadPrime(options.primeHome, options.maxItems) };
-    case "omp": return { provider, sessions: await loadJsonlSessions("omp", options.ompHome, options.maxItems) };
-    case "cursor": return { provider, sessions: await loadCursor(options.cursorHome, options.maxItems) };
+    case "pi": return { provider, sessions: await loadPi(options.piHome, snapshot) };
+    case "prime": return { provider, sessions: await loadPrime(options.primeHome, snapshot) };
+    case "omp": return { provider, sessions: await loadJsonlSessions("omp", options.ompHome, snapshot) };
+    case "cursor": return { provider, sessions: await loadCursor(options.cursorHome, snapshot) };
     case "cursor-ide": return { provider, sessions: await loadCursorIde(options) };
+    case "alma": return loadAlma(options);
   }
 }
 
-async function upsertProvider(dbPath: string, provider: SyncableAgentProvider, sessions: LoadedSession[], syncTime: number): Promise<void> {
+async function upsertProvider(dbPath: string, sessions: LoadedSession[], syncTime: number): Promise<void> {
   for (let i = 0; i < sessions.length; i += BATCH_SIZE) {
     await runSqliteTransaction(dbPath, sessions.slice(i, i + BATCH_SIZE).map((session) => `INSERT INTO sessions (
       provider, agent_session_id, title, project_path, native_project_path, updated_at_ms, archived, message_count, model, branch,
-      source, hidden, last_synced_at_ms, transcript_kind, transcript_refs
+      source, hidden, last_synced_at_ms, transcript_kind, transcript_refs, source_sig
     ) VALUES (${sql(session.provider)}, ${sql(session.id)}, ${sql(session.title)}, ${sql(session.projectPath)}, ${sql(session.projectPath)},
       ${Math.floor(session.updatedAt || 0)}, ${session.archived ? 1 : 0}, ${numberOrNull(session.messageCount)},
       ${nullable(session.model)}, ${nullable(session.branch)}, ${nullable(session.source)}, 0, ${syncTime},
-      ${nullable(session.transcriptKind)}, ${nullable(session.transcriptRefs)})
+      ${nullable(session.transcriptKind)}, ${nullable(session.transcriptRefs)}, ${nullable(session.sourceSig)})
     ON CONFLICT(provider, agent_session_id) DO UPDATE SET
       title=excluded.title,
       native_project_path=excluded.project_path,
@@ -278,7 +394,8 @@ async function upsertProvider(dbPath: string, provider: SyncableAgentProvider, s
       updated_at_ms=excluded.updated_at_ms,
       archived=excluded.archived, message_count=excluded.message_count, model=excluded.model,
       branch=excluded.branch, source=excluded.source, last_synced_at_ms=excluded.last_synced_at_ms,
-      transcript_kind=excluded.transcript_kind, transcript_refs=excluded.transcript_refs`));
+      transcript_kind=excluded.transcript_kind, transcript_refs=excluded.transcript_refs,
+      source_sig=excluded.source_sig`));
   }
 }
 
@@ -286,14 +403,30 @@ function normalizeStalePolicy(value: SessionSyncStalePolicy | "hide" | undefined
   return value === "purge" ? "purge" : "off";
 }
 
-async function applyProviderStalePolicy(dbPath: string, provider: SyncableAgentProvider, policy: SessionSyncStalePolicy, syncTime: number): Promise<void> {
+async function applyProviderStalePolicy(
+  dbPath: string,
+  provider: SyncableAgentProvider,
+  policy: SessionSyncStalePolicy,
+  activeIds: ReadonlySet<string>,
+  existingIds: ReadonlySet<string> | undefined
+): Promise<void> {
   // Cursor's local stores are intentionally version-gated and may omit history
   // while the app is running. Never let a partial read purge prior catalog rows.
-  if (policy !== "purge" || provider === "cursor" || provider === "cursor-ide") {
+  if (policy !== "purge" || provider === "cursor" || provider === "cursor-ide" || !existingIds?.size) {
     return;
   }
-  const where = `provider=${sql(provider)} AND (last_synced_at_ms IS NULL OR last_synced_at_ms < ${syncTime})`;
-  await runSqliteTransaction(dbPath, [`DELETE FROM sessions WHERE ${where}`]);
+  const staleIds: string[] = [];
+  for (const id of existingIds) {
+    if (!activeIds.has(id)) {
+      staleIds.push(id);
+    }
+  }
+  for (let i = 0; i < staleIds.length; i += BATCH_SIZE) {
+    const ids = staleIds.slice(i, i + BATCH_SIZE).map(sql).join(",");
+    await runSqliteTransaction(dbPath, [
+      `DELETE FROM sessions WHERE provider=${sql(provider)} AND agent_session_id IN (${ids})`
+    ]);
+  }
 }
 
 async function writeSyncState(dbPath: string, result: AgentSessionProviderSyncResult): Promise<void> {
@@ -388,13 +521,13 @@ async function loadCodex(
   const stats = await Promise.all(dbFiles.map(async (name) => ({ file: path.join(options.codexHome, name), mtime: await mtime(path.join(options.codexHome, name)) })));
   const dbPath = stats.sort((a, b) => b.mtime - a.mtime)[0]?.file;
   if (!dbPath) {
-    const rows = await readCachedJsonLinesSafe<{ id?: string; thread_name?: string; updated_at?: string }>(path.join(options.codexHome, "session_index.jsonl"));
+    const rows = await readJsonLinesSafe<{ id?: string; thread_name?: string; updated_at?: string }>(path.join(options.codexHome, "session_index.jsonl"));
     return { provider: "codex", warning: rows.length ? "Codex state database was not found; used session_index.jsonl." : "Codex state database and session index were not found.", failed: !rows.length,
       excludedSessionIds: [...knownAcpSessionIds],
-      sessions: rows.filter((row) => row.id && !knownAcpSessionIds.has(row.id)).slice(-options.maxItems).map((row) => session("codex", row.id!, row.thread_name || row.id!, os.homedir(), Date.parse(row.updated_at || "") || 0)) };
+      sessions: rows.filter((row) => row.id && !knownAcpSessionIds.has(row.id)).map((row) => session("codex", row.id!, row.thread_name || row.id!, os.homedir(), Date.parse(row.updated_at || "") || 0)) };
   }
   const clauses = [!options.showArchivedCodex ? "archived=0" : "", !options.showSubagentCodex ? "(source IS NULL OR instr(source,'subagent')=0)" : ""].filter(Boolean);
-  const rows = await runSqliteJson<any>(dbPath, `SELECT id,title,cwd,updated_at_ms,updated_at,model,git_branch,archived,source,preview,first_user_message FROM threads ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""} ORDER BY coalesce(updated_at_ms,updated_at*1000) DESC LIMIT ${options.maxItems}`);
+  const rows = await runSqliteJson<any>(dbPath, `SELECT id,title,cwd,updated_at_ms,updated_at,model,git_branch,archived,source,preview,first_user_message FROM threads ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""} ORDER BY coalesce(updated_at_ms,updated_at*1000) DESC`);
   const rollouts = await cachedFiles(`codex:${options.codexHome}`, async () => [...await listJsonlFiles(path.join(options.codexHome, "sessions")), ...await listJsonlFiles(path.join(options.codexHome, "archived_sessions"))]);
   const rolloutsBySessionId = indexCodexRollouts(rollouts);
   const excludedSessionIds = new Set(knownAcpSessionIds);
@@ -414,14 +547,20 @@ async function loadCodex(
   return { provider: "codex", sessions, excludedSessionIds: [...excludedSessionIds] };
 }
 
-async function loadClaude(home: string, maxItems: number): Promise<LoadedSession[]> {
+async function loadClaude(home: string, snapshot?: CatalogSyncSnapshot): Promise<LoadedSession[]> {
   const byId = new Map<string, LoadedSession>();
-  for (const row of await readCachedJsonLinesSafe<any>(path.join(home, "history.jsonl"))) if (row.sessionId) mergeLatest(byId, session("claude", row.sessionId, clean(row.display) || row.sessionId, row.project || os.homedir(), Number(row.timestamp || 0), { source: "history" }));
+  for (const row of await readJsonLinesSafe<any>(path.join(home, "history.jsonl"))) if (row.sessionId) mergeLatest(byId, session("claude", row.sessionId, clean(row.display) || row.sessionId, row.project || os.homedir(), Number(row.timestamp || 0), { source: "history" }));
   const files = await cachedFiles(`claude:${home}`, () => listJsonlFiles(path.join(home, "projects")));
   for (const file of files) {
+    const fileSig = await fileStatSignature(file);
+    const cached = fileSig ? snapshot?.bySourceSig.get(`claude\0${fileSig}`) : undefined;
+    if (cached) {
+      mergeLatest(byId, snapshotRowToLoadedSession(cached));
+      continue;
+    }
     // Prefer the first transcript cwd (session start workspace). Claude Code rewrites later
     // rows' cwd after Bash `cd`, so last-cwd would mis-file monorepo sessions under subdirs.
-    const rows = await readCachedJsonLines<any>(file); let id = path.basename(file, ".jsonl"), title = "", firstCwd = "", updated = 0, branch: string | undefined, model: string | undefined;
+    const rows = await readJsonLines<any>(file); let id = path.basename(file, ".jsonl"), title = "", firstCwd = "", updated = 0, branch: string | undefined, model: string | undefined;
     for (const row of rows) {
       id = row.sessionId || id;
       if (!firstCwd && typeof row.cwd === "string" && row.cwd.trim()) firstCwd = row.cwd.trim();
@@ -431,48 +570,144 @@ async function loadClaude(home: string, maxItems: number): Promise<LoadedSession
       if (!title && row.type === "ai-title") title = row.aiTitle || "";
       if (!title && row.type === "user") title = contentText(row.message?.content);
     }
-    mergeLatest(byId, session("claude", id, clean(title) || id, firstCwd || claudePath(file), updated, { branch, model, source: "project", transcriptKind: "jsonl", transcriptRefs: JSON.stringify({ kind: "jsonl", paths: [file] }) }));
+    mergeLatest(byId, session("claude", id, clean(title) || id, firstCwd || claudePath(file), updated, { branch, model, source: "project", transcriptKind: "jsonl", transcriptRefs: JSON.stringify({ kind: "jsonl", paths: [file] }), sourceSig: fileSig }));
   }
-  return [...byId.values()].sort(byUpdated).slice(0, maxItems);
+  return [...byId.values()].sort(byUpdated);
 }
 
-async function loadAgy(home: string, maxItems: number): Promise<LoadedSession[]> {
+async function loadAgy(home: string): Promise<LoadedSession[]> {
   const byId = new Map<string, LoadedSession>();
   for (const root of candidateAgyRoots(home)) {
     const historyPath = path.join(root, "history.jsonl");
-    for (const row of await readCachedJsonLinesSafe<any>(historyPath)) if (row.conversationId) mergeLatest(byId, session("agy", row.conversationId, clean(row.display) || row.conversationId, row.workspace || os.homedir(), Number(row.timestamp || 0), { source: "history", transcriptKind: "jsonl", transcriptRefs: JSON.stringify({ kind: "jsonl", paths: [historyPath] }) }));
-    try { const last = JSON.parse(await readCachedText(path.join(root, "cache", "last_conversations.json"))) as Record<string,string>; for (const [cwd,id] of Object.entries(last)) if (id && !byId.has(id)) byId.set(id, session("agy", id, path.basename(cwd) || id, cwd, await newestMtime([path.join(root,"conversations",`${id}.db`),path.join(root,"conversations",`${id}.pb`)]), { source: "last_conversations", transcriptKind: "unavailable", transcriptRefs: JSON.stringify({ kind: "unavailable", reason: "Antigravity metadata only" }) })); } catch { /* optional cache */ }
+    for (const row of await readJsonLinesSafe<any>(historyPath)) if (row.conversationId) mergeLatest(byId, session("agy", row.conversationId, clean(row.display) || row.conversationId, row.workspace || os.homedir(), Number(row.timestamp || 0), { source: "history", transcriptKind: "jsonl", transcriptRefs: JSON.stringify({ kind: "jsonl", paths: [historyPath] }) }));
+    try { const last = JSON.parse(await readTextFile(path.join(root, "cache", "last_conversations.json"))) as Record<string,string>; for (const [cwd,id] of Object.entries(last)) if (id && !byId.has(id)) byId.set(id, session("agy", id, path.basename(cwd) || id, cwd, await newestMtime([path.join(root,"conversations",`${id}.db`),path.join(root,"conversations",`${id}.pb`)]), { source: "last_conversations", transcriptKind: "unavailable", transcriptRefs: JSON.stringify({ kind: "unavailable", reason: "Antigravity metadata only" }) })); } catch { /* optional cache */ }
   }
-  return [...byId.values()].sort(byUpdated).slice(0, maxItems);
+  return [...byId.values()].sort(byUpdated);
 }
 
-async function loadGrok(home: string, maxItems: number, showSubagents: boolean): Promise<LoadedSession[]> {
+async function loadGrok(home: string, showSubagents: boolean, snapshot?: CatalogSyncSnapshot): Promise<LoadedSession[]> {
   const summaries = await cachedFiles(`grok:${home}`, () => findFilesByName(path.join(home, "sessions"), "summary.json"));
   const out: LoadedSession[] = [];
-  for (const file of summaries) try { const row = JSON.parse(await readCachedText(file)); const title = clean(row.generated_title) || clean(row.session_summary); if (!title && (row.num_chat_messages || 0) <= 1) continue; if (!showSubagents && row.session_kind === "subagent") continue; const id = row.info?.id || path.basename(path.dirname(file)); const chat = path.join(path.dirname(file), "chat_history.jsonl"); const exists = await fileExists(chat); out.push(session("grok", id, title || id, row.info?.cwd || await grokCwd(file) || os.homedir(), Date.parse(row.updated_at || row.last_active_at || "") || await mtime(file), { model: row.current_model_id, branch: row.head_branch, messageCount: row.num_chat_messages, source: "summary", transcriptKind: exists ? "jsonl" : "unavailable", transcriptRefs: JSON.stringify(exists ? { kind: "jsonl", paths: [chat] } : { kind: "unavailable", reason: "Grok chat history not found" }) })); } catch { /* skip malformed summary */ }
-  return out.sort(byUpdated).slice(0, maxItems);
+  for (const file of summaries) {
+    try {
+      const chat = path.join(path.dirname(file), "chat_history.jsonl");
+      const cwdFile = path.join(path.dirname(path.dirname(file)), ".cwd");
+      const [summarySig, cwdSig, exists] = await Promise.all([
+        fileStatSignature(file),
+        fileStatSignature(cwdFile),
+        fileExists(chat)
+      ]);
+      const fileSig = summarySig
+        ? `grok:sub=${showSubagents ? 1 : 0}|${summarySig}|cwd=${cwdSig ?? "none"}|chat=${exists ? 1 : 0}`
+        : undefined;
+      const cached = fileSig ? snapshot?.bySourceSig.get(`grok\0${fileSig}`) : undefined;
+      if (cached) {
+        out.push(snapshotRowToLoadedSession(cached));
+        continue;
+      }
+      const row = JSON.parse(await readTextFile(file));
+      const title = clean(row.generated_title) || clean(row.session_summary);
+      if (!title && (row.num_chat_messages || 0) <= 1) continue;
+      if (!showSubagents && row.session_kind === "subagent") continue;
+      const id = row.info?.id || path.basename(path.dirname(file));
+      out.push(session("grok", id, title || id, row.info?.cwd || await grokCwd(file) || os.homedir(), Date.parse(row.updated_at || row.last_active_at || "") || await mtime(file), { model: row.current_model_id, branch: row.head_branch, messageCount: row.num_chat_messages, source: "summary", transcriptKind: exists ? "jsonl" : "unavailable", transcriptRefs: JSON.stringify(exists ? { kind: "jsonl", paths: [chat] } : { kind: "unavailable", reason: "Grok chat history not found" }), sourceSig: fileSig }));
+    } catch { /* skip malformed summary */ }
+  }
+  return out.sort(byUpdated);
 }
 
 async function loadOpenCode(options: AgentSessionSyncOptions): Promise<ProviderLoadResult> {
   const dbPath = path.join(options.opencodeHome, "opencode.db");
   if (!await fileExists(dbPath)) return { provider: "opencode", sessions: [], warning: `OpenCode database not found at ${dbPath}.`, failed: true };
-  const rows = await runSqliteJson<any>(dbPath, `SELECT id,directory,title,time_updated,time_archived,model FROM session ${options.showArchivedOpenCode ? "" : "WHERE time_archived IS NULL"} ORDER BY time_updated DESC LIMIT ${options.maxItems}`);
+  const rows = await runSqliteJson<any>(dbPath, `SELECT id,directory,title,time_updated,time_archived,model FROM session ${options.showArchivedOpenCode ? "" : "WHERE time_archived IS NULL"} ORDER BY time_updated DESC`);
   return { provider: "opencode", sessions: rows.filter((row) => row.id).map((row) => session("opencode", row.id, clean(row.title) || row.id, row.directory || os.homedir(), Number(row.time_updated || 0), { archived: row.time_archived != null, model: parseOpenCodeModel(row.model), source: "sqlite", transcriptKind: "sqlite", transcriptRefs: JSON.stringify({ kind: "sqlite", dbPath, dialect: "opencode", sessionId: row.id }) })) };
 }
 
-async function loadCursor(home: string, maxItems: number): Promise<LoadedSession[]> {
-  const chats = await listCursorChatMetas(home, maxItems);
-  return Promise.all(chats.map(async (chat) => {
-    const transcript = await findCursorTranscriptFile(home, chat.id);
-    return session("cursor", chat.id, clean(chat.title) || chat.id, chat.cwd || os.homedir(), chat.updatedAt, {
+interface AlmaThreadRow {
+  id: string;
+  title?: string;
+  model?: string | null;
+  is_incognito?: number;
+  parent_thread_id?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  workspace_path?: string | null;
+  workspace_is_temporary?: number | null;
+  message_count?: number | null;
+}
+
+async function loadAlma(options: AgentSessionSyncOptions): Promise<ProviderLoadResult> {
+  const dbPath = path.join(options.almaHome, "chat_threads.db");
+  if (!await fileExists(dbPath)) {
+    return { provider: "alma", sessions: [], warning: `Alma database not found at ${dbPath}.`, failed: true };
+  }
+  const clauses = [
+    !options.showIncognitoAlma ? "coalesce(ct.is_incognito, 0) = 0" : "",
+    !options.showSubagentAlma ? "ct.parent_thread_id IS NULL" : "",
+    !options.showTempWorkspaceAlma ? "coalesce(w.is_temporary, 0) = 0" : ""
+  ].filter(Boolean);
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const rows = await runSqliteReadOnlyJson<AlmaThreadRow>(
+    dbPath,
+    `SELECT
+       ct.id,
+       ct.title,
+       ct.model,
+       ct.is_incognito,
+       ct.parent_thread_id,
+       ct.created_at,
+       ct.updated_at,
+       w.path AS workspace_path,
+       w.is_temporary AS workspace_is_temporary,
+       (SELECT count(*) FROM chat_messages cm WHERE cm.thread_id = ct.id) AS message_count
+     FROM chat_threads ct
+     LEFT JOIN workspaces w ON ct.workspace_id = w.id
+     ${where}
+     ORDER BY ct.updated_at DESC`
+  );
+  return {
+    provider: "alma",
+    sessions: rows.filter((row) => row.id).map((row) => {
+      const updatedAt = Date.parse(row.updated_at || "") || Date.parse(row.created_at || "") || 0;
+      const projectPath = row.workspace_path?.trim() || os.homedir();
+      const messageCount = typeof row.message_count === "number" && Number.isFinite(row.message_count)
+        ? row.message_count
+        : undefined;
+      return session("alma", row.id, clean(row.title) || row.id, projectPath, updatedAt, {
+        model: row.model?.trim() || undefined,
+        messageCount,
+        source: row.parent_thread_id ? "subagent" : "sqlite",
+        transcriptKind: "sqlite",
+        transcriptRefs: JSON.stringify({ kind: "sqlite", dbPath, dialect: "alma", sessionId: row.id })
+      });
+    })
+  };
+}
+
+async function loadCursor(home: string, snapshot?: CatalogSyncSnapshot): Promise<LoadedSession[]> {
+  const entries = await listCursorChatMetaEntries(home);
+  const loaded = await mapWithConcurrency(entries, FILE_IO_CONCURRENCY, async (entry) => {
+    const metaSig = await fileStatSignature(entry.metaPath);
+    const cached = metaSig ? snapshot?.bySourceSig.get(`cursor\0${metaSig}`) : undefined;
+    if (cached && cached.transcript_kind === "jsonl" && await cachedTranscriptExists(cached.transcript_refs)) {
+      return snapshotRowToLoadedSession(cached);
+    }
+    const meta = await readCursorChatMeta(entry.metaPath);
+    if (!meta) {
+      return undefined;
+    }
+    const transcript = await findCursorTranscriptFile(home, entry.id);
+    return session("cursor", entry.id, clean(meta.title) || entry.id, meta.cwd || os.homedir(), meta.updatedAt, {
       source: "cursor-cli-meta-v1",
       archived: false,
       transcriptKind: transcript ? "jsonl" : "unavailable",
       transcriptRefs: JSON.stringify(transcript
         ? { kind: "jsonl", paths: [transcript] }
-        : { kind: "unavailable", reason: "Cursor CLI transcript not found" })
+        : { kind: "unavailable", reason: "Cursor CLI transcript not found" }),
+      sourceSig: metaSig
     });
-  }));
+  });
+  return loaded.filter((item): item is LoadedSession => Boolean(item)).sort(byUpdated);
 }
 
 interface CursorIdeHeaderRow {
@@ -506,10 +741,19 @@ async function loadCursorIde(options: AgentSessionSyncOptions): Promise<LoadedSe
       json_extract(value, '$.subtitle') AS subtitle
     FROM composerHeaders
     WHERE ${clauses.join(" AND ")}
-    ORDER BY coalesce(lastUpdatedAt,recency,createdAt) DESC
-    LIMIT ${options.maxItems}`);
-  return Promise.all(rows.filter((row) => row.id).map(async (row) => {
-    const workspacePath = await cursorIdeWorkspacePath(options.cursorIdeUserDataHome, row.workspaceId);
+    ORDER BY coalesce(lastUpdatedAt,recency,createdAt) DESC`);
+  const workspaceCache = new Map<string, Promise<string | undefined>>();
+  const resolveWorkspacePath = (workspaceId?: string): Promise<string | undefined> => {
+    if (!workspaceId) return Promise.resolve(undefined);
+    let pending = workspaceCache.get(workspaceId);
+    if (!pending) {
+      pending = cursorIdeWorkspacePath(options.cursorIdeUserDataHome, workspaceId);
+      workspaceCache.set(workspaceId, pending);
+    }
+    return pending;
+  };
+  return mapWithConcurrency(rows.filter((row) => row.id), FILE_IO_CONCURRENCY, async (row) => {
+    const workspacePath = await resolveWorkspacePath(row.workspaceId);
     const updatedAt = Number(row.lastUpdatedAt || row.recency || row.createdAt || 0);
     return session("cursor-ide", row.id!, clean(row.title) || clean(row.subtitle) || row.id!, workspacePath || os.homedir(), updatedAt, {
       archived: !!row.archived,
@@ -517,7 +761,7 @@ async function loadCursorIde(options: AgentSessionSyncOptions): Promise<LoadedSe
       transcriptKind: "unavailable",
       transcriptRefs: JSON.stringify({ kind: "unavailable", reason: "Cursor IDE stores conversation bodies outside its supported local header index." })
     });
-  }));
+  });
 }
 
 async function cursorIdeWorkspacePath(userDataHome: string, workspaceId?: string): Promise<string | undefined> {
@@ -534,18 +778,39 @@ async function cursorIdeWorkspacePath(userDataHome: string, workspaceId?: string
   }
 }
 
-async function loadPi(home: string, maxItems: number): Promise<LoadedSession[]> {
-  return loadJsonlSessions("pi", home, maxItems);
+async function loadPi(home: string, snapshot?: CatalogSyncSnapshot): Promise<LoadedSession[]> {
+  return loadJsonlSessions("pi", home, snapshot);
 }
 
-async function loadPrime(home: string, maxItems: number): Promise<LoadedSession[]> {
-  return loadJsonlSessions("prime", home, maxItems);
+async function loadPrime(home: string, snapshot?: CatalogSyncSnapshot): Promise<LoadedSession[]> {
+  return loadJsonlSessions("prime", home, snapshot);
 }
 
-async function loadJsonlSessions(provider: "pi" | "prime" | "omp", home: string, maxItems: number): Promise<LoadedSession[]> {
-  const files = await cachedFiles(`${provider}:${home}`, () => listJsonlFiles(path.join(home, "sessions"))); const out: LoadedSession[] = [];
-  for (const file of files) { const rows = await readCachedJsonLines<any>(file); const header = rows.find((row) => row?.type === "session"); if (!header?.id || header.parentSession) continue; let title = "", firstUser = "", model: string | undefined, count = 0, updated = Date.parse(header.timestamp || "") || 0; for (const row of rows) { updated = Math.max(updated, Date.parse(row.timestamp || row.updatedAt || "") || 0); if (row.type === "title" && typeof row.title === "string" && row.title.trim()) title = row.title; if (row.type === "session_info" && row.name) title = row.name; if (row.type === "model_change" && typeof row.model === "string" && row.model.trim()) model = row.model.trim(); if (row.type === "message" && row.message?.role === "user") { count++; firstUser ||= contentText(row.message.content); } } out.push(session(provider, header.id, clean(title) || clean(firstUser) || header.id, header.cwd || os.homedir(), updated || await mtime(file), { model, messageCount: count || undefined, source: "jsonl", transcriptKind: "jsonl", transcriptRefs: JSON.stringify({ kind: "jsonl", paths: [file] }) })); }
-  return out.sort(byUpdated).slice(0, maxItems);
+async function loadJsonlSessions(provider: "pi" | "prime" | "omp", home: string, snapshot?: CatalogSyncSnapshot): Promise<LoadedSession[]> {
+  const files = await cachedFiles(`${provider}:${home}`, () => listJsonlFiles(path.join(home, "sessions")));
+  const out: LoadedSession[] = [];
+  for (const file of files) {
+    const fileSig = await fileStatSignature(file);
+    const cached = fileSig ? snapshot?.bySourceSig.get(`${provider}\0${fileSig}`) : undefined;
+    if (cached) {
+      out.push(snapshotRowToLoadedSession(cached));
+      continue;
+    }
+    const rows = await readJsonLines<any>(file);
+    const header = rows.find((row) => row?.type === "session");
+    if (!header?.id || header.parentSession) continue;
+    let title = "", firstUser = "", model: string | undefined, count = 0, bodyUpdated = Date.parse(header.timestamp || "") || 0, metaUpdated = 0;
+    for (const row of rows) {
+      const rowTs = Date.parse(row.timestamp || row.updatedAt || "") || 0;
+      if (row.type === "title" || row.type === "session_info") { metaUpdated = Math.max(metaUpdated, rowTs); } else { bodyUpdated = Math.max(bodyUpdated, rowTs); }
+      if (row.type === "title" && typeof row.title === "string" && row.title.trim()) title = row.title;
+      if (row.type === "session_info" && row.name) title = row.name;
+      if (row.type === "model_change" && typeof row.model === "string" && row.model.trim()) model = row.model.trim();
+      if (row.type === "message" && row.message?.role === "user") { count++; firstUser ||= contentText(row.message.content); }
+    }
+    out.push(session(provider, header.id, clean(title) || clean(firstUser) || header.id, header.cwd || os.homedir(), bodyUpdated || metaUpdated || await mtime(file), { model, messageCount: count || undefined, source: "jsonl", transcriptKind: "jsonl", transcriptRefs: JSON.stringify({ kind: "jsonl", paths: [file] }), sourceSig: fileSig }));
+  }
+  return out.sort(byUpdated);
 }
 
 function session(provider: SyncableAgentProvider, id: string, title: string, projectPath: string, updatedAt: number, extra: Partial<LoadedSession> = {}): LoadedSession { return { provider, id, title: clean(title) || id, projectPath: projectPath || os.homedir(), updatedAt, ...extra }; }
@@ -563,26 +828,54 @@ function label(provider: SyncableAgentProvider): string {
   return provider[0].toUpperCase() + provider.slice(1);
 }
 function formatError(error: unknown): string { return error instanceof Error ? error.message : String(error); }
-function clamp(value: number, min: number, max: number): number { return Math.max(min, Math.min(max, Math.floor(value))); }
 function sql(value: string): string { return `'${escapeSqlLiteral(value)}'`; }
 function nullable(value: string | undefined | null): string { return value == null ? "NULL" : sql(value); }
 function numberOrNull(value: number | undefined): string { return value == null || !Number.isFinite(value) ? "NULL" : String(Math.floor(value)); }
+async function mapWithConcurrency<T, R>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const runWorker = async (): Promise<void> => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      results[idx] = await worker(items[idx]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, runWorker));
+  return results;
+}
 async function safeReadDir(dir: string): Promise<string[]> { try { return await fs.readdir(dir); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; } }
 async function fileExists(file: string): Promise<boolean> { try { await fs.access(file); return true; } catch { return false; } }
+async function cachedTranscriptExists(transcriptRefsRaw: string | null): Promise<boolean> {
+  if (!transcriptRefsRaw) return false;
+  try {
+    const parsed = JSON.parse(transcriptRefsRaw) as { paths?: unknown };
+    if (!Array.isArray(parsed.paths) || parsed.paths.length === 0) return false;
+    for (const filePath of parsed.paths) {
+      if (typeof filePath !== "string" || !(await fileExists(filePath))) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 async function mtime(file: string): Promise<number> { try { return (await fs.stat(file)).mtimeMs; } catch { return 0; } }
+async function fileStatSignature(file: string): Promise<string | undefined> { try { const st = await fs.stat(file, { bigint: true }); return `${SOURCE_SIG_VERSION}|${file}:${st.mtimeNs}:${st.ctimeNs}:${st.size}`; } catch { return undefined; } }
 async function newestMtime(files: string[]): Promise<number> { return Math.max(...await Promise.all(files.map(mtime))); }
-async function readCachedText(file: string): Promise<string> { const stat = await fs.stat(file); const cached = textCache.get(file); if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.value; const value = await fs.readFile(file, "utf8"); textCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, value }); return value; }
-async function readCachedJsonLines<T>(file: string): Promise<T[]> { const raw = await readCachedText(file); const out: T[] = []; for (const line of raw.split(/\r?\n/)) { if (!line.trim()) continue; try { out.push(JSON.parse(line) as T); } catch { /* partial trailing row */ } } return out; }
-async function readCachedJsonLinesSafe<T>(file: string): Promise<T[]> { try { return await readCachedJsonLines<T>(file); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; } }
+async function readTextFile(file: string): Promise<string> { return fs.readFile(file, "utf8"); }
+async function readJsonLines<T>(file: string): Promise<T[]> { const raw = await readTextFile(file); const out: T[] = []; for (const line of raw.split(/\r?\n/)) { if (!line.trim()) continue; try { out.push(JSON.parse(line) as T); } catch { /* partial trailing row */ } } return out; }
+async function readJsonLinesSafe<T>(file: string): Promise<T[]> { try { return await readJsonLines<T>(file); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; } }
 async function cachedFiles(key: string, load: () => Promise<string[]>): Promise<string[]> { const cached = listCache.get(key); if (cached && cached.expiresAt > Date.now()) return cached.value; const value = await load(); listCache.set(key, { expiresAt: Date.now() + 1_500, value }); return value; }
 function claudePath(file: string): string { const dir = path.basename(path.dirname(file)); return dir.startsWith("-") ? `/${dir.slice(1).replaceAll("-", "/")}` : os.homedir(); }
-async function grokCwd(summaryFile: string): Promise<string> { const group = path.dirname(path.dirname(summaryFile)); try { return (await readCachedText(path.join(group, ".cwd"))).trim(); } catch { try { return decodeURIComponent(path.basename(group)); } catch { return path.basename(group); } } }
+async function grokCwd(summaryFile: string): Promise<string> { const group = path.dirname(path.dirname(summaryFile)); try { return (await readTextFile(path.join(group, ".cwd"))).trim(); } catch { try { return decodeURIComponent(path.basename(group)); } catch { return path.basename(group); } } }
 function parseOpenCodeModel(raw?: string): string | undefined { if (!raw) return undefined; try { const value = JSON.parse(raw); return value.id && value.providerID ? `${value.providerID}/${value.id}` : value.id || value.providerID || raw; } catch { return raw; } }
-function providerHome(provider: SyncableAgentProvider, options: AgentSessionSyncOptions): string { switch (provider) { case "codex": return options.codexHome; case "claude": return options.claudeHome; case "agy": return options.antigravityHome; case "grok": return options.grokHome; case "opencode": return options.opencodeHome; case "pi": return options.piHome; case "prime": return options.primeHome; case "omp": return options.ompHome; case "cursor": return options.cursorHome; case "cursor-ide": return options.cursorIdeUserDataHome; } }
-function agentHomeSettingKey(provider: Exclude<SyncableAgentProvider, "cursor-ide">): keyof AgentHomesSettings { switch (provider) { case "codex": return "codexHome"; case "claude": return "claudeHome"; case "agy": return "antigravityHome"; case "grok": return "grokHome"; case "opencode": return "opencodeHome"; case "pi": return "piHome"; case "prime": return "primeHome"; case "omp": return "ompHome"; case "cursor": return "cursorHome"; } }
+function providerHome(provider: SyncableAgentProvider, options: AgentSessionSyncOptions): string { switch (provider) { case "codex": return options.codexHome; case "claude": return options.claudeHome; case "agy": return options.antigravityHome; case "grok": return options.grokHome; case "opencode": return options.opencodeHome; case "pi": return options.piHome; case "prime": return options.primeHome; case "omp": return options.ompHome; case "cursor": return options.cursorHome; case "cursor-ide": return options.cursorIdeUserDataHome; case "alma": return options.almaHome; } }
+function agentHomeSettingKey(provider: Exclude<SyncableAgentProvider, "cursor-ide" | "alma">): keyof AgentHomesSettings { switch (provider) { case "codex": return "codexHome"; case "claude": return "claudeHome"; case "agy": return "antigravityHome"; case "grok": return "grokHome"; case "opencode": return "opencodeHome"; case "pi": return "piHome"; case "prime": return "primeHome"; case "omp": return "ompHome"; case "cursor": return "cursorHome"; } }
 function isConfiguredAgentHome(provider: SyncableAgentProvider, options: AgentSessionSyncOptions): boolean {
   if (provider === "cursor-ide") {
     return Boolean(options.configuredAgentHomes?.cursorIdeUserDataHome?.trim());
+  }
+  if (provider === "alma") {
+    return almaHomeDiffersFromDefault(options.configuredAgentHomes?.almaHome);
   }
   const key = agentHomeSettingKey(provider) as AgentHomeKey;
   return agentHomeDiffersFromDefault(key, options.configuredAgentHomes?.[key]);

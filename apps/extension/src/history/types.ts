@@ -1,6 +1,6 @@
 import { AcpAgentProvider } from "../acp/types";
 
-export type AgentProvider = "codex" | "claude" | "agy" | "grok" | "opencode" | "pi" | "prime" | "omp" | "cursor" | "cursor-ide" | "chat";
+export type AgentProvider = "codex" | "claude" | "agy" | "grok" | "opencode" | "pi" | "prime" | "omp" | "cursor" | "cursor-ide" | "alma" | "chat";
 
 export interface AgentSession {
   provider: AgentProvider;
@@ -18,6 +18,8 @@ export interface AgentSession {
   branch?: string;
   source?: string;
   archived?: boolean;
+  panelArchived?: boolean;
+  panelArchivedAtMs?: number;
   messageCount?: number;
   acpProvider?: AcpAgentProvider;
   sessionSummary?: string;
@@ -35,13 +37,16 @@ export interface HistoryLoadOptions {
   ompHome: string;
   cursorHome: string;
   cursorIdeUserDataHome: string;
-  maxItems: number;
+  almaHome: string;
   showArchivedCodex: boolean;
   showArchivedOpenCode: boolean;
   showSubagentCodex: boolean;
   showSubagentGrok: boolean;
   showArchivedCursorIde: boolean;
   showSubagentCursorIde: boolean;
+  showIncognitoAlma: boolean;
+  showSubagentAlma: boolean;
+  showTempWorkspaceAlma: boolean;
 }
 
 export interface HistoryLoadResult {

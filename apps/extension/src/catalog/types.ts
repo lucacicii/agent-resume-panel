@@ -4,13 +4,10 @@ import { summaryLanguagesMatch } from "@agent-resume/core/extension";
 import { LlmOutputLanguage } from "../llm/languages";
 
 export type CatalogStalePolicy = "off" | "purge";
-export type CatalogSidebarMode = "legacy" | "full";
 
 export interface CatalogSettings {
   dbPath: string;
-  syncMaxItems: number;
   stalePolicy: CatalogStalePolicy;
-  sidebarMode: CatalogSidebarMode;
 }
 
 export interface CatalogSessionRow {
@@ -35,6 +32,7 @@ export interface CatalogSessionRow {
   session_summary_at_ms?: number | null;
   project_id?: string | null;
   native_project_path?: string | null;
+  panel_archived_at_ms?: number | null;
 }
 
 export type SessionSummaryPolicy = "match" | "any";
@@ -55,6 +53,12 @@ export function toAgentSession(
 
   if (row.archived) {
     session.archived = true;
+  }
+  if (row.hidden) {
+    session.panelArchived = true;
+  }
+  if (row.panel_archived_at_ms != null && Number.isFinite(row.panel_archived_at_ms)) {
+    session.panelArchivedAtMs = Number(row.panel_archived_at_ms);
   }
   const native = row.native_project_path?.trim();
   if (native) {

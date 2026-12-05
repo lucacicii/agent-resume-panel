@@ -10,6 +10,41 @@ CREATE TABLE IF NOT EXISTS note_archive (
   note_id TEXT PRIMARY KEY,
   archived_at_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS note_dir_archive (
+  rel_dir TEXT PRIMARY KEY,
+  archived_at_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS note_directories (
+  rel_dir TEXT PRIMARY KEY,
+  scope TEXT NOT NULL,
+  owner_rel_dir TEXT NOT NULL,
+  parent_rel_dir TEXT,
+  name TEXT NOT NULL,
+  provider TEXT,
+  agent_session_id TEXT,
+  project_path TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_note_directories_owner ON note_directories(owner_rel_dir);
+CREATE INDEX IF NOT EXISTS idx_note_directories_parent ON note_directories(parent_rel_dir);
+`;
+
+/**
+ * Cross-window deduplication and retry state for background auto-renaming.
+ */
+export const AUTO_RENAME_STATE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS session_auto_rename_state (
+  provider TEXT NOT NULL,
+  agent_session_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  claimed_at_ms INTEGER,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (provider, agent_session_id)
+);
+CREATE INDEX IF NOT EXISTS idx_session_auto_rename_status ON session_auto_rename_state(status);
 `;
 
 /**
@@ -40,6 +75,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   project_id TEXT,
   native_project_path TEXT,
   last_exit_waiting INTEGER NOT NULL DEFAULT 0,
+  panel_archived_at_ms INTEGER,
+  source_sig TEXT,
   PRIMARY KEY (provider, agent_session_id)
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at_ms DESC);
@@ -57,7 +94,8 @@ CREATE TABLE IF NOT EXISTS projects (
   pinned INTEGER NOT NULL DEFAULT 0,
   last_seen_at_ms INTEGER,
   updated_at_ms INTEGER NOT NULL,
-  absorbed_keys TEXT
+  absorbed_keys TEXT,
+  archived_at_ms INTEGER
 );
 CREATE TABLE IF NOT EXISTS project_local_paths (
   project_id TEXT NOT NULL,
@@ -153,6 +191,9 @@ ALTER TABLE sessions ADD COLUMN session_summary_at_ms INTEGER;
 ALTER TABLE sessions ADD COLUMN project_id TEXT;
 ALTER TABLE sessions ADD COLUMN native_project_path TEXT;
 ALTER TABLE sessions ADD COLUMN last_exit_waiting INTEGER DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN panel_archived_at_ms INTEGER;
+ALTER TABLE sessions ADD COLUMN source_sig TEXT;
+ALTER TABLE projects ADD COLUMN archived_at_ms INTEGER;
 CREATE INDEX IF NOT EXISTS idx_sessions_project_id ON sessions(project_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_visible_project_id ON sessions(hidden, project_id);
 CREATE TABLE IF NOT EXISTS project_local_paths (

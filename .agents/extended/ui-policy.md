@@ -2,7 +2,7 @@
 
 ## VS Code Extension
 
-- Use VS Code TreeView, command, QuickPick, InputBox, and webview APIs before building custom interaction layers.
+- Use VS Code TreeView, command, QuickPick, InputBox, and webview APIs before building custom interaction layers. The unified sidebar WebviewView (`agentResume.panel`) hosts dynamic menus and tab navigation while reusing native `InputBox`, `QuickPick`, and modal confirmations.
 - Keep sidebar labels, command titles, settings-panel text, and webview UI strings in the extension i18n flow (`apps/extension/src/i18n/`, `apps/extension/src/webview/uiStrings.ts`, and `apps/extension/locales/*.json`).
 - Preserve existing context-menu generation. Do not manually edit generated contribution blocks in `package.json` or `manifest/base.*.json`.
 - VS Code extension and webview UI follow the VS Code platform design language.

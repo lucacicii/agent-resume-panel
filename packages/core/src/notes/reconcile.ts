@@ -3,15 +3,19 @@ import * as path from "node:path";
 import type { AgentProvider } from "../catalog/types";
 import { normalizeProjectPath } from "../pathUtils";
 import {
+  deleteNoteDirectoriesByRelDirs,
   deleteNoteRecord,
   getCatalogMeta,
+  listAllNoteDirectories,
   listAllNotes,
   listLegacyProjectNotes,
   listLegacySessionNotes,
   listProjectNotes,
   listSessionNotes,
   setCatalogMeta,
+  upsertNoteDirectoryRecord,
   upsertNoteRecord,
+  type NoteDirectoryRecord,
   type NoteRecord
 } from "./catalogNotes";
 import { contentPreview, extractTitle, noteTitle, parseNoteDocument } from "./frontmatter";
@@ -20,9 +24,13 @@ import { formatNoteFilename, localDateString } from "./naming";
 import { fileMtimeMs, newNoteId, pathExists, writeNewNoteFile } from "./fs";
 import {
   NoteOwner,
+  isArchivableRelDir,
+  normalizeRelDir,
   noteAbsMdPath,
+  noteRelMdPathInDir,
   notesRoot,
   ownerRelDir,
+  parentRelDir,
   parseOwnerJson
 } from "./paths";
 
@@ -134,15 +142,18 @@ export async function reconcileNotesIndex(dbPath: string, panelHome: string): Pr
   const root = notesRoot(panelHome);
   await fs.mkdir(root, { recursive: true });
 
-  const onDisk = await scanNoteMarkdownFiles(panelHome);
-  const existing = await listAllNotes(dbPath);
+  const { notes: onDisk, directories: onDiskDirs } = await scanNotesTree(panelHome);
+  const [existing, existingDirs] = await Promise.all([
+    listAllNotes(dbPath),
+    listAllNoteDirectories(dbPath)
+  ]);
   const byRel = new Map(existing.map((n) => [n.relMdPath, n]));
   const seen = new Set<string>();
 
   for (const entry of onDisk) {
     seen.add(entry.relMdPath);
     const prev = byRel.get(entry.relMdPath);
-    if (prev && prev.fsMtimeMs === entry.mtimeMs && prev.noteId) {
+    if (prev && prev.fsMtimeMs === entry.mtimeMs && prev.relDir === entry.relDir && prev.noteId) {
       continue;
     }
     const raw = await fs.readFile(entry.absPath, "utf8");
@@ -162,7 +173,7 @@ export async function reconcileNotesIndex(dbPath: string, panelHome: string): Pr
             ? owner.projectPath ?? doc.frontmatter.projectPath
             : undefined,
       filename: entry.filename,
-      relDir: ownerRelDir(owner),
+      relDir: entry.relDir,
       relMdPath: entry.relMdPath,
       title: noteTitle(doc.frontmatter, doc.body),
       contentPreview: contentPreview(doc.body),
@@ -179,24 +190,57 @@ export async function reconcileNotesIndex(dbPath: string, panelHome: string): Pr
       await deleteNoteRecord(dbPath, note.noteId);
     }
   }
+
+  const existingDirsByRel = new Map(existingDirs.map((d) => [d.relDir, d]));
+  const seenDirs = new Set<string>();
+  for (const dir of onDiskDirs) {
+    seenDirs.add(dir.relDir);
+    const prev = existingDirsByRel.get(dir.relDir);
+    if (
+      prev &&
+      prev.name === dir.name &&
+      prev.parentRelDir === dir.parentRelDir &&
+      prev.projectPath === dir.projectPath &&
+      prev.updatedAtMs === dir.updatedAtMs
+    ) {
+      continue;
+    }
+    await upsertNoteDirectoryRecord(dbPath, {
+      ...dir,
+      createdAtMs: prev?.createdAtMs ?? dir.createdAtMs
+    });
+  }
+
+  const removedDirs = existingDirs
+    .map((d) => d.relDir)
+    .filter((relDir) => !seenDirs.has(relDir));
+  if (removedDirs.length > 0) {
+    await deleteNoteDirectoriesByRelDirs(dbPath, removedDirs);
+  }
 }
 
 interface ScannedNote {
   absPath: string;
+  relDir: string;
   relMdPath: string;
   filename: string;
   mtimeMs: number;
   owner: NoteOwner;
 }
 
-async function scanNoteMarkdownFiles(panelHome: string): Promise<ScannedNote[]> {
+type ScannedDirectory = Omit<NoteDirectoryRecord, "archivedAtMs">;
+
+async function scanNotesTree(
+  panelHome: string
+): Promise<{ notes: ScannedNote[]; directories: ScannedDirectory[] }> {
   const root = notesRoot(panelHome);
-  const results: ScannedNote[] = [];
+  const notes: ScannedNote[] = [];
+  const directories: ScannedDirectory[] = [];
 
   const libraryRoot = path.join(root, "library");
   try {
     const owner: NoteOwner = { scope: "library" };
-    await collectMarkdown(libraryRoot, owner, results);
+    await collectSubtree(libraryRoot, owner, [], notes, directories);
   } catch {
     // no library yet
   }
@@ -213,7 +257,7 @@ async function scanNoteMarkdownFiles(panelHome: string): Promise<ScannedNote[]> 
       if (!owner || owner.scope !== "project") {
         continue;
       }
-      await collectMarkdown(ownerDir, owner, results);
+      await collectSubtree(ownerDir, owner, [], notes, directories);
     }
   } catch {
     // no projects yet
@@ -223,13 +267,13 @@ async function scanNoteMarkdownFiles(panelHome: string): Promise<ScannedNote[]> 
   try {
     const providers = await fs.readdir(sessionsRoot, { withFileTypes: true });
     for (const providerEnt of providers) {
-      if (!providerEnt.isDirectory()) {
+      if (!providerEnt.isDirectory() || providerEnt.name.startsWith(".")) {
         continue;
       }
       const providerDir = path.join(sessionsRoot, providerEnt.name);
       const sessionDirs = await fs.readdir(providerDir, { withFileTypes: true });
       for (const sessionEnt of sessionDirs) {
-        if (!sessionEnt.isDirectory()) {
+        if (!sessionEnt.isDirectory() || sessionEnt.name.startsWith(".")) {
           continue;
         }
         const ownerDir = path.join(providerDir, sessionEnt.name);
@@ -241,36 +285,87 @@ async function scanNoteMarkdownFiles(panelHome: string): Promise<ScannedNote[]> 
         if (!owner || owner.scope !== "session") {
           continue;
         }
-        await collectMarkdown(ownerDir, owner, results);
+        await collectSubtree(ownerDir, owner, [], notes, directories);
       }
     }
   } catch {
     // no sessions yet
   }
 
-  return results;
+  return { notes, directories };
 }
 
-async function collectMarkdown(
-  ownerDir: string,
+async function collectSubtree(
+  dirPath: string,
   owner: NoteOwner,
-  results: ScannedNote[]
+  subSegments: string[],
+  notes: ScannedNote[],
+  directories: ScannedDirectory[]
 ): Promise<void> {
   let entries;
   try {
-    entries = await fs.readdir(ownerDir, { withFileTypes: true });
+    entries = await fs.readdir(dirPath, { withFileTypes: true });
   } catch {
     return;
   }
+
+  const ownerRootRel = normalizeRelDir(ownerRelDir(owner));
+  const relDir =
+    subSegments.length > 0
+      ? normalizeRelDir(`${ownerRootRel}/${subSegments.join("/")}`)
+      : ownerRootRel;
+
+  if (isArchivableRelDir(relDir)) {
+    const dirMtime = await fileMtimeMs(dirPath).catch(() => Date.now());
+    const name =
+      subSegments.length > 0
+        ? subSegments[subSegments.length - 1]
+        : owner.scope === "project"
+          ? path.basename(owner.projectPath) || owner.projectPath
+          : owner.scope === "session"
+            ? owner.sessionId
+            : "library";
+    directories.push({
+      relDir,
+      scope: owner.scope,
+      ownerRelDir: ownerRootRel,
+      parentRelDir: parentRelDir(relDir),
+      name,
+      provider: owner.scope === "session" ? owner.provider : undefined,
+      agentSessionId: owner.scope === "session" ? owner.sessionId : undefined,
+      projectPath:
+        owner.scope === "project" || owner.scope === "session" ? owner.projectPath : undefined,
+      createdAtMs: dirMtime,
+      updatedAtMs: dirMtime
+    });
+  }
+
   for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith(".md") || entry.name.startsWith(".")) {
+    if (entry.name.startsWith(".")) {
       continue;
     }
-    const absPath = path.join(ownerDir, entry.name);
-    const relMdPath = path.join("notes", ownerRelDir(owner), entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name.toLowerCase().endsWith(".assets")) {
+        continue;
+      }
+      await collectSubtree(
+        path.join(dirPath, entry.name),
+        owner,
+        [...subSegments, entry.name],
+        notes,
+        directories
+      );
+      continue;
+    }
+    if (!entry.isFile() || !entry.name.endsWith(".md")) {
+      continue;
+    }
+    const absPath = path.join(dirPath, entry.name);
+    const relMdPath = noteRelMdPathInDir(relDir, entry.name);
     const mtimeMs = await fileMtimeMs(absPath);
-    results.push({
+    notes.push({
       absPath,
+      relDir,
       relMdPath,
       filename: entry.name,
       mtimeMs,

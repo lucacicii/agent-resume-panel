@@ -1,9 +1,10 @@
 import * as vscode from "vscode";
 import { t } from "../i18n";
 
-type ProjectMenuAction =
+export type ProjectMenuAction =
   | "favorite"
   | "setProjectAlias"
+  | "openFolder"
   | "openProject"
   | "openInGhostty"
   | "newChatSession"
@@ -15,11 +16,14 @@ type ProjectMenuAction =
   | "newPiSession"
   | "newPrimeSession"
   | "newOmpSession"
+  | "newAlmaSession"
   | "newCodexAppSession"
   | "openProjectNote"
-  | "deleteProjectNote";
+  | "deleteProjectNote"
+  | "archiveProject";
 
-const ALL_PROJECT_MENU_ACTIONS: ProjectMenuAction[] = [
+export const ALL_PROJECT_MENU_ACTIONS: ProjectMenuAction[] = [
+  "openFolder",
   "favorite",
   "setProjectAlias",
   "openProject",
@@ -33,20 +37,23 @@ const ALL_PROJECT_MENU_ACTIONS: ProjectMenuAction[] = [
   "newPiSession",
   "newPrimeSession",
   "newOmpSession",
+  "newAlmaSession",
   "newCodexAppSession",
   "openProjectNote",
-  "deleteProjectNote"
+  "deleteProjectNote",
+  "archiveProject"
 ];
 
-const DEFAULT_MAIN_ACTIONS: ProjectMenuAction[] = ["newCodexSession", "newClaudeSession"];
+const DEFAULT_MAIN_ACTIONS: ProjectMenuAction[] = ["openFolder", "newCodexSession", "newClaudeSession"];
 
 const CONFIG_KEY = "projectMenu.mainActions";
 const ORDER_CONFIG_KEY = "projectMenu.itemOrder";
 
-function getProjectMenuActionLabels(): Record<ProjectMenuAction, string> {
+export function getProjectMenuActionLabels(): Record<ProjectMenuAction, string> {
   return {
     favorite: t("menu.project.favorite"),
     setProjectAlias: t("menu.project.setProjectAlias"),
+    openFolder: t("menu.openFolder"),
     openProject: t("menu.project.openProject"),
     openInGhostty: t("menu.project.openInGhostty"),
     newChatSession: t("menu.project.newChatSession"),
@@ -58,9 +65,11 @@ function getProjectMenuActionLabels(): Record<ProjectMenuAction, string> {
     newPiSession: t("menu.project.newPiSession"),
     newPrimeSession: t("menu.project.newPrimeSession"),
     newOmpSession: t("menu.project.newOmpSession"),
+    newAlmaSession: t("menu.project.newAlmaSession"),
     newCodexAppSession: t("menu.project.newCodexAppSession"),
     openProjectNote: t("menu.project.openNote"),
-    deleteProjectNote: t("menu.project.deleteNote")
+    deleteProjectNote: t("menu.project.deleteNote"),
+    archiveProject: t("menu.project.archiveProject")
   };
 }
 

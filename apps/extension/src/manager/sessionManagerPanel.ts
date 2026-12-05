@@ -12,7 +12,8 @@ import {
 import { resolveSessionById } from "../catalog/resolve";
 import { AgentSession, HistoryLoadOptions } from "../history/types";
 import { exportCatalogWithTranscripts } from "../catalog/transcript/export";
-import { removeSessionsFromPanel } from "../catalog/mutations";
+import { archiveSessionsInCatalog, unarchiveSessionsInCatalog } from "../catalog/mutations";
+import { CatalogArchiveScope } from "../catalog/query";
 import { t } from "../i18n";
 import { getSessionManagerUiStrings } from "../webview/uiStrings";
 import { getLlmOutputLanguage } from "../llm/config";
@@ -39,20 +40,24 @@ interface ManagerSessionPayload {
   subtitle: string;
   gtdStatus?: string;
   gtdStatusLabel?: string;
+  archived?: boolean;
 }
 
 interface ManagerStats {
   total: number;
   withSummary: number;
+  archivedTotal: number;
   byProvider: Record<string, number>;
 }
 
-const WEBVIEW_ASSET_VERSION = "7";
-const MANAGER_PAGE_SIZE = 200;
+const WEBVIEW_ASSET_VERSION = "9";
+const MANAGER_PAGE_SIZE = 50;
 let managerPanel: vscode.WebviewPanel | undefined;
 let activeManagerTree: SessionTreeProvider | undefined;
 let activeManagerBuildLoadOptions: (() => HistoryLoadOptions) | undefined;
 let activeManagerExtensionUri: vscode.Uri | undefined;
+let activeManagerArchiveScope: CatalogArchiveScope = "active";
+let activeManagerPageSize = MANAGER_PAGE_SIZE;
 
 export async function openSessionManagerPanel(
   context: vscode.ExtensionContext,
@@ -125,9 +130,14 @@ function attachSessionManagerPanel(
   managerPanel.iconPath = vscode.Uri.joinPath(context.extensionUri, "resources", "agent-resume.svg");
 
   managerPanel.webview.onDidReceiveMessage(async (message) => {
-    if (message.type === "ready" || message.type === "resync") {
+    if (message.type === "ready") {
+      await postManagerInit(managerPanel!.webview, tree, buildLoadOptions, context.extensionUri, activeManagerArchiveScope);
+      return;
+    }
+
+    if (message.type === "resync") {
       await refreshTree();
-      await postManagerInit(managerPanel!.webview, tree, buildLoadOptions, context.extensionUri);
+      await postManagerInit(managerPanel!.webview, tree, buildLoadOptions, context.extensionUri, activeManagerArchiveScope);
       return;
     }
 
@@ -135,9 +145,19 @@ function attachSessionManagerPanel(
       await handleManagerQueryPage(managerPanel!.webview, tree, message);
       return;
     }
-    if (message.type === "remove" && Array.isArray(message.items)) {
-      await handleRemoveFromPanel(message.items, buildLoadOptions, refreshTree);
-      await postManagerInit(managerPanel!.webview, tree, buildLoadOptions, context.extensionUri);
+    if (message.type === "setArchiveScope") {
+      activeManagerArchiveScope = normalizeArchiveScope(message.archiveScope);
+      await postManagerInit(managerPanel!.webview, tree, buildLoadOptions, context.extensionUri, activeManagerArchiveScope);
+      return;
+    }
+    if ((message.type === "archive" || message.type === "remove") && Array.isArray(message.items)) {
+      await handleArchiveFromManager(message.items, buildLoadOptions, refreshTree);
+      await postManagerInit(managerPanel!.webview, tree, buildLoadOptions, context.extensionUri, activeManagerArchiveScope);
+      return;
+    }
+    if (message.type === "unarchive" && Array.isArray(message.items)) {
+      await handleUnarchiveFromManager(message.items, buildLoadOptions, refreshTree);
+      await postManagerInit(managerPanel!.webview, tree, buildLoadOptions, context.extensionUri, activeManagerArchiveScope);
       return;
     }
 
@@ -163,7 +183,6 @@ function attachSessionManagerPanel(
   });
 
   managerPanel.webview.html = getWebviewHtml(managerPanel.webview, context.extensionUri);
-  void postManagerInit(managerPanel.webview, tree, buildLoadOptions, context.extensionUri);
 }
 
 async function handleExportFromManager(
@@ -209,7 +228,7 @@ async function handleExportFromManager(
   );
 }
 
-async function handleRemoveFromPanel(
+async function handleArchiveFromManager(
   items: Array<{ provider: AgentSession["provider"]; id: string }>,
   buildLoadOptions: () => HistoryLoadOptions,
   refreshTree: () => Promise<void>
@@ -217,7 +236,7 @@ async function handleRemoveFromPanel(
   const catalog = loadCatalogSettings();
   const sessions: AgentSession[] = [];
   for (const item of items) {
-    const session = await querySessionById(catalog.dbPath, item.provider, item.id);
+    const session = await querySessionById(catalog.dbPath, item.provider, item.id, { includeArchived: true });
     if (session) {
       sessions.push(session);
     }
@@ -227,49 +246,86 @@ async function handleRemoveFromPanel(
     return;
   }
 
-  const removeButton = t("dialog.buttonRemove");
+  const archiveButton = t("dialog.buttonArchive");
   const confirm = await vscode.window.showWarningMessage(
-    t("dialog.removeMultipleFromPanelConfirm", sessions.length),
+    t("dialog.archiveMultipleConfirm", sessions.length),
     { modal: true },
-    removeButton
+    archiveButton
   );
-  if (confirm !== removeButton) {
+  if (confirm !== archiveButton) {
     return;
   }
 
   await vscode.window.withProgress(
     {
       location: vscode.ProgressLocation.Notification,
-      title: t("progress.removingSessionsFromPanel"),
+      title: t("progress.archivingSessions"),
       cancellable: false
     },
     async () => {
-      await removeSessionsFromPanel(catalog.dbPath, sessions);
+      await archiveSessionsInCatalog(catalog.dbPath, sessions);
     }
   );
 
   await syncCatalog(buildLoadOptions(), catalog);
   await refreshTree();
-  vscode.window.showInformationMessage(t("notification.sessionManagerRemoved", sessions.length));
-  managerPanel?.webview.postMessage({ type: "removeDone" });
+  vscode.window.showInformationMessage(t("notification.sessionManagerArchived", sessions.length));
+  managerPanel?.webview.postMessage({ type: "archiveDone" });
+}
+
+async function handleUnarchiveFromManager(
+  items: Array<{ provider: AgentSession["provider"]; id: string }>,
+  buildLoadOptions: () => HistoryLoadOptions,
+  refreshTree: () => Promise<void>
+): Promise<void> {
+  const catalog = loadCatalogSettings();
+  const sessions: AgentSession[] = [];
+  for (const item of items) {
+    const session = await querySessionById(catalog.dbPath, item.provider, item.id, { includeArchived: true });
+    if (session) {
+      sessions.push(session);
+    }
+  }
+
+  if (!sessions.length) {
+    return;
+  }
+
+  await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: t("progress.unarchivingSessions"),
+      cancellable: false
+    },
+    async () => {
+      await unarchiveSessionsInCatalog(catalog.dbPath, sessions);
+    }
+  );
+
+  await syncCatalog(buildLoadOptions(), catalog);
+  await refreshTree();
+  vscode.window.showInformationMessage(t("notification.sessionManagerUnarchived", sessions.length));
+  managerPanel?.webview.postMessage({ type: "archiveDone" });
 }
 
 async function postManagerInit(
   webview: vscode.Webview,
   tree: SessionTreeProvider,
   buildLoadOptions: () => HistoryLoadOptions,
-  extensionUri?: vscode.Uri
+  extensionUri?: vscode.Uri,
+  archiveScope: CatalogArchiveScope = activeManagerArchiveScope
 ): Promise<void> {
   try {
     const catalog = loadCatalogSettings();
     await syncCatalog(buildLoadOptions(), catalog);
     const outputLanguage = getLlmOutputLanguage();
     const [stats, gtdCounts, firstPage] = await Promise.all([
-      queryManagerStats(catalog.dbPath),
-      queryGtdCountsFromCatalog(catalog.dbPath),
+      queryManagerStats(catalog.dbPath, archiveScope),
+      queryGtdCountsFromCatalog(catalog.dbPath, undefined, archiveScope),
       queryFilteredSessionsPage(catalog.dbPath, {
-        limit: MANAGER_PAGE_SIZE,
+        limit: activeManagerPageSize,
         offset: 0,
+        archiveScope,
         outputLanguage,
         summaryPolicy: "any"
       })
@@ -278,6 +334,9 @@ async function postManagerInit(
     const sessions = serializeManagerSessions(firstPage.sessions, tree);
     webview.postMessage({
       type: "init",
+      archiveScope,
+      pageSize: activeManagerPageSize,
+      page: 1,
       uiStrings: getSessionManagerUiStrings(),
       ...(extensionUri ? { providerIcons: buildWebviewAgentIconMap(webview, extensionUri) } : {}),
       sessions,
@@ -307,18 +366,24 @@ async function handleManagerQueryPage(
     providers?: string[];
     ageDays?: string;
     gtdFilter?: string | null;
+    archiveScope?: string;
   }
 ): Promise<void> {
   const catalog = loadCatalogSettings();
-  const offset = Math.max(0, Math.floor(message.offset ?? 0));
-  const limit = Math.max(1, Math.min(Math.floor(message.limit ?? MANAGER_PAGE_SIZE), 500));
+  const limit = Math.max(1, Math.min(Math.floor(message.limit ?? activeManagerPageSize), 500));
+  activeManagerPageSize = limit;
+  let offset = Math.max(0, Math.floor(message.offset ?? 0));
   const days = message.ageDays && message.ageDays !== "all" ? Number(message.ageDays) : 0;
   const olderThanMs = days > 0 ? Date.now() - days * 24 * 60 * 60 * 1000 : undefined;
+  const archiveScope = message.archiveScope ? normalizeArchiveScope(message.archiveScope) : activeManagerArchiveScope;
+  activeManagerArchiveScope = archiveScope;
   const providers = Array.isArray(message.providers) ? message.providers : undefined;
   if (providers && providers.length === 0) {
     webview.postMessage({
       type: "pageResult",
       offset: 0,
+      page: 1,
+      pageSize: limit,
       append: false,
       total: 0,
       hasMore: false,
@@ -326,21 +391,30 @@ async function handleManagerQueryPage(
     });
     return;
   }
-  const page = await queryFilteredSessionsPage(catalog.dbPath, {
+  const queryOptions = {
     limit,
     offset,
     search: message.search,
     providers,
     olderThanMs,
     gtdFilter: message.gtdFilter,
+    archiveScope,
     outputLanguage: getLlmOutputLanguage(),
-    summaryPolicy: "any"
-  });
+    summaryPolicy: "any" as const
+  };
+  let page = await queryFilteredSessionsPage(catalog.dbPath, queryOptions);
+  if (page.total > 0 && offset >= page.total) {
+    const lastPage = Math.max(1, Math.ceil(page.total / limit));
+    offset = (lastPage - 1) * limit;
+    page = await queryFilteredSessionsPage(catalog.dbPath, { ...queryOptions, offset });
+  }
   const sessions = serializeManagerSessions(page.sessions, tree);
   webview.postMessage({
     type: "pageResult",
     offset,
-    append: offset > 0,
+    page: Math.floor(offset / limit) + 1,
+    pageSize: limit,
+    append: false,
     total: page.total,
     hasMore: offset + sessions.length < page.total,
     sessions
@@ -366,9 +440,17 @@ function serializeManagerSessions(
       subtitle,
       ...(search.gtdStatus && search.gtdStatusLabel
         ? { gtdStatus: search.gtdStatus, gtdStatusLabel: search.gtdStatusLabel }
-        : {})
+        : {}),
+      ...(enrichedSession.panelArchived ? { archived: true } : {})
     };
   });
+}
+
+function normalizeArchiveScope(value: unknown): CatalogArchiveScope {
+  if (value === "archived" || value === "all") {
+    return value;
+  }
+  return "active";
 }
 
 function getWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {

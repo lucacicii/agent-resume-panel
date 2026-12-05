@@ -5,19 +5,26 @@ import type { AgentProvider, AgentSession } from "../catalog/types";
 import { sessionGtdKey } from "../gtd/store";
 import {
   clearNoteGtdStatus as clearCatalogNoteGtdStatus,
+  clearNotesGtdStatus as clearCatalogNotesGtdStatus,
   setNoteGtdStatus as setCatalogNoteGtdStatus
 } from "./gtd";
 import {
+  archiveNoteDirectories,
   archiveNotes as archiveCatalogNotes,
-  unarchiveNotes as unarchiveCatalogNotes
+  unarchiveAncestorNoteDirsIfArchived,
+  unarchiveNoteDirectories,
+  unarchiveNotesWithAncestors
 } from "./archive";
 import type { GtdStatus } from "../gtd/types";
 import { resolvePanelHome } from "../panelHome";
 import { normalizeProjectPath } from "../pathUtils";
 import {
+  deleteNoteDirectoriesByRelDirs,
   deleteNoteRecord,
   getCatalogMeta,
   getNoteById,
+  getNoteDirectoryByRelDir,
+  listAllNoteDirectories,
   listAllNotes,
   listLibraryNotes,
   listProjectNotes,
@@ -29,8 +36,11 @@ import {
   listTaskSessionProjects,
   listTasks,
   findTaskNoteIdForSession,
+  renameNoteDirectoryInCatalog,
   setCatalogMeta,
+  upsertNoteDirectoryRecord,
   upsertNoteRecord,
+  type NoteDirectoryRecord,
   type NoteRecord,
   type TaskRecord,
   type TaskSessionDetail,
@@ -62,10 +72,21 @@ import {
   uniqueNoteFilename
 } from "./naming";
 import {
+  absDirFromRelDir,
   absFromRelMdPath,
+  isArchivableRelDir,
+  isOwnerRootRelDir,
+  normalizeRelDir,
+  normalizeSubPath,
+  noteRelMdPathInDir,
   type NoteOwner,
   notesRoot,
-  ownerRelDir
+  ownerRelDir,
+  ownerRelDirFromRelDir,
+  ownerRelDirWithSubPath,
+  parentRelDir,
+  parseOwnerJson,
+  validateNoteDirName
 } from "./paths";
 import {
   deleteNoteFiles,
@@ -109,6 +130,7 @@ export class NotesStore {
   private sessionFlags = new Set<string>();
   private projectFlags = new Set<string>();
   private cachedNotes: NoteRecord[] = [];
+  private cachedDirectories: NoteDirectoryRecord[] = [];
   private panelHome: string;
 
   constructor(
@@ -146,12 +168,17 @@ export class NotesStore {
   async reload(): Promise<void> {
     await reconcileNotesIndex(this.dbPath, this.panelHome);
     this.cachedNotes = await listAllNotes(this.dbPath);
+    this.cachedDirectories = await listAllNoteDirectories(this.dbPath);
     this.sessionFlags = await loadSessionNoteFlags(this.dbPath);
     this.projectFlags = await loadProjectNoteFlags(this.dbPath);
   }
 
   getAllNotes(): NoteRecord[] {
     return this.cachedNotes;
+  }
+
+  getAllDirectories(): NoteDirectoryRecord[] {
+    return this.cachedDirectories;
   }
 
   /**
@@ -342,16 +369,62 @@ export class NotesStore {
     return updated;
   }
 
-  /** Mark notes archived. Re-archiving just refreshes the archive timestamp. */
-  async archiveTasks(noteIds: readonly string[]): Promise<void> {
-    await archiveCatalogNotes(this.dbPath, noteIds);
+  async clearNotesGtdStatus(noteIds: readonly string[]): Promise<number> {
+    if (!noteIds.length) {
+      return 0;
+    }
+    const cleared = await clearCatalogNotesGtdStatus(this.dbPath, noteIds);
     await this.refreshCachedNotes(noteIds);
+    return cleared;
   }
 
-  /** Restore notes from the archive. Ids that are not archived are ignored. */
-  async unarchiveTasks(noteIds: readonly string[]): Promise<void> {
-    await unarchiveCatalogNotes(this.dbPath, noteIds);
+  /** Mark notes archived. Re-archiving just refreshes the archive timestamp. */
+  async archiveNotes(noteIds: readonly string[]): Promise<void> {
+    await archiveCatalogNotes(this.dbPath, noteIds);
     await this.refreshCachedNotes(noteIds);
+    await this.rebuildFlagsFromCache();
+  }
+
+  /**
+   * Restore notes from the archive and auto-unarchive any archived ancestor directories
+   * so restored notes become visible again.
+   */
+  async unarchiveNotes(noteIds: readonly string[]): Promise<void> {
+    await unarchiveNotesWithAncestors(this.dbPath, noteIds);
+    await this.refreshCachedNotes(noteIds);
+    this.cachedDirectories = await listAllNoteDirectories(this.dbPath);
+    await this.rebuildFlagsFromCache();
+  }
+
+  /** Mark a note directory (and its nested subdirectories & existing notes) archived. */
+  async archiveDirectory(relDir: string): Promise<void> {
+    const clean = normalizeRelDir(relDir);
+    if (!isArchivableRelDir(clean)) {
+      throw new Error("This directory cannot be archived.");
+    }
+    await archiveNoteDirectories(this.dbPath, [clean]);
+    this.cachedNotes = await listAllNotes(this.dbPath);
+    this.cachedDirectories = await listAllNoteDirectories(this.dbPath);
+    await this.rebuildFlagsFromCache();
+  }
+
+  /** Restore an archived directory along with its archived ancestors, subdirectories, and notes. */
+  async unarchiveDirectory(relDir: string): Promise<void> {
+    const clean = normalizeRelDir(relDir);
+    await unarchiveNoteDirectories(this.dbPath, [clean]);
+    this.cachedNotes = await listAllNotes(this.dbPath);
+    this.cachedDirectories = await listAllNoteDirectories(this.dbPath);
+    await this.rebuildFlagsFromCache();
+  }
+
+  /** Deprecated alias retained for callers migrating from task-only naming. */
+  async archiveTasks(noteIds: readonly string[]): Promise<void> {
+    await this.archiveNotes(noteIds);
+  }
+
+  /** Deprecated alias retained for callers migrating from task-only naming. */
+  async unarchiveTasks(noteIds: readonly string[]): Promise<void> {
+    await this.unarchiveNotes(noteIds);
   }
 
   /** Re-read the given notes so `cachedNotes` matches the archive table. */
@@ -415,7 +488,7 @@ export class NotesStore {
     if (!desired || desired === record.filename) {
       return record;
     }
-    const ownerDir = path.join(this.panelHome, "notes", record.relDir);
+    const ownerDir = absDirFromRelDir(this.panelHome, record.relDir);
     const existing = await listMarkdownFilenames(ownerDir);
     const newFilename = uniqueNoteFilename(desired, existing);
     if (newFilename === record.filename) {
@@ -427,7 +500,7 @@ export class NotesStore {
     const updated: NoteRecord = {
       ...record,
       filename: newFilename,
-      relMdPath: path.join("notes", record.relDir, newFilename)
+      relMdPath: noteRelMdPathInDir(record.relDir, newFilename)
     };
     await upsertNoteRecord(this.dbPath, updated);
     this.cachedNotes = this.cachedNotes.map((note) => (note.noteId === updated.noteId ? updated : note));
@@ -558,13 +631,110 @@ export class NotesStore {
     return record;
   }
 
-  async createLibraryNote(body = ""): Promise<NoteRecord> {
-    return this.createNote({ scope: "library" }, body);
+  async createLibraryNote(body = "", subPath?: string): Promise<NoteRecord> {
+    return this.createNote({ scope: "library" }, body, subPath);
   }
 
-  async createNote(owner: NoteOwner, body = ""): Promise<NoteRecord> {
-    const ownerDir = await ensureOwnerDir(this.panelHome, owner);
-    const existing = await listMarkdownFilenames(ownerDir);
+  async createNoteInDir(relDir: string, body = ""): Promise<NoteRecord> {
+    const { owner, subPath } = await this.resolveOwnerAndSubPath(relDir);
+    return this.createNote(owner, body, subPath);
+  }
+
+  async createDirectory(
+    parent: NoteOwner | { relDir: string },
+    name: string
+  ): Promise<NoteDirectoryRecord> {
+    const cleanName = validateNoteDirName(name);
+    let owner: NoteOwner;
+    let parentDir: string;
+    if ("relDir" in parent) {
+      const resolved = await this.resolveOwnerAndSubPath(parent.relDir);
+      owner = resolved.owner;
+      parentDir = resolved.relDir;
+    } else {
+      owner = parent;
+      parentDir = normalizeRelDir(ownerRelDir(owner));
+    }
+    await ensureOwnerDir(this.panelHome, owner);
+    const newRelDir = normalizeRelDir(`${parentDir}/${cleanName}`);
+    const absDir = absDirFromRelDir(this.panelHome, newRelDir);
+    if (await pathExists(absDir)) {
+      throw new Error(`A folder named "${cleanName}" already exists.`);
+    }
+    await fs.mkdir(absDir, { recursive: true });
+    const now = Date.now();
+    await this.ensureDirectoryRecordsForChain(owner, newRelDir, now);
+    await unarchiveAncestorNoteDirsIfArchived(this.dbPath, newRelDir);
+    this.cachedDirectories = await listAllNoteDirectories(this.dbPath);
+    const created = await getNoteDirectoryByRelDir(this.dbPath, newRelDir);
+    if (!created) {
+      throw new Error("Failed to create note directory record.");
+    }
+    return created;
+  }
+
+  async renameDirectory(relDir: string, newName: string): Promise<NoteDirectoryRecord> {
+    const oldClean = normalizeRelDir(relDir);
+    if (isOwnerRootRelDir(oldClean)) {
+      throw new Error("Cannot rename root directory.");
+    }
+    const cleanName = validateNoteDirName(newName);
+    const parent = parentRelDir(oldClean);
+    const newClean = normalizeRelDir(parent ? `${parent}/${cleanName}` : cleanName);
+    if (newClean === oldClean) {
+      const existing = await getNoteDirectoryByRelDir(this.dbPath, oldClean);
+      if (!existing) throw new Error("Directory not found.");
+      return existing;
+    }
+    const oldAbs = absDirFromRelDir(this.panelHome, oldClean);
+    const newAbs = absDirFromRelDir(this.panelHome, newClean);
+    if (!(await pathExists(oldAbs))) {
+      throw new Error("Directory not found.");
+    }
+    if (await pathExists(newAbs)) {
+      throw new Error(`A folder named "${cleanName}" already exists.`);
+    }
+    await fs.rename(oldAbs, newAbs);
+    await renameNoteDirectoryInCatalog(this.dbPath, oldClean, newClean, cleanName);
+    this.cachedNotes = await listAllNotes(this.dbPath);
+    this.cachedDirectories = await listAllNoteDirectories(this.dbPath);
+    await this.rebuildFlagsFromCache();
+    const updated = await getNoteDirectoryByRelDir(this.dbPath, newClean);
+    if (!updated) {
+      throw new Error("Directory not found after rename.");
+    }
+    return updated;
+  }
+
+  async deleteDirectory(relDir: string): Promise<void> {
+    const clean = normalizeRelDir(relDir);
+    if (isOwnerRootRelDir(clean)) {
+      throw new Error("Cannot delete root directory.");
+    }
+    const prefix = `${clean}/`;
+    const affectedNotes = this.cachedNotes.filter(
+      (n) => n.relDir === clean || n.relDir.startsWith(prefix)
+    );
+    for (const note of affectedNotes) {
+      await deleteLinksForNote(this.dbPath, note.noteId);
+      await deleteNoteRecord(this.dbPath, note.noteId);
+    }
+    const affectedDirs = this.cachedDirectories
+      .filter((d) => d.relDir === clean || d.relDir.startsWith(prefix))
+      .map((d) => d.relDir);
+    await deleteNoteDirectoriesByRelDirs(this.dbPath, affectedDirs.length ? affectedDirs : [clean]);
+    await fs.rm(absDirFromRelDir(this.panelHome, clean), { recursive: true, force: true });
+    this.cachedNotes = await listAllNotes(this.dbPath);
+    this.cachedDirectories = await listAllNoteDirectories(this.dbPath);
+    await this.rebuildFlagsFromCache();
+  }
+
+  async createNote(owner: NoteOwner, body = "", subPath?: string): Promise<NoteRecord> {
+    const relDir = ownerRelDirWithSubPath(owner, subPath);
+    const targetDir = absDirFromRelDir(this.panelHome, relDir);
+    await ensureOwnerDir(this.panelHome, owner);
+    await fs.mkdir(targetDir, { recursive: true });
+    const existing = await listMarkdownFilenames(targetDir);
     const filename = nextNoteFilename(existing);
     const noteId = newNoteId();
     const createdAtMs = Date.now();
@@ -574,7 +744,8 @@ export class NotesStore {
       filename,
       noteId,
       body,
-      createdAtMs
+      createdAtMs,
+      subPath
     });
     const mtime = await fileMtimeMs(absPath);
     const record: NoteRecord = {
@@ -589,8 +760,8 @@ export class NotesStore {
             ? owner.projectPath
             : undefined,
       filename,
-      relDir: ownerRelDir(owner),
-      relMdPath: path.join("notes", ownerRelDir(owner), filename),
+      relDir,
+      relMdPath: noteRelMdPathInDir(relDir, filename),
       title: noteTitle(undefined, body),
       contentPreview: contentPreview(body),
       createdAtMs,
@@ -598,12 +769,30 @@ export class NotesStore {
       fsMtimeMs: mtime
     };
     await upsertNoteRecord(this.dbPath, record);
+    await this.ensureDirectoryRecordsForChain(owner, relDir, mtime);
+    await unarchiveAncestorNoteDirsIfArchived(this.dbPath, relDir);
+    this.cachedDirectories = await listAllNoteDirectories(this.dbPath);
     await this.refreshFlagsFromCacheInsert(record);
     return record;
   }
 
-  async importMarkdownFiles(owner: NoteOwner, sourcePaths: string[]): Promise<ImportNotesResult> {
-    const ownerDir = await ensureOwnerDir(this.panelHome, owner);
+  async importMarkdownFilesToDir(
+    relDir: string,
+    sourcePaths: string[]
+  ): Promise<ImportNotesResult> {
+    const { owner, subPath } = await this.resolveOwnerAndSubPath(relDir);
+    return this.importMarkdownFiles(owner, sourcePaths, subPath);
+  }
+
+  async importMarkdownFiles(
+    owner: NoteOwner,
+    sourcePaths: string[],
+    subPath?: string
+  ): Promise<ImportNotesResult> {
+    const relDir = ownerRelDirWithSubPath(owner, subPath);
+    await ensureOwnerDir(this.panelHome, owner);
+    const ownerDir = absDirFromRelDir(this.panelHome, relDir);
+    await fs.mkdir(ownerDir, { recursive: true });
     const existing = await listMarkdownFilenames(ownerDir);
     const result: ImportNotesResult = { imported: 0, skipped: 0, errors: [], records: [] };
 
@@ -664,8 +853,8 @@ export class NotesStore {
                 ? owner.projectPath
                 : undefined,
           filename,
-          relDir: ownerRelDir(owner),
-          relMdPath: path.join("notes", ownerRelDir(owner), filename),
+          relDir,
+          relMdPath: noteRelMdPathInDir(relDir, filename),
           title: noteTitle(fm, body),
           contentPreview: contentPreview(body),
           createdAtMs,
@@ -684,6 +873,12 @@ export class NotesStore {
       }
     }
 
+    if (result.imported > 0) {
+      await this.ensureDirectoryRecordsForChain(owner, relDir, Date.now());
+      await unarchiveAncestorNoteDirsIfArchived(this.dbPath, relDir);
+      this.cachedDirectories = await listAllNoteDirectories(this.dbPath);
+    }
+
     return result;
   }
 
@@ -692,7 +887,7 @@ export class NotesStore {
     if (!record) {
       return;
     }
-    const ownerDir = path.join(this.panelHome, "notes", record.relDir);
+    const ownerDir = absDirFromRelDir(this.panelHome, record.relDir);
     await deleteNoteFiles(ownerDir, record.filename);
     await deleteLinksForNote(this.dbPath, noteId);
     await deleteNoteRecord(this.dbPath, noteId);
@@ -775,7 +970,7 @@ export class NotesStore {
     return collectDescendantIds(this.dbPath, rootNoteId);
   }
 
-  async moveNote(noteId: string, newOwner: NoteOwner): Promise<NoteRecord> {
+  async moveNote(noteId: string, target: NoteOwner | { relDir: string }): Promise<NoteRecord> {
     const record = await getNoteById(this.dbPath, noteId);
     if (!record) {
       throw new Error("Note not found.");
@@ -784,13 +979,25 @@ export class NotesStore {
       throw new Error("Cannot move session to-do list.");
     }
 
-    const currentOwner = recordToOwner(record);
-    if (ownersEqual(currentOwner, newOwner)) {
+    let newOwner: NoteOwner;
+    let targetRelDir: string;
+    if ("relDir" in target) {
+      const resolved = await this.resolveOwnerAndSubPath(target.relDir);
+      newOwner = resolved.owner;
+      targetRelDir = resolved.relDir;
+    } else {
+      newOwner = target;
+      targetRelDir = normalizeRelDir(ownerRelDir(newOwner));
+    }
+
+    if (normalizeRelDir(record.relDir) === targetRelDir) {
       return record;
     }
 
-    const oldOwnerDir = path.join(this.panelHome, "notes", record.relDir);
-    const newOwnerDir = await ensureOwnerDir(this.panelHome, newOwner);
+    const oldOwnerDir = absDirFromRelDir(this.panelHome, record.relDir);
+    await ensureOwnerDir(this.panelHome, newOwner);
+    const newOwnerDir = absDirFromRelDir(this.panelHome, targetRelDir);
+    await fs.mkdir(newOwnerDir, { recursive: true });
     const existing = await listMarkdownFilenames(newOwnerDir);
     let newFilename = record.filename;
     if (existing.includes(newFilename)) {
@@ -844,17 +1051,23 @@ export class NotesStore {
             ? newOwner.projectPath
             : undefined,
       filename: newFilename,
-      relDir: ownerRelDir(newOwner),
-      relMdPath: path.join("notes", ownerRelDir(newOwner), newFilename),
+      relDir: targetRelDir,
+      relMdPath: noteRelMdPathInDir(targetRelDir, newFilename),
       title: noteTitle(fm, body),
       contentPreview: contentPreview(body),
       gtdStatus: record.gtdStatus,
+      archivedAtMs: record.archivedAtMs,
       createdAtMs: record.createdAtMs,
       updatedAtMs: mtime,
       fsMtimeMs: mtime
     };
     await upsertNoteRecord(this.dbPath, updated);
     await syncNoteWorkFromFrontmatter(this.dbPath, updated.noteId, fm);
+    await this.ensureDirectoryRecordsForChain(newOwner, targetRelDir, mtime);
+    if (updated.archivedAtMs === undefined) {
+      await unarchiveAncestorNoteDirsIfArchived(this.dbPath, targetRelDir);
+    }
+    this.cachedDirectories = await listAllNoteDirectories(this.dbPath);
     this.cachedNotes = this.cachedNotes.map((n) => (n.noteId === updated.noteId ? updated : n));
     await this.rebuildFlagsFromCache();
     return updated;
@@ -901,7 +1114,7 @@ export class NotesStore {
       return record;
     }
 
-    const ownerDir = path.join(this.panelHome, "notes", record.relDir);
+    const ownerDir = absDirFromRelDir(this.panelHome, record.relDir);
     const existing = await listMarkdownFilenames(ownerDir);
     if (existing.includes(newFilename)) {
       throw new Error(`A note named "${newFilename}" already exists.`);
@@ -917,7 +1130,7 @@ export class NotesStore {
     const updated: NoteRecord = {
       ...record,
       filename: newFilename,
-      relMdPath: path.join("notes", record.relDir, newFilename),
+      relMdPath: noteRelMdPathInDir(record.relDir, newFilename),
       title: noteTitle(renamedDoc.frontmatter, renamedDoc.body),
       contentPreview: contentPreview(renamedDoc.body),
       updatedAtMs: mtime,
@@ -973,17 +1186,115 @@ export class NotesStore {
   }
 
   async ensureAssetsForNote(record: NoteRecord): Promise<string> {
-    const ownerDir = path.join(this.panelHome, "notes", record.relDir);
+    const ownerDir = absDirFromRelDir(this.panelHome, record.relDir);
     return ensureAssetsDir(ownerDir, record.filename);
+  }
+
+  private async resolveOwnerAndSubPath(
+    relDir: string
+  ): Promise<{ owner: NoteOwner; relDir: string; subPath?: string }> {
+    const clean = normalizeRelDir(relDir);
+    const ownerRoot = ownerRelDirFromRelDir(clean);
+    if (!ownerRoot) {
+      throw new Error(`Invalid note directory: ${relDir}`);
+    }
+    const subPath = clean === ownerRoot ? undefined : normalizeSubPath(clean.slice(ownerRoot.length + 1));
+    if (ownerRoot === "library") {
+      return { owner: { scope: "library" }, relDir: clean, subPath };
+    }
+    const dirRow =
+      (await getNoteDirectoryByRelDir(this.dbPath, clean)) ??
+      (await getNoteDirectoryByRelDir(this.dbPath, ownerRoot));
+    if (dirRow) {
+      if (dirRow.scope === "project" && dirRow.projectPath) {
+        return { owner: { scope: "project", projectPath: dirRow.projectPath }, relDir: clean, subPath };
+      }
+      if (dirRow.scope === "session" && dirRow.provider && dirRow.agentSessionId) {
+        return {
+          owner: {
+            scope: "session",
+            provider: dirRow.provider as AgentProvider,
+            sessionId: dirRow.agentSessionId,
+            projectPath: dirRow.projectPath
+          },
+          relDir: clean,
+          subPath
+        };
+      }
+    }
+    const ownerAbs = absDirFromRelDir(this.panelHome, ownerRoot);
+    try {
+      const raw = await fs.readFile(path.join(ownerAbs, ".owner.json"), "utf8");
+      const parsed = parseOwnerJson(JSON.parse(raw));
+      if (parsed) {
+        return { owner: parsed, relDir: clean, subPath };
+      }
+    } catch {
+      // fall through
+    }
+    const parts = ownerRoot.split("/");
+    if (parts[0] === "sessions" && parts.length === 3) {
+      const sessionId = Buffer.from(parts[2], "base64url").toString("utf8");
+      if (sessionId) {
+        return {
+          owner: { scope: "session", provider: parts[1] as AgentProvider, sessionId },
+          relDir: clean,
+          subPath
+        };
+      }
+    }
+    throw new Error(`Cannot resolve note owner for directory: ${relDir}`);
+  }
+
+  private async ensureDirectoryRecordsForChain(
+    owner: NoteOwner,
+    relDir: string,
+    timestampMs: number
+  ): Promise<void> {
+    const clean = normalizeRelDir(relDir);
+    const ownerRoot = normalizeRelDir(ownerRelDir(owner));
+    const segments = clean === ownerRoot ? [] : clean.slice(ownerRoot.length + 1).split("/");
+    const chain: Array<{ dir: string; name: string }> = [];
+    if (isArchivableRelDir(ownerRoot)) {
+      const ownerName =
+        owner.scope === "project"
+          ? path.basename(owner.projectPath) || owner.projectPath
+          : owner.scope === "session"
+            ? owner.sessionId
+            : "library";
+      chain.push({ dir: ownerRoot, name: ownerName });
+    }
+    let cur = ownerRoot;
+    for (const seg of segments) {
+      cur = `${cur}/${seg}`;
+      chain.push({ dir: cur, name: seg });
+    }
+    for (const item of chain) {
+      await upsertNoteDirectoryRecord(this.dbPath, {
+        relDir: item.dir,
+        scope: owner.scope,
+        ownerRelDir: ownerRoot,
+        parentRelDir: parentRelDir(item.dir),
+        name: item.name,
+        provider: owner.scope === "session" ? owner.provider : undefined,
+        agentSessionId: owner.scope === "session" ? owner.sessionId : undefined,
+        projectPath:
+          owner.scope === "project" || owner.scope === "session" ? owner.projectPath : undefined,
+        createdAtMs: timestampMs,
+        updatedAtMs: timestampMs
+      });
+    }
   }
 
   private async refreshFlagsFromCacheInsert(record: NoteRecord): Promise<void> {
     this.cachedNotes = [record, ...this.cachedNotes.filter((n) => n.noteId !== record.noteId)];
-    if (record.scope === "session" && record.provider && record.agentSessionId) {
-      this.sessionFlags.add(sessionGtdKey(record.provider, record.agentSessionId));
-    }
-    if (record.scope === "project" && record.projectPath) {
-      this.projectFlags.add(normalizeProjectPath(record.projectPath));
+    if (record.archivedAtMs === undefined) {
+      if (record.scope === "session" && record.provider && record.agentSessionId) {
+        this.sessionFlags.add(sessionGtdKey(record.provider, record.agentSessionId));
+      }
+      if (record.scope === "project" && record.projectPath) {
+        this.projectFlags.add(normalizeProjectPath(record.projectPath));
+      }
     }
   }
 
@@ -991,6 +1302,9 @@ export class NotesStore {
     this.sessionFlags = new Set();
     this.projectFlags = new Set();
     for (const note of this.cachedNotes) {
+      if (note.archivedAtMs !== undefined) {
+        continue;
+      }
       if (note.scope === "session" && note.provider && note.agentSessionId) {
         this.sessionFlags.add(sessionGtdKey(note.provider, note.agentSessionId));
       }
@@ -999,40 +1313,6 @@ export class NotesStore {
       }
     }
   }
-}
-
-function recordToOwner(record: NoteRecord): NoteOwner {
-  if (record.scope === "library") {
-    return { scope: "library" };
-  }
-  if (record.scope === "project" && record.projectPath) {
-    return { scope: "project", projectPath: record.projectPath };
-  }
-  if (record.scope === "session" && record.provider && record.agentSessionId) {
-    return {
-      scope: "session",
-      provider: record.provider as AgentProvider,
-      sessionId: record.agentSessionId,
-      projectPath: record.projectPath
-    };
-  }
-  throw new Error("Invalid note record owner.");
-}
-
-function ownersEqual(a: NoteOwner, b: NoteOwner): boolean {
-  if (a.scope !== b.scope) {
-    return false;
-  }
-  if (a.scope === "library") {
-    return true;
-  }
-  if (a.scope === "project" && b.scope === "project") {
-    return normalizeProjectPath(a.projectPath) === normalizeProjectPath(b.projectPath);
-  }
-  if (a.scope === "session" && b.scope === "session") {
-    return a.provider === b.provider && a.sessionId === b.sessionId;
-  }
-  return false;
 }
 
 function frontmatterForOwner(

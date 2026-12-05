@@ -18,6 +18,7 @@ export interface ProjectRow {
   keptVisible: boolean;
   lastSeenAtMs: number | null;
   updatedAtMs: number;
+  archivedAtMs: number | null;
   /** Resolved absolute path on this machine when known / derivable. */
   localPath: string | null;
   pathMissing: boolean;
@@ -40,6 +41,7 @@ interface ProjectSqlRow {
   kept_visible?: number | null;
   last_seen_at_ms: number | null;
   updated_at_ms: number;
+  archived_at_ms?: number | null;
   /** JSON array of portable keys absorbed into this project by merge. */
   absorbed_keys?: string | null;
 }
@@ -53,7 +55,8 @@ const PROJECTS_CREATE_SQL = `CREATE TABLE projects (
   kept_visible INTEGER NOT NULL DEFAULT 0,
   last_seen_at_ms INTEGER,
   updated_at_ms INTEGER NOT NULL,
-  absorbed_keys TEXT
+  absorbed_keys TEXT,
+  archived_at_ms INTEGER
 );`;
 
 async function ensureProjectsAdditiveColumns(dbPath: string): Promise<void> {
@@ -63,7 +66,8 @@ async function ensureProjectsAdditiveColumns(dbPath: string): Promise<void> {
     `ALTER TABLE projects ADD COLUMN kept_visible INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE projects ADD COLUMN last_seen_at_ms INTEGER`,
     `ALTER TABLE projects ADD COLUMN alias TEXT NOT NULL DEFAULT ''`,
-    `ALTER TABLE projects ADD COLUMN absorbed_keys TEXT`
+    `ALTER TABLE projects ADD COLUMN absorbed_keys TEXT`,
+    `ALTER TABLE projects ADD COLUMN archived_at_ms INTEGER`
   ]) {
     try {
       await runSqlite(dbPath, `${stmt};`);
@@ -277,7 +281,7 @@ async function findProjectByPortableKey(
 ): Promise<ProjectSqlRow | undefined> {
   const rows = await runSqliteJson<ProjectSqlRow>(
     dbPath,
-    `SELECT project_id, portable_key, alias, hidden, pinned, last_seen_at_ms, updated_at_ms, absorbed_keys
+    `SELECT project_id, portable_key, alias, hidden, pinned, last_seen_at_ms, updated_at_ms, archived_at_ms, absorbed_keys
      FROM projects WHERE portable_key = '${escapeSqlLiteral(portableKey)}' LIMIT 1;`
   );
   return rows[0];
@@ -286,7 +290,7 @@ async function findProjectByPortableKey(
 async function findProjectById(dbPath: string, projectId: string): Promise<ProjectSqlRow | undefined> {
   const rows = await runSqliteJson<ProjectSqlRow>(
     dbPath,
-    `SELECT project_id, portable_key, alias, hidden, pinned, last_seen_at_ms, updated_at_ms, absorbed_keys
+    `SELECT project_id, portable_key, alias, hidden, pinned, last_seen_at_ms, updated_at_ms, archived_at_ms, absorbed_keys
      FROM projects WHERE project_id = '${escapeSqlLiteral(projectId)}' LIMIT 1;`
   );
   return rows[0];
@@ -483,14 +487,22 @@ export async function reconcileProjectsFromSessions(
   }
 
   // Link any remaining sessions by portable key of their project_path
-  const unlinked = await runSqliteJson<{ provider: string; agent_session_id: string; project_path: string }>(
+  const unlinked = await runSqliteJson<{
+    provider: string;
+    agent_session_id: string;
+    project_path: string;
+    hidden: number;
+  }>(
     dbPath,
-    `SELECT provider, agent_session_id, project_path FROM sessions
+    `SELECT provider, agent_session_id, project_path, hidden FROM sessions
      WHERE project_id IS NULL OR TRIM(project_id) = '';`
   );
   for (const row of unlinked) {
     if (!row.project_path?.trim()) continue;
     const projectId = await ensureProjectForPath(dbPath, row.project_path, { machineId, touchSeen: true });
+    if (!row.hidden) {
+      visibleByProject.set(projectId, (visibleByProject.get(projectId) || 0) + 1);
+    }
     await runSqlite(
       dbPath,
       `UPDATE sessions SET project_id = '${escapeSqlLiteral(projectId)}'
@@ -500,12 +512,13 @@ export async function reconcileProjectsFromSessions(
     linkedSessions += 1;
   }
 
-  // Unhide projects that have visible sessions (new session re-shows project)
+  // Unarchive projects that receive new visible sessions (keep older archived sessions archived)
   for (const [projectId, visible] of visibleByProject) {
     if (visible > 0) {
       await runSqlite(
         dbPath,
-        `UPDATE projects SET hidden = 0, last_seen_at_ms = ${now}
+        `UPDATE projects
+         SET hidden = 0, archived_at_ms = NULL, last_seen_at_ms = ${now}, updated_at_ms = ${now}
          WHERE project_id = '${escapeSqlLiteral(projectId)}' AND hidden = 1;`
       );
     }
@@ -660,22 +673,29 @@ export async function resolveProjectCwdForPath(
 
 export async function listProjects(
   dbPath: string,
-  options?: { includeHidden?: boolean }
+  options?: { includeHidden?: boolean; archiveScope?: "active" | "archived" | "all" }
 ): Promise<ProjectRow[]> {
   await ensureProjectsCatalogSchema(dbPath);
-  const includeHidden = options?.includeHidden === true;
+  const scope = options?.archiveScope ?? (options?.includeHidden === true ? "all" : "active");
+  const projectWhere =
+    scope === "archived"
+      ? "WHERE hidden = 1"
+      : scope === "all"
+        ? ""
+        : "WHERE hidden = 0";
   const rows = await runSqliteJson<ProjectSqlRow>(
     dbPath,
-    `SELECT project_id, portable_key, alias, hidden, pinned, kept_visible, last_seen_at_ms, updated_at_ms
+    `SELECT project_id, portable_key, alias, hidden, pinned, kept_visible, last_seen_at_ms, updated_at_ms, archived_at_ms
      FROM projects
-     ${includeHidden ? "" : "WHERE hidden = 0"}
-     ORDER BY pinned DESC, COALESCE(last_seen_at_ms, updated_at_ms) DESC;`
+     ${projectWhere}
+     ORDER BY pinned DESC, COALESCE(archived_at_ms, last_seen_at_ms, updated_at_ms) DESC;`
   );
 
+  const countHiddenFilter = scope === "archived" ? "hidden = 1" : scope === "all" ? "1=1" : "hidden = 0";
   const counts = await runSqliteJson<{ project_id: string; c: number }>(
     dbPath,
     `SELECT project_id, COUNT(*) AS c FROM sessions
-     WHERE hidden = 0 AND project_id IS NOT NULL AND TRIM(project_id) != ''
+     WHERE ${countHiddenFilter} AND project_id IS NOT NULL AND TRIM(project_id) != ''
      GROUP BY project_id;`
   );
   const countMap = new Map(counts.map((row) => [row.project_id, Number(row.c) || 0]));
@@ -684,7 +704,7 @@ export async function listProjects(
   const pathCounts = await runSqliteJson<{ project_path: string; c: number }>(
     dbPath,
     `SELECT project_path, COUNT(*) AS c FROM sessions
-     WHERE hidden = 0 AND (project_id IS NULL OR TRIM(project_id) = '')
+     WHERE ${countHiddenFilter} AND (project_id IS NULL OR TRIM(project_id) = '')
      GROUP BY project_path;`
   );
 
@@ -731,6 +751,7 @@ export async function listProjects(
       keptVisible: Number(row.kept_visible) === 1,
       lastSeenAtMs: row.last_seen_at_ms == null ? null : Number(row.last_seen_at_ms),
       updatedAtMs: Number(row.updated_at_ms) || 0,
+      archivedAtMs: row.archived_at_ms == null ? null : Number(row.archived_at_ms),
       localPath,
       pathMissing,
       sessionCount
@@ -856,10 +877,14 @@ export async function setProjectPinnedInCatalog(
   );
 }
 
-export async function hideProjectInCatalog(
+/**
+ * Archive a project in the panel catalog only (never modifies native session files).
+ * Also marks existing sessions in this project as panel-archived so they do not appear in Recent Sessions.
+ */
+export async function archiveProjectInCatalog(
   dbPath: string,
   projectIdOrPath: string
-): Promise<{ projectId: string; hiddenSessions: number }> {
+): Promise<{ projectId: string; archivedSessions: number }> {
   await ensureProjectsCatalogSchema(dbPath);
   let projectId = projectIdOrPath;
   const byId = await findProjectById(dbPath, projectIdOrPath);
@@ -869,20 +894,25 @@ export async function hideProjectInCatalog(
   const now = Date.now();
   await runSqlite(
     dbPath,
-    `UPDATE projects SET hidden = 1, updated_at_ms = ${now}
+    `UPDATE projects
+     SET hidden = 1,
+         archived_at_ms = COALESCE(archived_at_ms, ${now}),
+         updated_at_ms = ${now}
      WHERE project_id = '${escapeSqlLiteral(projectId)}';`
   );
 
-  // Hide by project_id
+  // Archive by project_id
   const byProject = await runSqliteJson<{ changes: number }>(
     dbPath,
-    `UPDATE sessions SET hidden = 1
+    `UPDATE sessions
+     SET hidden = 1,
+         panel_archived_at_ms = COALESCE(panel_archived_at_ms, ${now})
      WHERE project_id = '${escapeSqlLiteral(projectId)}';
      SELECT changes() AS changes;`
   );
-  let hiddenSessions = Number(byProject[0]?.changes) || 0;
+  let archivedSessions = Number(byProject[0]?.changes) || 0;
 
-  // Also hide sessions matching portable key paths (not yet linked)
+  // Also archive unlinked sessions matching portable key paths
   const project = await findProjectById(dbPath, projectId);
   if (project) {
     const paths = await runSqliteJson<{ absolute_path: string }>(
@@ -897,43 +927,92 @@ export async function hideProjectInCatalog(
       const abs = normalizeProjectPath(p);
       const extra = await runSqliteJson<{ changes: number }>(
         dbPath,
-        `UPDATE sessions SET hidden = 1
+        `UPDATE sessions
+         SET hidden = 1,
+             project_id = COALESCE(NULLIF(TRIM(project_id), ''), '${escapeSqlLiteral(projectId)}'),
+             panel_archived_at_ms = COALESCE(panel_archived_at_ms, ${now})
          WHERE hidden = 0 AND (
            project_path = '${escapeSqlLiteral(abs)}'
            OR project_path = '${escapeSqlLiteral(p)}'
          );
          SELECT changes() AS changes;`
       );
-      hiddenSessions += Number(extra[0]?.changes) || 0;
+      archivedSessions += Number(extra[0]?.changes) || 0;
     }
   }
 
-  return { projectId, hiddenSessions };
+  return { projectId, archivedSessions };
 }
 
-export async function unhideProjectInCatalog(
+/**
+ * Resolve an already-indexed project by project_id or path (portable key / local path / absorbed key)
+ * without creating a new project row on miss.
+ */
+export async function resolveIndexedProjectId(
   dbPath: string,
-  projectId: string
-): Promise<{ projectId: string; unhiddenSessions: number }> {
+  projectIdOrPath: string
+): Promise<string | undefined> {
   await ensureProjectsCatalogSchema(dbPath);
-  const project = await findProjectById(dbPath, projectId);
+  const trimmed = projectIdOrPath.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const byId = await findProjectById(dbPath, trimmed);
+  if (byId) {
+    return byId.project_id;
+  }
+  const absolute = normalizeProjectPath(expandHome(trimmed));
+  const byLocal = await findProjectIdForAbsolutePath(dbPath, absolute);
+  if (byLocal) {
+    return byLocal;
+  }
+  const portableKey = toPortableKey(absolute);
+  const byKey = await findProjectByPortableKey(dbPath, portableKey);
+  if (byKey) {
+    return byKey.project_id;
+  }
+  return findAbsorberProjectId(dbPath, portableKey);
+}
+
+/**
+ * Manually unarchive a project and optionally restore its archived sessions in the panel catalog.
+ */
+export async function unarchiveProjectInCatalog(
+  dbPath: string,
+  projectIdOrPath: string,
+  options?: { restoreSessions?: boolean }
+): Promise<{ projectId: string; unarchivedSessions: number }> {
+  await ensureProjectsCatalogSchema(dbPath);
+  const resolvedId = await resolveIndexedProjectId(dbPath, projectIdOrPath);
+  const project = resolvedId ? await findProjectById(dbPath, resolvedId) : undefined;
   if (!project) {
     throw new Error("Project not found.");
   }
+  const projectId = project.project_id;
   const now = Date.now();
   await runSqlite(
     dbPath,
-    `UPDATE projects SET hidden = 0, last_seen_at_ms = ${now}, updated_at_ms = ${now}
+    `UPDATE projects
+     SET hidden = 0,
+         archived_at_ms = NULL,
+         last_seen_at_ms = ${now},
+         updated_at_ms = ${now}
      WHERE project_id = '${escapeSqlLiteral(projectId)}';`
   );
 
+  if (options?.restoreSessions === false) {
+    return { projectId, unarchivedSessions: 0 };
+  }
+
   const byProject = await runSqliteJson<{ changes: number }>(
     dbPath,
-    `UPDATE sessions SET hidden = 0
-     WHERE project_id = '${escapeSqlLiteral(projectId)}';
+    `UPDATE sessions
+     SET hidden = 0,
+         panel_archived_at_ms = NULL
+     WHERE project_id = '${escapeSqlLiteral(projectId)}' AND hidden = 1;
      SELECT changes() AS changes;`
   );
-  let unhiddenSessions = Number(byProject[0]?.changes) || 0;
+  let unarchivedSessions = Number(byProject[0]?.changes) || 0;
 
   const paths = await runSqliteJson<{ absolute_path: string }>(
     dbPath,
@@ -947,17 +1026,44 @@ export async function unhideProjectInCatalog(
     const absolute = normalizeProjectPath(item);
     const extra = await runSqliteJson<{ changes: number }>(
       dbPath,
-      `UPDATE sessions SET hidden = 0, project_id = '${escapeSqlLiteral(projectId)}'
+      `UPDATE sessions
+       SET hidden = 0,
+           panel_archived_at_ms = NULL,
+           project_id = '${escapeSqlLiteral(projectId)}'
        WHERE hidden = 1 AND (
          project_path = '${escapeSqlLiteral(absolute)}'
          OR project_path = '${escapeSqlLiteral(item)}'
        );
        SELECT changes() AS changes;`
     );
-    unhiddenSessions += Number(extra[0]?.changes) || 0;
+    unarchivedSessions += Number(extra[0]?.changes) || 0;
   }
 
-  return { projectId, unhiddenSessions };
+  return { projectId, unarchivedSessions };
+}
+
+/**
+ * Unarchive ONLY the project row when a new session is created in an archived directory.
+ * Keeps older archived sessions archived so they do not flood Recent Sessions.
+ */
+export async function unarchiveProjectForPathIfArchived(
+  dbPath: string,
+  projectPath: string
+): Promise<boolean> {
+  await ensureProjectsCatalogSchema(dbPath);
+  const projectId = await ensureProjectForPath(dbPath, projectPath, { touchSeen: true });
+  const now = Date.now();
+  const rows = await runSqliteJson<{ changes: number }>(
+    dbPath,
+    `UPDATE projects
+     SET hidden = 0,
+         archived_at_ms = NULL,
+         last_seen_at_ms = ${now},
+         updated_at_ms = ${now}
+     WHERE project_id = '${escapeSqlLiteral(projectId)}' AND hidden = 1;
+     SELECT changes() AS changes;`
+  );
+  return Number(rows[0]?.changes) > 0;
 }
 
 export async function setProjectKeptVisibleInCatalog(
@@ -973,11 +1079,12 @@ export async function setProjectKeptVisibleInCatalog(
   );
 }
 
-export async function unhideAllProjectsInCatalog(dbPath: string): Promise<number> {
+export async function unarchiveAllProjectsInCatalog(dbPath: string): Promise<number> {
   await ensureProjectsCatalogSchema(dbPath);
+  const now = Date.now();
   const rows = await runSqliteJson<{ changes: number }>(
     dbPath,
-    `UPDATE projects SET hidden = 0 WHERE hidden = 1;
+    `UPDATE projects SET hidden = 0, archived_at_ms = NULL, updated_at_ms = ${now} WHERE hidden = 1;
      SELECT changes() AS changes;`
   );
   return Number(rows[0]?.changes) || 0;
@@ -1268,7 +1375,7 @@ export async function tidyProjectsInCatalog(
   }
 
   for (const candidate of candidates) {
-    await hideProjectInCatalog(dbPath, candidate.projectId);
+    await archiveProjectInCatalog(dbPath, candidate.projectId);
   }
   return { dryRun: false, hiddenProjects: candidates.length, candidates };
 }
