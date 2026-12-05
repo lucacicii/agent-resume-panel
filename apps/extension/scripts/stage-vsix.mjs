@@ -47,10 +47,19 @@ pnpm-workspace.yaml
 function buildStagingPackageJson(extensionPkg) {
   const deps = { ...extensionPkg.dependencies };
   delete deps["@agent-resume/core"];
+  delete deps["@agent-resume/acp-host"];
 
   const corePkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "packages", "core", "package.json"), "utf8"));
   for (const [name, version] of Object.entries(corePkg.dependencies ?? {})) {
     deps[name] ??= version;
+  }
+  const acpHostPkg = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, "packages", "acp-host", "package.json"), "utf8")
+  );
+  for (const [name, version] of Object.entries(acpHostPkg.dependencies ?? {})) {
+    if (name !== "@agent-resume/core") {
+      deps[name] ??= version;
+    }
   }
 
   return {
@@ -76,22 +85,47 @@ function buildStagingPackageJson(extensionPkg) {
   };
 }
 
-function vendorCore(targetRoot) {
-  const coreDist = path.join(repoRoot, "packages", "core", "dist");
-  const target = path.join(targetRoot, "node_modules", "@agent-resume", "core");
+function resolveVendoredDeps(deps) {
+  if (!deps) return undefined;
+  const resolved = {};
+  for (const [name, version] of Object.entries(deps)) {
+    if (typeof version === "string" && version.startsWith("workspace:")) {
+      const workspaceDir = name.startsWith("@agent-resume/") ? name.slice("@agent-resume/".length) : name;
+      const targetPkgPath = path.join(repoRoot, "packages", workspaceDir, "package.json");
+      if (fs.existsSync(targetPkgPath)) {
+        const targetPkg = JSON.parse(fs.readFileSync(targetPkgPath, "utf8"));
+        resolved[name] = targetPkg.version;
+        continue;
+      }
+    }
+    resolved[name] = version;
+  }
+  return resolved;
+}
+
+function vendorWorkspacePackage(targetRoot, pkgDirName) {
+  const pkgDist = path.join(repoRoot, "packages", pkgDirName, "dist");
+  const pkgMeta = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, "packages", pkgDirName, "package.json"), "utf8")
+  );
+  const target = path.join(targetRoot, "node_modules", ...pkgMeta.name.split("/"));
   fs.mkdirSync(target, { recursive: true });
 
-  const corePkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "packages", "core", "package.json"), "utf8"));
-  const vendoredCorePkg = {
-    name: corePkg.name,
-    version: corePkg.version,
-    main: corePkg.main,
-    types: corePkg.types,
-    exports: corePkg.exports,
-    dependencies: corePkg.dependencies
+  const vendoredPkg = {
+    name: pkgMeta.name,
+    version: pkgMeta.version,
+    main: pkgMeta.main,
+    types: pkgMeta.types,
+    exports: pkgMeta.exports,
+    dependencies: resolveVendoredDeps(pkgMeta.dependencies)
   };
-  fs.writeFileSync(path.join(target, "package.json"), `${JSON.stringify(vendoredCorePkg, null, 2)}\n`);
-  copyDir(coreDist, path.join(target, "dist"));
+  fs.writeFileSync(path.join(target, "package.json"), `${JSON.stringify(vendoredPkg, null, 2)}\n`);
+  copyDir(pkgDist, path.join(target, "dist"));
+}
+
+function vendorCore(targetRoot) {
+  vendorWorkspacePackage(targetRoot, "core");
+  vendorWorkspacePackage(targetRoot, "acp-host");
 }
 
 export function stageVsix({ clean = true } = {}) {
@@ -102,6 +136,10 @@ export function stageVsix({ clean = true } = {}) {
   const mcpBundleSrc = path.join(repoRoot, "packages", "mcp", "dist", "agent-resume-mcp.cjs");
   if (!fs.existsSync(mcpBundleSrc)) {
     throw new Error(`Missing MCP bundle output: ${mcpBundleSrc}. Run pnpm run build:mcp first.`);
+  }
+  const acpHostBundleSrc = path.join(repoRoot, "packages", "acp-host", "dist", "arp-acp.cjs");
+  if (!fs.existsSync(acpHostBundleSrc)) {
+    throw new Error(`Missing ACP host bundle output: ${acpHostBundleSrc}. Run pnpm run build:acp-host first.`);
   }
 
   if (clean && fs.existsSync(stagingRoot)) {
@@ -120,6 +158,11 @@ export function stageVsix({ clean = true } = {}) {
   fs.copyFileSync(mcpBundleSrc, stagedMcpDest);
   if (process.platform !== "win32") {
     fs.chmodSync(stagedMcpDest, 0o755);
+  }
+  const stagedAcpHostDest = path.join(stagingRoot, "out", "arp-acp.cjs");
+  fs.copyFileSync(acpHostBundleSrc, stagedAcpHostDest);
+  if (process.platform !== "win32") {
+    fs.chmodSync(stagedAcpHostDest, 0o755);
   }
 
   copyExtensionFiles(stagingRoot);

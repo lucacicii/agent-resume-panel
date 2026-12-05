@@ -30,6 +30,12 @@ try {
   const mcpBundle = path.join(extRoot, "out", "mcp-server.cjs");
   assert.ok(fs.existsSync(mcpBundle), `VSIX must contain ${mcpBundle}`);
 
+  const acpHostBundle = path.join(extRoot, "out", "arp-acp.cjs");
+  assert.ok(fs.existsSync(acpHostBundle), `VSIX must contain ${acpHostBundle}`);
+
+  const acpHostEntry = path.join(extRoot, "node_modules", "@agent-resume", "acp-host", "dist", "index.js");
+  assert.ok(fs.existsSync(acpHostEntry), `VSIX must contain ${acpHostEntry}`);
+
   const corePkgPath = path.join(extRoot, "node_modules", "@agent-resume", "core", "package.json");
   const corePkg = JSON.parse(fs.readFileSync(corePkgPath, "utf8"));
   assert.ok(corePkg.exports?.["./extension"], "vendored @agent-resume/core must expose ./extension in exports");

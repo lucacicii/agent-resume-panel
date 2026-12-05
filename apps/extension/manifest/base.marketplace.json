@@ -3,7 +3,7 @@
   "displayName": "Agent Resume Panel V2",
   "publisher": "lucacicii",
   "description": "Local-first AI agent session history, ACP Chat, GTD, Markdown notes & Local MCP server for Claude Code, Codex, Antigravity, Cursor, OpenCode, OMP, Pi, Prime, Grok & Alma in VS Code — search, preview, auto-rename, summarize, and resume sessions.",
-  "version": "2.31.5",
+  "version": "2.32.0",
   "icon": "resources/icon.png",
   "private": true,
   "author": "lucacicii",
@@ -110,7 +110,7 @@
   ],
   "main": "./out/extension.js",
   "scripts": {
-    "compile": "node ../../scripts/run-tsc.mjs --cwd . -p ./ && node scripts/copy-mcp-bundle.mjs",
+    "compile": "node ../../scripts/run-tsc.mjs --cwd . -p ./ && node scripts/copy-mcp-bundle.mjs && node scripts/copy-acp-host-bundle.mjs",
     "watch": "node ../../scripts/run-tsc.mjs --cwd . -p ./ -w",
     "package": "pnpm run compile && node scripts/package.mjs",
     "install:local": "pnpm run package && node scripts/install-local.mjs",
@@ -127,6 +127,7 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
+    "@agent-resume/acp-host": "workspace:*",
     "@agent-resume/core": "workspace:*",
     "@agentclientprotocol/sdk": "^1.1.0",
     "dompurify": "^3.4.11",
@@ -229,6 +230,15 @@
           ],
           "default": "ask",
           "description": "How ACP Chat handles agent permission requests. ask shows a quick pick; allowAll auto-approves when possible."
+        },
+        "agentResume.acp.herdrHost": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "off"
+          ],
+          "default": "auto",
+          "description": "Run ACP Chat sessions inside a persistent herdr-core (hc) terminal when local Herdr is online so Herdr.app and VS Code share the same live session. Set to off to always run ACP in-process (still attaches if already started in Herdr)."
         },
         "agentResume.acp.agents.codex.command": {
           "type": "string",

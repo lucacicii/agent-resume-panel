@@ -3,6 +3,7 @@ import test from "node:test";
 import { AcpStatusTracker } from "../../out/status/acpStatusTracker.js";
 import {
   formatProgressText,
+  herdrAcpTerminalToRuntimeStatus,
   herdrMatchToRuntimeStatus,
   highestRuntimeState,
   mapHerdrAgentState,
@@ -115,4 +116,25 @@ test("AcpStatusTracker tracks full lifecycle, unread done, permission wait, and 
 
   tracker.unregisterPanel("c1");
   assert.equal(tracker.resolveByChatId("c1"), undefined);
+});
+
+test("herdrAcpTerminalToRuntimeStatus maps background Herdr-hosted ACP status for closed panels", () => {
+  const blocked = herdrAcpTerminalToRuntimeStatus(
+    {
+      status: { state: "blocked", app: "claude", progress: 60 },
+      status_ms: 2000,
+      created_ms: 1000,
+      labels: { "arp.acp.chat_id": "chat-42", "arp.acp.session_id": "acp-99" }
+    },
+    "chat-42"
+  );
+  assert.equal(blocked.source, "acp");
+  assert.equal(blocked.state, "needs_input");
+  assert.deepEqual(blocked.progress, { percent: 60 });
+  assert.equal(blocked.sourceMeta.source, "acp");
+  if (blocked.sourceMeta.source === "acp") {
+    assert.equal(blocked.sourceMeta.chatId, "chat-42");
+    assert.equal(blocked.sourceMeta.acpSessionId, "acp-99");
+    assert.equal(blocked.sourceMeta.panelVisible, false);
+  }
 });

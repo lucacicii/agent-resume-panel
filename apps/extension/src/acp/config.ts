@@ -26,6 +26,11 @@ export function autoApprovePermissions(): boolean {
   return vscode.workspace.getConfiguration("agentResume").get<string>("acp.autoApprovePermissions", "ask") === "allowAll";
 }
 
+export function acpHerdrHostMode(): "auto" | "off" {
+  const raw = vscode.workspace.getConfiguration("agentResume").get<string>("acp.herdrHost", "auto");
+  return raw === "off" ? "off" : "auto";
+}
+
 const ACP_AGENT_I18N_KEYS: Record<AcpAgentProvider, { label: string; description: string }> = {
   codex: { label: "quickpick.acpAgentCodexLabel", description: "quickpick.acpAgentCodexDescription" },
   claude: { label: "quickpick.acpAgentClaudeLabel", description: "quickpick.acpAgentClaudeDescription" },

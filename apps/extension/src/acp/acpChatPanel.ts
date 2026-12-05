@@ -13,6 +13,14 @@ import {
   parseFileReference,
   resolveTargetFilePath
 } from "./fileNavigation";
+import {
+  AcpHostSocketClient,
+  type AcpHostEvent,
+  type AcpHostSnapshot,
+  type AcpPendingPermission
+} from "@agent-resume/acp-host";
+import { autoApprovePermissions, loadAcpAgentLaunch } from "./config";
+import { ensureHerdrAcpHost } from "./herdrAcpHost";
 import { subscribeSessionUpdates, clearSessionUpdateListeners } from "./sessionUpdateBus";
 import {
   appendAcpMessage,
@@ -89,6 +97,10 @@ export class AcpChatPanel {
   private record: AcpSessionRecord;
   private messages: AcpChatMessage[] = [];
   private connection?: AcpAgentConnection;
+  private hostClient?: AcpHostSocketClient;
+  private hostImageUpload = false;
+  private hostClosingGracefully = false;
+  private activePermissionQuickPick?: { requestId: string; quickPick: vscode.QuickPick<vscode.QuickPickItem & { optionId: string }> };
   private abortController?: AbortController;
   private isRunning = false;
   private isConnecting = false;
@@ -229,6 +241,9 @@ export class AcpChatPanel {
     }
     this.unsubscribeSessionUpdates?.();
     this.unsubscribeSessionUpdates = undefined;
+    this.dismissActivePermissionQuickPick();
+    this.hostClient?.close();
+    this.hostClient = undefined;
     this.connection?.dispose();
     this.connection = undefined;
     this.onDispose();
@@ -287,7 +302,29 @@ export class AcpChatPanel {
       }
       this.unsubscribeSessionUpdates?.();
       this.unsubscribeSessionUpdates = undefined;
+      this.dismissActivePermissionQuickPick();
+      this.hostClient?.close();
+      this.hostClient = undefined;
       this.connection?.dispose();
+      this.connection = undefined;
+
+      // Prefer attaching to (or launching) a persistent `arp-acp` host inside an `hc` terminal.
+      const herdrEndpoint = await ensureHerdrAcpHost({
+        extensionUri: this.context.extensionUri,
+        record: this.record,
+        panelHome: this.panelHome,
+        cwd,
+        launchConfig: loadAcpAgentLaunch(this.record.provider),
+        autoApprove: autoApprovePermissions()
+      });
+      if (herdrEndpoint) {
+        const attached = await this.attachToHerdrHost(herdrEndpoint.socketPath);
+        if (attached) {
+          await this.sendInitialPromptIfNeeded();
+          return;
+        }
+      }
+
       this.connection = new AcpAgentConnection(this.record.provider, cwd);
       this.connection.setOnUnexpectedExit((detail) => {
         this.isRunning = false;
@@ -781,6 +818,10 @@ export class AcpChatPanel {
         await this.sendMessage(message.text ?? "", message.images ?? []);
         return;
       case "stop":
+        if (this.hostClient) {
+          this.hostClient.cancel();
+          return;
+        }
         this.cancelledByUser = true;
         if (this.activeAcpSessionId && this.connection) {
           try {
@@ -802,6 +843,10 @@ export class AcpChatPanel {
         await this.setConfigOption(message);
         return;
       case "reconnect":
+        if (this.hostClient) {
+          this.hostClient.reconnect();
+          return;
+        }
         await this.ensureAgentSession();
         this.postInit();
         return;
@@ -917,6 +962,13 @@ export class AcpChatPanel {
   }
 
   private async setMode(modeId: string): Promise<void> {
+    if (this.hostClient) {
+      if (!modeId || this.isRunning) {
+        return;
+      }
+      this.hostClient.setMode(modeId);
+      return;
+    }
     if (!modeId || !this.connection || !this.activeAcpSessionId || this.isRunning) {
       return;
     }
@@ -934,6 +986,18 @@ export class AcpChatPanel {
 
   private async setConfigOption(payload: WebviewSendPayload): Promise<void> {
     const configId = payload.configId;
+    if (this.hostClient) {
+      if (!configId || payload.value === undefined || this.isRunning) {
+        return;
+      }
+      this.hostClient.setConfigOption({
+        configId,
+        value: payload.value,
+        valueType: payload.valueType === "boolean" ? "boolean" : "select",
+        source: payload.source
+      });
+      return;
+    }
     if (!configId || payload.value === undefined || !this.connection || !this.activeAcpSessionId || this.isRunning) {
       return;
     }
@@ -1018,6 +1082,25 @@ export class AcpChatPanel {
   private async sendMessage(rawText: string, rawImages: IncomingAcpImage[] = []): Promise<void> {
     const text = rawText.trim();
     const images = rawImages.filter((image) => image.data);
+
+    if (this.hostClient) {
+      if ((!text && !images.length) || this.isRunning || this.isConnecting) {
+        return;
+      }
+      if (images.length) {
+        const validationError = validateIncomingImages(images);
+        if (validationError) {
+          this.post({ type: "error", message: validationError });
+          return;
+        }
+        if (!this.hostImageUpload) {
+          this.post({ type: "error", message: `${this.record.provider} does not support image uploads.` });
+          return;
+        }
+      }
+      this.hostClient.sendMessage(text, images);
+      return;
+    }
 
     if ((!text && !images.length) || this.isRunning || this.isConnecting || !this.connection || !this.activeAcpSessionId) {
       return;
@@ -1206,11 +1289,285 @@ export class AcpChatPanel {
         isRunning: this.isRunning,
         isConnecting: this.isConnecting,
         status: this.isConnecting ? "connecting" : this.isRunning ? "running" : "ready",
-        imageUpload: this.connection?.supportsImageUpload() ?? false,
+        imageUpload: this.hostClient ? this.hostImageUpload : (this.connection?.supportsImageUpload() ?? false),
         uiStrings: getAcpChatUiStrings()
       }
     });
     this.panel.title = this.title();
+  }
+
+  private async attachToHerdrHost(socketPath: string): Promise<boolean> {
+    const client = new AcpHostSocketClient(socketPath);
+    try {
+      const snapshot = await client.connect();
+      this.hostClient = client;
+      this.hostClosingGracefully = false;
+      this.applyHerdrSnapshot(snapshot);
+      client.on("event", (event: AcpHostEvent) => this.handleHerdrHostEvent(event));
+      client.on("close", () => {
+        if (this.hostClient !== client) {
+          return;
+        }
+        const graceful = this.hostClosingGracefully;
+        this.hostClient = undefined;
+        this.hostClosingGracefully = false;
+        this.isRunning = false;
+        this.isConnecting = false;
+        this.dismissActivePermissionQuickPick();
+        if (graceful) {
+          this.statusTracker?.setReady(this.record.id);
+          this.post({ type: "status", status: "stopped", isRunning: false, isConnecting: false });
+        } else {
+          this.statusTracker?.setError(this.record.id, "Disconnected from Herdr ACP host");
+          this.post({ type: "status", status: "error", isRunning: false, isConnecting: false });
+        }
+      });
+      return true;
+    } catch {
+      client.close();
+      return false;
+    }
+  }
+
+  private applyHerdrSnapshot(snapshot: AcpHostSnapshot): void {
+    this.record = snapshot.record;
+    this.activeAcpSessionId = snapshot.record.acpSessionId;
+    this.messages = migrateLegacyToolMessages(snapshot.messages);
+    this.availableModes = snapshot.modes;
+    this.currentModeId = snapshot.modeId;
+    this.configOptions = snapshot.configOptions;
+    this.availableCommands = snapshot.commands;
+    this.usage = snapshot.usage;
+    this.isRunning = snapshot.isRunning;
+    this.isConnecting = snapshot.isConnecting;
+    this.hostImageUpload = snapshot.imageUpload;
+
+    if (this.activeAcpSessionId) {
+      this.statusTracker?.bindAcpSession(this.record.id, this.activeAcpSessionId);
+    }
+    this.statusTracker?.updatePanelMeta(this.record.id, { title: this.record.title });
+    if (snapshot.status === "error") {
+      this.statusTracker?.setError(this.record.id, snapshot.statusDetail ?? "ACP host error");
+    } else if (snapshot.isRunning) {
+      this.statusTracker?.setTurnStarted(this.record.id);
+    } else {
+      this.statusTracker?.setReady(this.record.id);
+    }
+
+    this.postHistory();
+    this.postInit();
+    this.post({
+      type: "status",
+      status: snapshot.status,
+      detail: snapshot.statusDetail,
+      isRunning: snapshot.isRunning,
+      isConnecting: snapshot.isConnecting
+    });
+    if (snapshot.commands.length) {
+      this.post({ type: "commands", commands: snapshot.commands });
+    }
+    if (snapshot.usage) {
+      this.post({ type: "usage", usage: snapshot.usage });
+    }
+    if (snapshot.pendingPermission) {
+      this.presentHerdrPermissionPrompt(snapshot.pendingPermission);
+    }
+  }
+
+  private handleHerdrHostEvent(event: AcpHostEvent): void {
+    switch (event.type) {
+      case "record":
+        this.record = event.record;
+        this.activeAcpSessionId = event.record.acpSessionId;
+        this.statusTracker?.updatePanelMeta(this.record.id, { title: this.record.title });
+        this.postInit();
+        void this.reloadTree();
+        break;
+      case "message": {
+        const idx = this.messages.findIndex((m) => m.id === event.message.id);
+        if (idx >= 0) {
+          this.messages[idx] = event.message;
+          this.post({ type: "messageUpdate", message: this.enrichMessageForWebview(event.message) });
+        } else {
+          this.messages.push(event.message);
+          this.post({ type: "message", message: this.enrichMessageForWebview(event.message) });
+        }
+        break;
+      }
+      case "messageUpdate": {
+        const idx = this.messages.findIndex((m) => m.id === event.message.id);
+        if (idx >= 0) {
+          this.messages[idx] = event.message;
+        } else {
+          this.messages.push(event.message);
+        }
+        this.post({ type: "messageUpdate", message: this.enrichMessageForWebview(event.message) });
+        break;
+      }
+      case "assistantDelta":
+        this.post({
+          type: "assistantDelta",
+          id: event.id,
+          text: event.text,
+          thinking: event.thinking,
+          ...(event.toolCalls ? { toolCalls: event.toolCalls } : {}),
+          streaming: event.streaming
+        });
+        break;
+      case "assistantDone": {
+        const idx = this.messages.findIndex((m) => m.id === event.message.id);
+        if (idx >= 0) {
+          this.messages[idx] = event.message;
+        } else {
+          this.messages.push(event.message);
+        }
+        this.post({
+          type: "assistantDone",
+          message: this.enrichMessageForWebview(event.message),
+          streaming: false
+        });
+        void this.reloadTree();
+        break;
+      }
+      case "status": {
+        const wasRunning = this.isRunning;
+        this.isRunning = event.isRunning;
+        this.isConnecting = event.isConnecting;
+        if (event.status === "connecting") {
+          this.statusTracker?.setConnecting(this.record.id);
+        } else if (event.status === "needs_input") {
+          if (this.activeAcpSessionId) {
+            this.statusTracker?.markPermissionPending(
+              this.activeAcpSessionId,
+              event.detail ?? "Permission required"
+            );
+          }
+        } else if (event.status === "thinking" || event.status === "running") {
+          if (this.activeAcpSessionId) {
+            this.statusTracker?.clearPermissionPending(this.activeAcpSessionId);
+          }
+          if (!wasRunning) {
+            this.statusTracker?.setTurnStarted(this.record.id);
+          }
+          if (event.phase || event.detail || event.progress) {
+            this.statusTracker?.setTurnActivity(this.record.id, {
+              ...(event.phase ? { phase: event.phase } : {}),
+              ...(event.detail ? { detail: event.detail } : {}),
+              ...(event.progress ? { progress: event.progress } : {})
+            });
+          }
+        } else if (event.status === "ready") {
+          if (this.activeAcpSessionId) {
+            this.statusTracker?.clearPermissionPending(this.activeAcpSessionId);
+          }
+          if (wasRunning) {
+            this.statusTracker?.setTurnCompleted(this.record.id, "end_turn");
+          } else {
+            this.statusTracker?.setReady(this.record.id);
+          }
+        } else if (event.status === "stopped") {
+          if (this.activeAcpSessionId) {
+            this.statusTracker?.clearPermissionPending(this.activeAcpSessionId);
+          }
+          if (wasRunning) {
+            this.statusTracker?.setTurnCompleted(this.record.id, "cancelled");
+          } else {
+            this.statusTracker?.setReady(this.record.id);
+          }
+        } else if (event.status === "error") {
+          this.statusTracker?.setError(this.record.id, event.detail ?? "ACP error");
+        }
+        this.post({
+          type: "status",
+          status: event.status,
+          detail: event.detail,
+          isRunning: event.isRunning,
+          isConnecting: event.isConnecting
+        });
+        break;
+      }
+      case "commands":
+        this.availableCommands = event.commands;
+        this.post({ type: "commands", commands: event.commands });
+        break;
+      case "config":
+        this.availableModes = event.modes;
+        this.currentModeId = event.modeId;
+        this.configOptions = event.configOptions;
+        this.hostImageUpload = event.imageUpload;
+        this.postInit();
+        break;
+      case "usage":
+        this.usage = event.usage;
+        this.post({ type: "usage", usage: event.usage });
+        break;
+      case "permissionRequest":
+        this.presentHerdrPermissionPrompt(event.permission);
+        break;
+      case "permissionResolved":
+        if (this.activePermissionQuickPick?.requestId === event.requestId) {
+          this.dismissActivePermissionQuickPick();
+        }
+        break;
+      case "closing":
+        this.hostClosingGracefully = true;
+        break;
+      case "error":
+        this.post({ type: "error", message: event.message });
+        break;
+    }
+  }
+
+  private presentHerdrPermissionPrompt(permission: AcpPendingPermission): void {
+    this.dismissActivePermissionQuickPick();
+    const quickPick = vscode.window.createQuickPick<vscode.QuickPickItem & { optionId: string }>();
+    quickPick.title = `ACP Permission: ${permission.title}`;
+    quickPick.placeholder = "Select an option (or approve in Herdr terminal)";
+    quickPick.items = permission.options.map((option) => ({
+      label: option.name,
+      description: option.kind,
+      optionId: option.optionId
+    }));
+
+    let settled = false;
+    this.activePermissionQuickPick = { requestId: permission.requestId, quickPick };
+
+    quickPick.onDidAccept(() => {
+      if (settled) return;
+      settled = true;
+      const selected = quickPick.selectedItems[0];
+      this.activePermissionQuickPick = undefined;
+      quickPick.dispose();
+      if (selected) {
+        this.hostClient?.resolvePermission(permission.requestId, {
+          outcome: "selected",
+          optionId: selected.optionId
+        });
+      } else {
+        this.hostClient?.resolvePermission(permission.requestId, { outcome: "cancelled" });
+      }
+    });
+
+    quickPick.onDidHide(() => {
+      if (settled) return;
+      settled = true;
+      if (this.activePermissionQuickPick?.requestId === permission.requestId) {
+        this.activePermissionQuickPick = undefined;
+      }
+      quickPick.dispose();
+    });
+
+    quickPick.show();
+  }
+
+  private dismissActivePermissionQuickPick(): void {
+    if (!this.activePermissionQuickPick) {
+      return;
+    }
+    const { quickPick } = this.activePermissionQuickPick;
+    this.activePermissionQuickPick = undefined;
+    quickPick.hide();
+    quickPick.dispose();
   }
 
   private postHistory(): void {

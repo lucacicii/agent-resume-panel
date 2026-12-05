@@ -17,6 +17,9 @@ importers:
 
   apps/extension:
     dependencies:
+      '@agent-resume/acp-host':
+        specifier: workspace:*
+        version: link:../../packages/acp-host
       '@agent-resume/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -47,6 +50,25 @@ importers:
         version: 1.0.2
       typescript:
         specifier: ^5.9.3
+        version: 5.9.3
+
+  packages/acp-host:
+    dependencies:
+      '@agent-resume/core':
+        specifier: workspace:*
+        version: link:../core
+      '@agentclientprotocol/sdk':
+        specifier: ^1.1.0
+        version: 1.2.1(zod@4.4.3)
+    devDependencies:
+      '@types/node':
+        specifier: ^24.13.1
+        version: 24.13.1
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
+      typescript:
+        specifier: 5.9.3
         version: 5.9.3
 
   packages/core:

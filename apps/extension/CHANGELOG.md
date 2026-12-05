@@ -8,6 +8,14 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.32.0]
+
+#### 新增与改进
+
+- **Herdr 终端托管 ACP Chat（`@agent-resume/acp-host`）**：新增无 VS Code 依赖的独立 ACP 会话宿主包与可执行文件 `arp-acp.cjs`，将 ACP 对话作为常驻进程运行在 `herdr-core`（`hc`）终端中并自动归入项目对应的 Herdr Space。关闭 VS Code 聊天面板后会话仍在后台持续运行，且可通过 OSC 7501 状态（`working` / `blocked` / `done` / `error`）在 `Herdr.app`、`herdr-bridge` 与 `hc` 中原生展示与提醒。
+- **双通道 Unix Socket 附着与权限互斥审批**：VS Code `AcpChatPanel` 自动发现并附着已存活的 `arp-acp` Socket，实现终端 TUI 与富文本 Webview 实时同步消息流、配置切换及先到先得的权限审批；并新增独立开关 `agentResume.acp.herdrHost`（`auto` / `off`）以便按需切换。
+- **单一 ACP 引擎收口与后台状态聚合**：扩展端 ACP 连接与配置归一化逻辑全面收口至 `@agent-resume/acp-host`；`SessionStatusService` 自动聚合后台 Herdr 托管 ACP 会话的实时状态，点击状态栏/活跃列表可直接重新打开并附着到活会话。
+
 ### [2.31.5]
 
 #### 新增与改进
@@ -800,6 +808,14 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.32.0]
+
+#### Added & Improved
+
+- **Herdr-Hosted ACP Chat (`@agent-resume/acp-host`)**: Added a standalone, VS Code-free ACP session host package and bundled executable (`arp-acp.cjs`) that runs ACP sessions inside persistent `herdr-core` (`hc`) terminals under the project's Herdr Space, reporting native OSC 7501 states (`working` / `blocked` / `done` / `error`) so sessions survive Webview closes and integrate seamlessly with `Herdr.app`, `herdr-bridge`, and `hc`.
+- **Dual-Channel Unix Socket Attach & Race-Safe Permissions**: `AcpChatPanel` automatically attaches to live `arp-acp` sockets for real-time bidirectional sync between the terminal TUI and VS Code Webview, including race-safe permission resolution; added an independent `agentResume.acp.herdrHost` (`auto` / `off`) setting.
+- **Single Shared ACP Engine & Background Observability**: Consolidated duplicated extension ACP modules onto `@agent-resume/acp-host` and updated `SessionStatusService` to surface live background Herdr-hosted ACP statuses and one-click re-attach from the status bar and sidebar.
 
 ### [2.31.5]
 
