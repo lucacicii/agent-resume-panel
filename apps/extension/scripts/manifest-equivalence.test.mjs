@@ -11,15 +11,15 @@ const extensionRoot = path.join(scriptDir, "..");
 
 const BASELINES = {
   openvsx: {
-    commands: 559,
-    menuEntries: 22188,
+    commands: 550,
+    menuEntries: 22186,
     submenus: 13,
     activationEvents: 54,
     views: 5
   },
   marketplace: {
-    commands: 237,
-    menuEntries: 22188,
+    commands: 235,
+    menuEntries: 22186,
     submenus: 13,
     activationEvents: 45,
     views: 5
@@ -43,6 +43,26 @@ for (const [variant, expected] of Object.entries(BASELINES)) {
   assert.equal(pkg.contributes.submenus.length, expected.submenus, `${variant} submenus`);
   assert.equal(pkg.activationEvents.length, expected.activationEvents, `${variant} activationEvents`);
   assert.equal(pkg.contributes.views.agentResume.length, expected.views, `${variant} views`);
+
+  const commandIds = new Set(pkg.contributes.commands.map((c) => c.command));
+  for (const [menuId, entries] of Object.entries(pkg.contributes.menus ?? {})) {
+    const seenSubmenus = new Set();
+    for (const entry of entries) {
+      if (entry.submenu) {
+        assert.ok(
+          !seenSubmenus.has(entry.submenu),
+          `${variant} menu "${menuId}" contributes duplicate submenu "${entry.submenu}"`
+        );
+        seenSubmenus.add(entry.submenu);
+      }
+      if (variant === "openvsx" && entry.command) {
+        assert.ok(
+          commandIds.has(entry.command),
+          `${variant} menu "${menuId}" references undefined command "${entry.command}"`
+        );
+      }
+    }
+  }
 }
 
 execSync("node scripts/merge-extension-manifest.mjs", { cwd: extensionRoot, stdio: "inherit" });

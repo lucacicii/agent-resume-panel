@@ -40,18 +40,11 @@ export function buildHandoffMenuContributionBlocks() {
       id: HANDOFF_SUBMENU_ID,
       label: "Hand Off to Another Agent"
     },
-    sessionHandoffTrigger: [
+    handoffTrigger: [
       {
         submenu: HANDOFF_SUBMENU_ID,
-        when: SESSION_SOURCE_WHEN,
+        when: `(${SESSION_SOURCE_WHEN}) || (${ACP_SOURCE_WHEN})`,
         group: "navigation@55"
-      }
-    ],
-    acpHandoffTrigger: [
-      {
-        submenu: HANDOFF_SUBMENU_ID,
-        when: ACP_SOURCE_WHEN,
-        group: "navigation@2"
       }
     ],
     handoffSubmenuItems: [

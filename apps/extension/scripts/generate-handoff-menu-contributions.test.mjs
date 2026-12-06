@@ -6,8 +6,10 @@ import { buildHandoffMenuContributionBlocks } from "./generate-handoff-menu-cont
 const blocks = buildHandoffMenuContributionBlocks();
 
 assert.equal(blocks.handoffSubmenu.id, "agentResume.handoffTo");
-assert.ok(blocks.sessionHandoffTrigger.length === 1);
-assert.ok(blocks.acpHandoffTrigger.length === 1);
+assert.equal(blocks.handoffTrigger.length, 1);
+assert.equal(blocks.handoffTrigger[0].submenu, "agentResume.handoffTo");
+assert.ok(blocks.handoffTrigger[0].when.includes("view == agentResume.sessions"));
+assert.ok(blocks.handoffTrigger[0].when.includes("view == agentResume.acpChats"));
 assert.equal(blocks.handoffSubmenuItems.length, 17);
 assert.ok(blocks.handoffSubmenuItems.every((entry) => entry.command.startsWith("agentResume.handoffTo.")));
 assert.ok(

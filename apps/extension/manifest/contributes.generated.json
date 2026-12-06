@@ -21,16 +21,6 @@
       "category": "Agent Resume"
     },
     {
-      "command": "agentResume.zh-cn.removeSessionFromPanel",
-      "title": "从面板移除",
-      "category": "Agent Resume"
-    },
-    {
-      "command": "agentResume.ja.removeSessionFromPanel",
-      "title": "パネルから削除",
-      "category": "Agent Resume"
-    },
-    {
       "command": "agentResume.zh-cn.openSession",
       "title": "恢复会话",
       "category": "Agent Resume"
@@ -859,10 +849,6 @@
       },
       {
         "command": "agentResume.renameSession",
-        "when": "false"
-      },
-      {
-        "command": "agentResume.removeSessionFromPanel",
         "when": "false"
       },
       {
@@ -3188,7 +3174,7 @@
       },
       {
         "submenu": "agentResume.handoffTo",
-        "when": "view == agentResume.sessions && viewItem =~ /agentResume\\.session\\.(codex|claude|agy|grok|opencode|pi|prime|omp|alma)/",
+        "when": "(view == agentResume.sessions && viewItem =~ /agentResume\\.session\\.(codex|claude|agy|grok|opencode|pi|prime|omp|alma)/) || (view == agentResume.acpChats && viewItem =~ /agentResume\\.acpChat\\./)",
         "group": "navigation@55"
       },
       {
@@ -3225,11 +3211,6 @@
         "command": "agentResume.deleteProjectNote",
         "when": "view == agentResume.acpChats && viewItem == agentResume.acpProject",
         "group": "navigation@3"
-      },
-      {
-        "submenu": "agentResume.handoffTo",
-        "when": "view == agentResume.acpChats && viewItem =~ /agentResume\\.acpChat\\./",
-        "group": "navigation@2"
       },
       {
         "command": "agentResume.openFolder",

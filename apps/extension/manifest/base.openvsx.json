@@ -1238,41 +1238,6 @@
         "category": "Agent Resume"
       },
       {
-        "command": "agentResume.ko.removeSessionFromPanel",
-        "title": "패널에서 제거",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.es.removeSessionFromPanel",
-        "title": "Eliminar del panel",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.fr.removeSessionFromPanel",
-        "title": "Supprimer du panneau",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.de.removeSessionFromPanel",
-        "title": "Aus Panel entfernen",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.pt-br.removeSessionFromPanel",
-        "title": "Remover do painel",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.it.removeSessionFromPanel",
-        "title": "Rimuovi dal pannello",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.ru.removeSessionFromPanel",
-        "title": "Удалить из панели",
-        "category": "Agent Resume"
-      },
-      {
         "command": "agentResume.ko.autoRenameSession",
         "title": "세션 자동 이름 변경",
         "category": "Agent Resume"
