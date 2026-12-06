@@ -3030,6 +3030,90 @@
     }
   });
 
+  function clearStartupRecoveryTimers() {
+    if (readyRetryTimer) {
+      clearTimeout(readyRetryTimer);
+      readyRetryTimer = null;
+    }
+    if (readyFallbackTimer) {
+      clearTimeout(readyFallbackTimer);
+      readyFallbackTimer = null;
+    }
+  }
+
+  function renderStartupFallback() {
+    if (appState) {
+      return;
+    }
+    treeRootEl.innerHTML = "";
+    const box = document.createElement("div");
+    box.className = "empty-state";
+    const titleEl = document.createElement("div");
+    titleEl.className = "empty-state-title";
+    titleEl.textContent = "Sidebar is still initializing";
+    const hintEl = document.createElement("div");
+    hintEl.textContent = "If this happened right after installing or reinstalling the extension, try Retry or Reload Window.";
+    const actionsEl = document.createElement("div");
+    actionsEl.className = "empty-state-actions";
+
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "mcp-promo-btn mcp-promo-btn-secondary empty-state-btn";
+    retryBtn.textContent = "Retry";
+    retryBtn.addEventListener("click", () => {
+      titleEl.textContent = "Loading…";
+      vscode.postMessage({ type: "ready" });
+    });
+
+    const reloadBtn = document.createElement("button");
+    reloadBtn.type = "button";
+    reloadBtn.className = "mcp-promo-btn mcp-promo-btn-primary empty-state-btn";
+    reloadBtn.textContent = "Reload Window";
+    reloadBtn.addEventListener("click", () => {
+      vscode.postMessage({ type: "reloadWindow" });
+    });
+
+    actionsEl.appendChild(retryBtn);
+    actionsEl.appendChild(reloadBtn);
+    box.appendChild(titleEl);
+    box.appendChild(hintEl);
+    box.appendChild(actionsEl);
+    treeRootEl.appendChild(box);
+  }
+
+  let readyRetryTimer = null;
+  let readyFallbackTimer = null;
+  const READY_RETRY_DELAYS = [300, 800, 1600, 3000];
+
+  function scheduleReadyRetry(attempt) {
+    if (appState || attempt >= READY_RETRY_DELAYS.length) {
+      return;
+    }
+    readyRetryTimer = setTimeout(() => {
+      readyRetryTimer = null;
+      if (appState) {
+        return;
+      }
+      vscode.postMessage({ type: "ready" });
+      scheduleReadyRetry(attempt + 1);
+    }, READY_RETRY_DELAYS[attempt]);
+    if (readyRetryTimer && typeof readyRetryTimer.unref === "function") {
+      readyRetryTimer.unref();
+    }
+  }
+
+  function scheduleStartupFallback() {
+    readyFallbackTimer = setTimeout(() => {
+      readyFallbackTimer = null;
+      if (!appState) {
+        renderStartupFallback();
+      }
+    }, 3500);
+    if (readyFallbackTimer && typeof readyFallbackTimer.unref === "function") {
+      readyFallbackTimer.unref();
+    }
+  }
+
   window.addEventListener("message", (event) => {
     const msg = event.data;
     if (!msg) {
@@ -3045,6 +3129,7 @@
     if (msg.type !== "state") {
       return;
     }
+    clearStartupRecoveryTimers();
     if (msg.uiStrings !== undefined) {
       uiStrings = msg.uiStrings || {};
     }
@@ -3091,4 +3176,6 @@
   });
 
   vscode.postMessage({ type: "ready" });
+  scheduleReadyRetry(0);
+  scheduleStartupFallback();
 })();

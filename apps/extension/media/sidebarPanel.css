@@ -786,7 +786,15 @@ body.vscode-high-contrast-light .provider-icon-dark {
 }
 
 .mcp-promo-dismiss:focus-visible,
-.mcp-promo-btn:focus-visible {
+.mcp-promo-btn:focus-visible,
+.empty-state-btn:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: -1px;
+}
+
+.empty-state-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
 }
