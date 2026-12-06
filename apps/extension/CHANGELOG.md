@@ -8,6 +8,31 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.33.0]
+
+#### 性能优化与构建瘦身
+
+- **Core / SQLite / 搜索全链路提速**：`sqlite.ts` 与 `search/db.ts` 复用同进程持久化 SQLite 连接与只读预编译语句缓存（带 inode/WAL 校验与跨进程 checkpoint 保护）；同步与对账（`sessionSync`、`projects`、`acpCatalog`、`notes/reconcile`）全面改用单事务批量写入；搜索索引新增 `idx_search_docs_sig` 覆盖索引并优化 FTS5 `CROSS JOIN` 执行计划；新增增量 JSONL 分块提取缓存（仅解析追加片段），热同步提速最高达 **75x+**。
+- **Extension Host 异步化与增量更新**：将 `HerdrSessionTracker` / `runningSession` 的目录和 TTY 扫描异步并行化；对 `SessionStatusService`、`projectFilter`、`matcher`、`detectMcpClients` 与 `notesTree` 新增防抖或 TTL 记忆化缓存；`applySessionMenuContext` / `applyProjectMenuContext` 改为差量 `setContext`（Webview-only 模式跳过 0 IPC）；Sidebar 新增标签页按需构建、`statusPatch` 局部状态补丁与文件监听器/配置变更合并防抖。
+- **Webview 渲染与流式传输优化**：`sidebarPanel.js` 实现基于 `data-key` + `data-sig` 的 DOM 节点就地复用与 `statusPatch` 局部更新；`acpChat.js` 改用同帧合并 `deltaText` 增量传输、700ms 节流 Markdown 解析与近 80 条窗口化历史懒加载；`sessionSearch.js` 引入单调 `requestId` 防止乱序渲染并复用结果卡片；`previewMarkdown.js` 基于 CSS Custom Highlight API 实现零 DOM 改动的预览页内查找与缓存切换。
+- **esbuild 单包打包与 Manifest / VSIX 瘦身**：扩展主入口通过 `esbuild` 打包为单一 `out/extension.js` 并内联工作区依赖与 `zod`/`@agentclientprotocol/sdk`；清理 7 个废弃语种的残留菜单贡献（`package.json` 体积显著压缩）并移除 VSIX 中冗余包，打包产物体积降至 **2.44 MB（91 个文件）**。
+- **MCP 服务背景预热**：`packages/mcp` 暖缓存命中 TTL 过期时改为后台异步刷新并立即返回当前索引，同时保障显式 `refresh: true` 与索引缺失场景同步等待重建。
+
+### [2.32.1]
+
+#### 改进
+
+- **Grok Build / Grok Build Desktop (Cursor) 路径与品牌适配**：`defaultCursorIdeUserDataHome` 优先自动探测 `GrokBuild/User` 目录并在缺失时平滑回退至旧 `Cursor/User`；`grokHome` 与 Grok Build MCP 配置默认支持 `GROK_HOME` 环境变量；删除扩展内两处重复目录探测逻辑并统一收口至 `@agent-resume/core`。
+- **展示名称与终端匹配统一**：将遗漏的 `Grok` 展示名统一为 `Grok Build`、`Cursor IDE` 更新为 `Grok Build Desktop (Cursor)`（保持内部 provider ID 与历史数据完全不变），并补齐 `grok` / `grokbuild` / `grok-build` 的 Herdr 终端匹配测试。
+
+### [2.32.0]
+
+#### 新增与改进
+
+- **Herdr 终端托管 ACP Chat（`@agent-resume/acp-host`）**：新增无 VS Code 依赖的独立 ACP 会话宿主包与可执行文件 `arp-acp.cjs`，将 ACP 对话作为常驻进程运行在 `herdr-core`（`hc`）终端中并自动归入项目对应的 Herdr Space。关闭 VS Code 聊天面板后会话仍在后台持续运行，且可通过 OSC 7501 状态（`working` / `blocked` / `done` / `error`）在 `Herdr.app`、`herdr-bridge` 与 `hc` 中原生展示与提醒。
+- **双通道 Unix Socket 附着与权限互斥审批**：VS Code `AcpChatPanel` 自动发现并附着已存活的 `arp-acp` Socket，实现终端 TUI 与富文本 Webview 实时同步消息流、配置切换及先到先得的权限审批；并新增独立开关 `agentResume.acp.herdrHost`（`auto` / `off`）以便按需切换。
+- **单一 ACP 引擎收口与后台状态聚合**：扩展端 ACP 连接与配置归一化逻辑全面收口至 `@agent-resume/acp-host`；`SessionStatusService` 自动聚合后台 Herdr 托管 ACP 会话的实时状态，点击状态栏/活跃列表可直接重新打开并附着到活会话。
+
 ### [2.31.5]
 
 #### 新增与改进
@@ -800,6 +825,31 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.33.0]
+
+#### Performance & Packaging Optimization
+
+- **Core / SQLite / Search Engine Speedups**: Added persistent `node:sqlite` connection pooling and prepared-statement caching with `(ino, dev, mtimeNs, ctimeNs, size)` and WAL-intact multi-process guards; batched catalog sync, project reconciliation, ACP catalog sync, and notes reconciliation into single SQLite transactions; added covering index `idx_search_docs_sig` and `CROSS JOIN` FTS5 query plans; added incremental JSONL artifact extraction caching so warm search indexing runs **75x+ faster**.
+- **Extension Host Async & Memoization**: Parallelized async `HerdrSessionTracker` / `runningSession` TTY & directory warming; added memoized/TTL caches across `SessionStatusService`, `projectFilter`, `matcher`, `detectMcpClients`, and `notesTree`; diffed `setContext` menu updates (0 IPC in webview-only mode); added per-tab dirty caching, `statusPatch` delta updates, single-flight refresh coalescing, and debounced watcher/config handling.
+- **Webview Reconciliation, Delta Streaming & Virtualized History**: Added key-based DOM reconciliation (`data-key` / `data-sig`) and `statusPatch` merging in `sidebarPanel.js`; added same-frame `deltaText` coalescing, 700ms throttled Markdown parsing, and 80-message windowed history with lazy chunk loading in `acpChat.js`; added monotonic `requestId` stale-response dropping and card reuse in `sessionSearch.js`; switched find-in-preview to the CSS Custom Highlight API with `(message, mode)` render caching in `previewMarkdown.js` / `sessionPreview.js`.
+- **esbuild Single-Bundle Entry & Manifest / VSIX Slimming**: Bundled `out/extension.js` via `esbuild` (inlining `@agent-resume/core`, `@agent-resume/acp-host`, `@agentclientprotocol/sdk`, and `zod`), pruned dead menu entries from 7 removed locales, and excluded inlined packages from VSIX staging—reducing the packaged VSIX to **2.44 MB (91 files)**.
+- **Non-Blocking MCP Warm-Cache Sync**: `packages/mcp` now refreshes expired TTL caches in the background while serving warm results immediately, while waiting inline for cold starts, missing index files, and explicit `refresh: true` requests.
+
+### [2.32.1]
+
+#### Improved
+
+- **Grok Build & Grok Build Desktop (Cursor) Path & Brand Compatibility**: `defaultCursorIdeUserDataHome` now prefers `GrokBuild/User` and falls back smoothly to legacy `Cursor/User`; `grokHome` and Grok Build MCP config detection now honor `$GROK_HOME` by default; consolidated duplicate path helpers into `@agent-resume/core`.
+- **Unified Display Labels & Terminal Matching**: Standardized remaining `Grok` labels to `Grok Build` and updated `Cursor IDE` display labels to `Grok Build Desktop (Cursor)` (preserving all internal provider IDs and existing catalog data), with unit tests covering `grok`, `grokbuild`, and `grok-build` terminal matching.
+
+### [2.32.0]
+
+#### Added & Improved
+
+- **Herdr-Hosted ACP Chat (`@agent-resume/acp-host`)**: Added a standalone, VS Code-free ACP session host package and bundled executable (`arp-acp.cjs`) that runs ACP sessions inside persistent `herdr-core` (`hc`) terminals under the project's Herdr Space, reporting native OSC 7501 states (`working` / `blocked` / `done` / `error`) so sessions survive Webview closes and integrate seamlessly with `Herdr.app`, `herdr-bridge`, and `hc`.
+- **Dual-Channel Unix Socket Attach & Race-Safe Permissions**: `AcpChatPanel` automatically attaches to live `arp-acp` sockets for real-time bidirectional sync between the terminal TUI and VS Code Webview, including race-safe permission resolution; added an independent `agentResume.acp.herdrHost` (`auto` / `off`) setting.
+- **Single Shared ACP Engine & Background Observability**: Consolidated duplicated extension ACP modules onto `@agent-resume/acp-host` and updated `SessionStatusService` to surface live background Herdr-hosted ACP statuses and one-click re-attach from the status bar and sidebar.
 
 ### [2.31.5]
 

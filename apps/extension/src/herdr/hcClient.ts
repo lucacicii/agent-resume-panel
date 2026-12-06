@@ -61,7 +61,7 @@ export class HcClient {
 
     return new Promise<T>((resolve, reject) => {
       const socket = net.createConnection({ path: this.socketPath });
-      let buffer: Buffer = Buffer.alloc(0);
+      const chunks: Buffer[] = [];
       let settled = false;
 
       const timer = setTimeout(() => {
@@ -95,11 +95,23 @@ export class HcClient {
       });
 
       socket.on("data", (chunk: Buffer) => {
-        buffer = buffer.length > 0 ? Buffer.concat([buffer, chunk]) : chunk;
-        const nl = buffer.indexOf(0x0a);
+        chunks.push(chunk);
+        // Find the newline across accumulated chunks (O(chunks) per event, each indexOf
+        // bounded by one chunk) instead of re-concatenating the whole buffer every time.
+        let nl = -1;
+        let offset = 0;
+        for (const part of chunks) {
+          const idx = part.indexOf(0x0a);
+          if (idx !== -1) {
+            nl = offset + idx;
+            break;
+          }
+          offset += part.length;
+        }
         if (nl === -1) {
           return;
         }
+        const buffer = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
         const line = buffer.subarray(0, nl).toString("utf8");
         try {
           const resp = JSON.parse(line) as RpcResponse<T>;

@@ -11,6 +11,7 @@ import {
   promptReloadWindow
 } from "../upgrade/contributionSync";
 import { PANEL_DOC_ISSUES, PANEL_DOC_MCP, PANEL_DOC_README } from "../constants/docLinks";
+import { getExtensionRoot } from "../util/extensionRoot";
 import {
   copyAgentInstallPrompt,
   getMcpStatusSummary,
@@ -275,7 +276,7 @@ function getWebviewHtml(webview: vscode.Webview): string {
 }
 
 function getExtensionUri(): vscode.Uri {
-  return vscode.Uri.file(path.join(__dirname, "..", ".."));
+  return vscode.Uri.file(getExtensionRoot());
 }
 
 function readMediaFile(filePath: string): string {

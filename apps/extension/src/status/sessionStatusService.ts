@@ -16,6 +16,7 @@ import {
   type SessionRuntimeStatus,
   type StatusSummaryCounts,
   compareRuntimeStatePriority,
+  herdrAcpTerminalToRuntimeStatus,
   herdrMatchToRuntimeStatus,
   highestRuntimeState,
   mapHerdrAgentState,
@@ -37,6 +38,11 @@ export class SessionStatusService implements vscode.Disposable {
   private readonly disposables: Array<{ dispose(): void }> = [];
   private debounceTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
+  // Memoized per change tick: getActiveEntries()/getSummary()/getProjectHighestState() are
+  // each called several times per render (status bar, tree, sidebar, project headers).
+  private activeEntriesCache: ActiveSessionEntry[] | undefined;
+  private summaryCache: StatusSummaryCounts | undefined;
+  private projectStateCache: Map<string, ActiveSessionRuntimeState> | undefined;
 
   constructor(private readonly options: SessionStatusServiceOptions) {
     this.disposables.push(
@@ -45,15 +51,23 @@ export class SessionStatusService implements vscode.Disposable {
     );
   }
 
+  invalidateCaches(): void {
+    this.activeEntriesCache = undefined;
+    this.summaryCache = undefined;
+    this.projectStateCache = undefined;
+  }
+
   private scheduleEmit(): void {
     if (this.disposed) {
       return;
     }
+    this.invalidateCaches();
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
     }
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = undefined;
+      this.invalidateCaches();
       if (!this.disposed) {
         this.onDidChangeEmitter.fire();
       }
@@ -62,7 +76,7 @@ export class SessionStatusService implements vscode.Disposable {
 
   resolve(session: AgentSession): SessionRuntimeStatus | undefined {
     if (session.provider === "chat") {
-      return this.options.acpTracker.resolveByChatId(session.id);
+      return this.resolveAcpRecord(session.id);
     }
     if (!this.options.isHerdrEnabled()) {
       return undefined;
@@ -72,26 +86,63 @@ export class SessionStatusService implements vscode.Disposable {
     if (!match) {
       return undefined;
     }
-    const terminal = match.address
-      ? tracker.getTerminals().find((t) => t.address === match.address)
-      : undefined;
+    const terminal = tracker.getTerminalByAddress(match.address);
     return herdrMatchToRuntimeStatus(match, terminal);
   }
 
   resolveAcpRecord(chatId: string): SessionRuntimeStatus | undefined {
-    return this.options.acpTracker.resolveByChatId(chatId);
+    const fromPanel = this.options.acpTracker.resolveByChatId(chatId);
+    if (fromPanel) {
+      return fromPanel;
+    }
+    return this.resolveHerdrHostedAcpStatus(chatId);
+  }
+
+  private findLiveHerdrAcpTerminal(chatId: string): HcTerminal | undefined {
+    if (!this.options.isHerdrEnabled() || !this.options.herdrTracker.isDaemonAvailable()) {
+      return undefined;
+    }
+    return this.options.herdrTracker
+      .getTerminals()
+      .find((t) => t.state === "live" && t.labels?.["arp.acp.chat_id"] === chatId);
+  }
+
+  private resolveHerdrHostedAcpStatus(chatId: string): SessionRuntimeStatus | undefined {
+    const term = this.findLiveHerdrAcpTerminal(chatId);
+    if (!term) {
+      return undefined;
+    }
+    return herdrAcpTerminalToRuntimeStatus(term, chatId);
   }
 
   getActiveEntries(): ActiveSessionEntry[] {
+    if (this.activeEntriesCache) {
+      return this.activeEntriesCache;
+    }
     const entries: ActiveSessionEntry[] = [];
 
     // 1. Live ACP panels
-    entries.push(...this.options.acpTracker.getActiveEntries());
+    const acpEntries = this.options.acpTracker.getActiveEntries();
+    entries.push(...acpEntries);
+    const openAcpChatIds = new Set<string>();
+    for (const entry of acpEntries) {
+      if (entry.status.sourceMeta.source === "acp") {
+        openAcpChatIds.add(entry.status.sourceMeta.chatId);
+      }
+    }
 
-    // 2. Live Herdr terminals
+    // 2. Live Herdr terminals (including background Herdr-hosted ACP sessions)
     if (this.options.isHerdrEnabled() && this.options.herdrTracker.isDaemonAvailable()) {
       for (const term of this.options.herdrTracker.getTerminals()) {
         if (term.state !== "live") {
+          continue;
+        }
+        const hostedChatId = term.labels?.["arp.acp.chat_id"]?.trim();
+        if (hostedChatId) {
+          if (openAcpChatIds.has(hostedChatId)) {
+            continue;
+          }
+          entries.push(this.buildHerdrHostedAcpActiveEntry(term, hostedChatId));
           continue;
         }
         const entry = this.buildHerdrActiveEntry(term);
@@ -109,11 +160,15 @@ export class SessionStatusService implements vscode.Disposable {
       return b.status.updatedAt - a.status.updatedAt;
     });
 
+    this.activeEntriesCache = entries;
     return entries;
   }
 
   getSummary(): StatusSummaryCounts {
-    return summarizeActiveEntries(this.getActiveEntries());
+    if (!this.summaryCache) {
+      this.summaryCache = summarizeActiveEntries(this.getActiveEntries());
+    }
+    return this.summaryCache;
   }
 
   getProjectHighestState(
@@ -128,14 +183,53 @@ export class SessionStatusService implements vscode.Disposable {
     if (targets.size === 0) {
       return undefined;
     }
+    // One normalized dir -> highest state index over the memoized entries, instead of
+    // normalizing every entry path once per project per render.
+    if (!this.projectStateCache) {
+      const index = new Map<string, ActiveSessionRuntimeState>();
+      for (const entry of this.getActiveEntries()) {
+        const normalized = normalizeDirPath(entry.projectPath);
+        if (!normalized) {
+          continue;
+        }
+        const prev = index.get(normalized);
+        index.set(
+          normalized,
+          prev ? (highestRuntimeState([prev, entry.status.state]) ?? prev) : entry.status.state
+        );
+      }
+      this.projectStateCache = index;
+    }
+    const index = this.projectStateCache;
     const states: ActiveSessionRuntimeState[] = [];
-    for (const entry of this.getActiveEntries()) {
-      const normalized = normalizeDirPath(entry.projectPath);
-      if (normalized && targets.has(normalized)) {
-        states.push(entry.status.state);
+    for (const target of targets) {
+      const state = index.get(target);
+      if (state) {
+        states.push(state);
       }
     }
     return highestRuntimeState(states);
+  }
+
+  private buildHerdrHostedAcpActiveEntry(term: HcTerminal, chatId: string): ActiveSessionEntry {
+    const cwd = term.foreground?.cwd || term.cwd || term.labels?.workspace || undefined;
+    const provider = term.labels?.["arp.acp.provider"]?.trim() || "chat";
+    const catalogTitle = this.options.sessionTitleResolver?.("chat", chatId);
+    const title =
+      catalogTitle ||
+      term.status?.title?.trim() ||
+      cleanTerminalTitle(term.title) ||
+      (cwd ? path.basename(cwd) : chatId);
+
+    return {
+      key: `acp:herdr:${chatId}`,
+      source: "acp",
+      provider,
+      sessionId: chatId,
+      title,
+      projectPath: cwd,
+      status: herdrAcpTerminalToRuntimeStatus(term, chatId)
+    };
   }
 
   private buildHerdrActiveEntry(term: HcTerminal): ActiveSessionEntry | undefined {

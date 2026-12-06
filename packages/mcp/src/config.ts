@@ -5,6 +5,7 @@ import {
   defaultAlmaHome,
   defaultCursorIdeUserDataHome,
   expandHome,
+  resolveGrokHome,
   resolvePanelHome,
   searchIndexDbPath,
   settingsPath,
@@ -104,7 +105,9 @@ export function resolveMcpPaths(explicitPanelHome?: string): McpResolvedPaths {
     localSettings.antigravityHome,
     DEFAULT_AGENT_HOMES.antigravityHome
   );
-  const grokHome = resolveHomeSetting(localSettings.grokHome, DEFAULT_AGENT_HOMES.grokHome);
+  const grokHome = resolveGrokHome(
+    typeof localSettings.grokHome === "string" ? localSettings.grokHome : undefined
+  );
   const opencodeHome = resolveHomeSetting(
     localSettings.opencodeHome,
     DEFAULT_AGENT_HOMES.opencodeHome

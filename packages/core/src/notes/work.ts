@@ -1,4 +1,4 @@
-import { escapeSqlLiteral, runSqlite, runSqliteJson } from "../sqlite";
+import { escapeSqlLiteral, runSqlite, runSqliteJson, runSqliteTransaction } from "../sqlite";
 import { workFieldsFromFrontmatter, type NoteFrontmatter, type NoteWorkFields } from "./frontmatter";
 
 /**
@@ -66,21 +66,21 @@ export async function loadNoteWorkMap(dbPath: string): Promise<Record<string, No
   return output;
 }
 
-export async function setNoteWork(
-  dbPath: string,
+/** Statement form of setNoteWork (note_work upsert + link table mirror). */
+export function setNoteWorkStatements(
   noteId: string,
-  fields: NoteWorkFields
-): Promise<void> {
-  const nowMs = Date.now();
+  fields: NoteWorkFields,
+  nowMs = Date.now()
+): string[] {
+  const id = escapeSqlLiteral(noteId);
   const sessionsJson =
     fields.sessions && fields.sessions.length > 0 ? JSON.stringify(fields.sessions) : undefined;
   const projectsJson =
     fields.projects && fields.projects.length > 0 ? JSON.stringify(fields.projects) : undefined;
-  await runSqlite(
-    dbPath,
+  const statements = [
     `INSERT INTO note_work (note_id, next_action, decision, sessions_json, projects_json, primary_project, updated_at_ms)
      VALUES (
-       '${escapeSqlLiteral(noteId)}',
+       '${id}',
        ${sqlNullable(fields.next)},
        ${sqlNullable(fields.decision)},
        ${sqlNullable(sessionsJson)},
@@ -94,9 +94,18 @@ export async function setNoteWork(
        sessions_json = excluded.sessions_json,
        projects_json = excluded.projects_json,
        primary_project = excluded.primary_project,
-       updated_at_ms = excluded.updated_at_ms;`
-  );
-  await replaceTaskSessions(dbPath, noteId, fields.sessions ?? []);
+       updated_at_ms = excluded.updated_at_ms`
+  ];
+  statements.push(...replaceTaskSessionsStatements(noteId, fields.sessions ?? [], nowMs));
+  return statements;
+}
+
+export async function setNoteWork(
+  dbPath: string,
+  noteId: string,
+  fields: NoteWorkFields
+): Promise<void> {
+  await runSqliteTransaction(dbPath, setNoteWorkStatements(noteId, fields));
 }
 
 /** `provider:id` → parts, or null when the key is malformed. */
@@ -104,6 +113,31 @@ export function splitSessionKey(key: string): { provider: string; sessionId: str
   const separator = key.indexOf(":");
   if (separator <= 0 || separator === key.length - 1) return null;
   return { provider: key.slice(0, separator), sessionId: key.slice(separator + 1) };
+}
+
+function replaceTaskSessionsStatements(
+  noteId: string,
+  sessions: readonly string[],
+  nowMs: number
+): string[] {
+  const parsed = sessions
+    .map((key) => splitSessionKey(key.trim()))
+    .filter((entry): entry is { provider: string; sessionId: string } => entry !== null);
+  const id = escapeSqlLiteral(noteId);
+  const statements = [`DELETE FROM work_item_sessions WHERE work_item_note_id = '${id}'`];
+  if (parsed.length) {
+    const owned = parsed
+      .map((entry) => `(provider = '${escapeSqlLiteral(entry.provider)}' AND agent_session_id = '${escapeSqlLiteral(entry.sessionId)}')`)
+      .join(" OR ");
+    statements.push(
+      `DELETE FROM work_item_sessions WHERE work_item_note_id != '${id}' AND (${owned})`
+    );
+    const values = parsed
+      .map((entry) => `('${id}', '${escapeSqlLiteral(entry.provider)}', '${escapeSqlLiteral(entry.sessionId)}', ${nowMs})`)
+      .join(",\n");
+    statements.push(`INSERT OR REPLACE INTO work_item_sessions (work_item_note_id, provider, agent_session_id, created_at_ms) VALUES ${values}`);
+  }
+  return statements;
 }
 
 /**
@@ -118,24 +152,7 @@ async function replaceTaskSessions(
   noteId: string,
   sessions: readonly string[]
 ): Promise<void> {
-  const parsed = sessions
-    .map((key) => splitSessionKey(key.trim()))
-    .filter((entry): entry is { provider: string; sessionId: string } => entry !== null);
-  const owned = parsed.length
-    ? parsed.map((entry) => `(provider = '${escapeSqlLiteral(entry.provider)}' AND agent_session_id = '${escapeSqlLiteral(entry.sessionId)}')`).join(" OR ")
-    : "";
-  const statements = [`DELETE FROM work_item_sessions WHERE work_item_note_id = '${escapeSqlLiteral(noteId)}';`];
-  if (parsed.length) {
-    statements.push(
-      `DELETE FROM work_item_sessions WHERE work_item_note_id != '${escapeSqlLiteral(noteId)}' AND (${owned});`
-    );
-    const nowMs = Date.now();
-    const values = parsed
-      .map((entry) => `('${escapeSqlLiteral(noteId)}', '${escapeSqlLiteral(entry.provider)}', '${escapeSqlLiteral(entry.sessionId)}', ${nowMs})`)
-      .join(",\n");
-    statements.push(`INSERT OR REPLACE INTO work_item_sessions (work_item_note_id, provider, agent_session_id, created_at_ms) VALUES ${values};`);
-  }
-  await runSqlite(dbPath, statements.join("\n"));
+  await runSqliteTransaction(dbPath, replaceTaskSessionsStatements(noteId, sessions, Date.now()));
 }
 
 const SESSION_INDEX_KEY = "work_item_sessions_index_v1";
@@ -174,12 +191,26 @@ export async function ensureTaskSessionIndex(dbPath: string): Promise<void> {
   ).catch(() => undefined);
 }
 
+export function clearNoteWorkStatements(noteId: string): string[] {
+  const id = escapeSqlLiteral(noteId);
+  return [
+    `DELETE FROM work_item_sessions WHERE work_item_note_id = '${id}'`,
+    `DELETE FROM note_work WHERE note_id = '${id}'`
+  ];
+}
+
 export async function clearNoteWork(dbPath: string, noteId: string): Promise<void> {
-  await runSqlite(
-    dbPath,
-    `DELETE FROM work_item_sessions WHERE work_item_note_id = '${escapeSqlLiteral(noteId)}';
-     DELETE FROM note_work WHERE note_id = '${escapeSqlLiteral(noteId)}';`
-  );
+  await runSqliteTransaction(dbPath, clearNoteWorkStatements(noteId));
+}
+
+/** Statement form of syncNoteWorkFromFrontmatter for batch callers. */
+export function syncNoteWorkStatements(
+  noteId: string,
+  fm: NoteFrontmatter,
+  nowMs = Date.now()
+): string[] {
+  const work = workFieldsFromFrontmatter(fm);
+  return work ? setNoteWorkStatements(noteId, work, nowMs) : clearNoteWorkStatements(noteId);
 }
 
 /** Keep the `note_work` index in step with a note's front-matter. */
@@ -188,10 +219,5 @@ export async function syncNoteWorkFromFrontmatter(
   noteId: string,
   fm: NoteFrontmatter
 ): Promise<void> {
-  const work = workFieldsFromFrontmatter(fm);
-  if (work) {
-    await setNoteWork(dbPath, noteId, work);
-  } else {
-    await clearNoteWork(dbPath, noteId);
-  }
+  await runSqliteTransaction(dbPath, syncNoteWorkStatements(noteId, fm));
 }

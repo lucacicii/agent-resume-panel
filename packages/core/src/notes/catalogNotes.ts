@@ -197,30 +197,23 @@ export async function listProjectNotes(dbPath: string, projectPath: string): Pro
   return rows.map(mapRowWithWork);
 }
 
-export async function upsertNoteRecord(dbPath: string, record: NoteRecord): Promise<void> {
+/**
+ * Build the notes-table upsert for a record whose path ownership and
+ * createdAtMs are already resolved (see upsertNoteRecord). Statement form lets
+ * batch callers (reconcile) commit many notes in one transaction.
+ */
+export function upsertNoteRecordStatement(
+  record: NoteRecord,
+  resolved: { noteId: string; createdAtMs: number }
+): string {
   const projectPath =
     record.projectPath !== undefined ? normalizeProjectPath(record.projectPath) : undefined;
-
-  // Path is UNIQUE. If another note_id already owns this path, update that row
-  // (path identity) instead of inserting a second note_id for the same file.
-  const existingByPath = await getNoteByRelPath(dbPath, record.relMdPath);
-  const noteId =
-    existingByPath && existingByPath.noteId !== record.noteId
-      ? existingByPath.noteId
-      : record.noteId;
-  const createdAtMs =
-    existingByPath && existingByPath.noteId === noteId
-      ? Math.min(existingByPath.createdAtMs, record.createdAtMs)
-      : record.createdAtMs;
-
-  await runSqlite(
-    dbPath,
-    `INSERT INTO notes (
+  return `INSERT INTO notes (
        note_id, scope, provider, agent_session_id, project_path,
        filename, rel_dir, rel_md_path, title, content_preview,
        created_at_ms, updated_at_ms, fs_mtime_ms
      ) VALUES (
-       '${escapeSqlLiteral(noteId)}',
+       '${escapeSqlLiteral(resolved.noteId)}',
        '${escapeSqlLiteral(record.scope)}',
        ${sqlNullOrString(record.provider)},
        ${sqlNullOrString(record.agentSessionId)},
@@ -230,7 +223,7 @@ export async function upsertNoteRecord(dbPath: string, record: NoteRecord): Prom
        '${escapeSqlLiteral(record.relMdPath)}',
        ${sqlNullOrString(record.title)},
        ${sqlNullOrString(record.contentPreview)},
-       ${createdAtMs},
+       ${resolved.createdAtMs},
        ${record.updatedAtMs},
        ${record.fsMtimeMs ?? "NULL"}
      )
@@ -246,19 +239,38 @@ export async function upsertNoteRecord(dbPath: string, record: NoteRecord): Prom
        content_preview = excluded.content_preview,
        created_at_ms = excluded.created_at_ms,
        updated_at_ms = excluded.updated_at_ms,
-       fs_mtime_ms = excluded.fs_mtime_ms;`
-  );
+       fs_mtime_ms = excluded.fs_mtime_ms`;
+}
+
+export async function upsertNoteRecord(dbPath: string, record: NoteRecord): Promise<void> {
+  // Path is UNIQUE. If another note_id already owns this path, update that row
+  // (path identity) instead of inserting a second note_id for the same file.
+  const existingByPath = await getNoteByRelPath(dbPath, record.relMdPath);
+  const noteId =
+    existingByPath && existingByPath.noteId !== record.noteId
+      ? existingByPath.noteId
+      : record.noteId;
+  const createdAtMs =
+    existingByPath && existingByPath.noteId === noteId
+      ? Math.min(existingByPath.createdAtMs, record.createdAtMs)
+      : record.createdAtMs;
+
+  await runSqlite(dbPath, `${upsertNoteRecordStatement(record, { noteId, createdAtMs })};`);
+}
+
+export function deleteNoteRecordStatements(noteId: string): string[] {
+  const id = escapeSqlLiteral(noteId);
+  return [
+    `DELETE FROM note_gtd WHERE note_id = '${id}'`,
+    `DELETE FROM note_work WHERE note_id = '${id}'`,
+    `DELETE FROM note_archive WHERE note_id = '${id}'`,
+    `DELETE FROM work_item_sessions WHERE work_item_note_id = '${id}'`,
+    `DELETE FROM notes WHERE note_id = '${id}'`
+  ];
 }
 
 export async function deleteNoteRecord(dbPath: string, noteId: string): Promise<void> {
-  await runSqlite(
-    dbPath,
-    `DELETE FROM note_gtd WHERE note_id = '${escapeSqlLiteral(noteId)}';
-     DELETE FROM note_work WHERE note_id = '${escapeSqlLiteral(noteId)}';
-     DELETE FROM note_archive WHERE note_id = '${escapeSqlLiteral(noteId)}';
-     DELETE FROM work_item_sessions WHERE work_item_note_id = '${escapeSqlLiteral(noteId)}';
-     DELETE FROM notes WHERE note_id = '${escapeSqlLiteral(noteId)}';`
-  );
+  await runSqlite(dbPath, deleteNoteRecordStatements(noteId).join(";\n") + ";");
 }
 
 export async function deleteNotesByRelPaths(dbPath: string, relPaths: string[]): Promise<void> {
@@ -457,18 +469,13 @@ export async function getNoteDirectoryByRelDir(
   return rows[0] ? mapDirectoryRow(rows[0]) : undefined;
 }
 
-export async function upsertNoteDirectoryRecord(
-  dbPath: string,
-  record: NoteDirectoryRecord
-): Promise<void> {
+export function upsertNoteDirectoryRecordStatement(record: NoteDirectoryRecord): string {
   const relDir = normalizeRelDir(record.relDir);
   const ownerDir = normalizeRelDir(record.ownerRelDir);
   const parentDir = record.parentRelDir ? normalizeRelDir(record.parentRelDir) : undefined;
   const projectPath =
     record.projectPath !== undefined ? normalizeProjectPath(record.projectPath) : undefined;
-  await runSqlite(
-    dbPath,
-    `INSERT INTO note_directories (
+  return `INSERT INTO note_directories (
        rel_dir, scope, owner_rel_dir, parent_rel_dir, name,
        provider, agent_session_id, project_path, created_at_ms, updated_at_ms
      ) VALUES (
@@ -491,21 +498,32 @@ export async function upsertNoteDirectoryRecord(
        provider = excluded.provider,
        agent_session_id = excluded.agent_session_id,
        project_path = excluded.project_path,
-       updated_at_ms = excluded.updated_at_ms;`
-  );
+       updated_at_ms = excluded.updated_at_ms`;
+}
+
+export async function upsertNoteDirectoryRecord(
+  dbPath: string,
+  record: NoteDirectoryRecord
+): Promise<void> {
+  await runSqlite(dbPath, `${upsertNoteDirectoryRecordStatement(record)};`);
+}
+
+export function deleteNoteDirectoriesStatements(relDirs: readonly string[]): string[] {
+  if (!relDirs.length) return [];
+  const list = relDirs.map((d) => `'${escapeSqlLiteral(normalizeRelDir(d))}'`).join(", ");
+  return [
+    `DELETE FROM note_dir_archive WHERE rel_dir IN (${list})`,
+    `DELETE FROM note_directories WHERE rel_dir IN (${list})`
+  ];
 }
 
 export async function deleteNoteDirectoriesByRelDirs(
   dbPath: string,
   relDirs: readonly string[]
 ): Promise<void> {
-  if (!relDirs.length) return;
-  const list = relDirs.map((d) => `'${escapeSqlLiteral(normalizeRelDir(d))}'`).join(", ");
-  await runSqlite(
-    dbPath,
-    `DELETE FROM note_dir_archive WHERE rel_dir IN (${list});
-     DELETE FROM note_directories WHERE rel_dir IN (${list});`
-  );
+  const statements = deleteNoteDirectoriesStatements(relDirs);
+  if (!statements.length) return;
+  await runSqlite(dbPath, statements.join(";\n") + ";");
 }
 
 export async function renameNoteDirectoryInCatalog(

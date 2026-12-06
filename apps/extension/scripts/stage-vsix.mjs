@@ -13,9 +13,37 @@ export const stagingRoot = path.join(extensionRoot, ".pack-staging");
 const COPY_DIRS = ["out", "locales", "media", "resources"];
 /** VS Code extension details tabs read these from the VSIX root. */
 const COPY_FILES = ["README.md", "CHANGELOG.md"];
+/**
+ * The extension main entry ships as the single esbuild bundle built by
+ * scripts/build-extension.mjs (the `compile` script runs it after tsc). Nothing
+ * else from out/ is needed at runtime: mcp-server.cjs and arp-acp.cjs are
+ * copied explicitly below, and every other out/<subdir>/*.js file exists only
+ * as tsc output for tests/benchmarks.
+ */
+const OUT_BUNDLE_ENTRY = "extension.js";
 
 function copyDir(src, dest) {
   fs.cpSync(src, dest, { recursive: true });
+}
+
+/**
+ * out/ is special: only the bundled extension entry ships (plus the two
+ * explicitly-copied mcp/acp-host bundles). Rejects raw tsc output, which still
+ * carries relative requires (./i18n/index.js, ...) that would break in the VSIX.
+ */
+function copyOutBundle(targetRoot) {
+  const bundled = path.join(extensionRoot, "out", OUT_BUNDLE_ENTRY);
+  if (!fs.existsSync(bundled)) {
+    throw new Error(`Missing out/${OUT_BUNDLE_ENTRY} — run pnpm run compile first.`);
+  }
+  const source = fs.readFileSync(bundled, "utf8");
+  if (/require\("\.\//.test(source)) {
+    throw new Error(
+      `out/${OUT_BUNDLE_ENTRY} is raw tsc output (relative requires present). Run the full compile so scripts/build-extension.mjs bundles it.`
+    );
+  }
+  fs.mkdirSync(path.join(targetRoot, "out"), { recursive: true });
+  fs.copyFileSync(bundled, path.join(targetRoot, "out", OUT_BUNDLE_ENTRY));
 }
 
 function copyExtensionFiles(targetRoot) {
@@ -45,13 +73,15 @@ pnpm-workspace.yaml
 }
 
 function buildStagingPackageJson(extensionPkg) {
+  // The esbuild bundle inlines @agent-resume/core, @agent-resume/acp-host,
+  // @agentclientprotocol/sdk, and zod, so none of them ship in VSIX node_modules.
+  // marked/dompurify stay real dependencies: webviews load them from
+  // node_modules files at runtime.
   const deps = { ...extensionPkg.dependencies };
   delete deps["@agent-resume/core"];
-
-  const corePkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "packages", "core", "package.json"), "utf8"));
-  for (const [name, version] of Object.entries(corePkg.dependencies ?? {})) {
-    deps[name] ??= version;
-  }
+  delete deps["@agent-resume/acp-host"];
+  delete deps["@agentclientprotocol/sdk"];
+  delete deps["zod"];
 
   return {
     name: extensionPkg.name,
@@ -76,32 +106,14 @@ function buildStagingPackageJson(extensionPkg) {
   };
 }
 
-function vendorCore(targetRoot) {
-  const coreDist = path.join(repoRoot, "packages", "core", "dist");
-  const target = path.join(targetRoot, "node_modules", "@agent-resume", "core");
-  fs.mkdirSync(target, { recursive: true });
-
-  const corePkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "packages", "core", "package.json"), "utf8"));
-  const vendoredCorePkg = {
-    name: corePkg.name,
-    version: corePkg.version,
-    main: corePkg.main,
-    types: corePkg.types,
-    exports: corePkg.exports,
-    dependencies: corePkg.dependencies
-  };
-  fs.writeFileSync(path.join(target, "package.json"), `${JSON.stringify(vendoredCorePkg, null, 2)}\n`);
-  copyDir(coreDist, path.join(target, "dist"));
-}
-
 export function stageVsix({ clean = true } = {}) {
-  const coreDist = path.join(repoRoot, "packages", "core", "dist");
-  if (!fs.existsSync(coreDist)) {
-    throw new Error(`Missing core build output: ${coreDist}. Run pnpm run build:core first.`);
-  }
   const mcpBundleSrc = path.join(repoRoot, "packages", "mcp", "dist", "agent-resume-mcp.cjs");
   if (!fs.existsSync(mcpBundleSrc)) {
     throw new Error(`Missing MCP bundle output: ${mcpBundleSrc}. Run pnpm run build:mcp first.`);
+  }
+  const acpHostBundleSrc = path.join(repoRoot, "packages", "acp-host", "dist", "arp-acp.cjs");
+  if (!fs.existsSync(acpHostBundleSrc)) {
+    throw new Error(`Missing ACP host bundle output: ${acpHostBundleSrc}. Run pnpm run build:acp-host first.`);
   }
 
   if (clean && fs.existsSync(stagingRoot)) {
@@ -114,12 +126,21 @@ export function stageVsix({ clean = true } = {}) {
     if (!fs.existsSync(src)) {
       throw new Error(`Missing ${dir}/ — run pnpm run compile first.`);
     }
+    if (dir === "out") {
+      copyOutBundle(stagingRoot);
+      continue;
+    }
     copyDir(src, path.join(stagingRoot, dir));
   }
   const stagedMcpDest = path.join(stagingRoot, "out", "mcp-server.cjs");
   fs.copyFileSync(mcpBundleSrc, stagedMcpDest);
   if (process.platform !== "win32") {
     fs.chmodSync(stagedMcpDest, 0o755);
+  }
+  const stagedAcpHostDest = path.join(stagingRoot, "out", "arp-acp.cjs");
+  fs.copyFileSync(acpHostBundleSrc, stagedAcpHostDest);
+  if (process.platform !== "win32") {
+    fs.chmodSync(stagedAcpHostDest, 0o755);
   }
 
   copyExtensionFiles(stagingRoot);
@@ -144,8 +165,6 @@ export function stageVsix({ clean = true } = {}) {
     cwd: stagingRoot,
     stdio: "inherit"
   });
-
-  vendorCore(stagingRoot);
 
   return stagingRoot;
 }

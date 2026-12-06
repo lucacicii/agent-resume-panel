@@ -114,6 +114,27 @@ export function mapHerdrAgentState(agentState?: HerdrAgentState): ActiveSessionR
   }
 }
 
+export function herdrAcpTerminalToRuntimeStatus(
+  terminal: Pick<HcTerminal, "status" | "status_ms" | "created_ms" | "labels">,
+  chatId: string
+): SessionRuntimeStatus & { state: ActiveSessionRuntimeState } {
+  const state = mapHerdrAgentState(terminal.status?.state);
+  return {
+    source: "acp",
+    state,
+    phase: terminal.status?.state ?? "idle",
+    detail: terminal.status?.msg?.trim() || undefined,
+    progress: normalizeHerdrProgress(terminal.status?.progress),
+    updatedAt: terminal.status_ms ?? terminal.created_ms ?? Date.now(),
+    sourceMeta: {
+      source: "acp",
+      chatId,
+      acpSessionId: terminal.labels?.["arp.acp.session_id"] || undefined,
+      panelVisible: false
+    }
+  };
+}
+
 export function normalizeHerdrProgress(raw?: number): SessionRuntimeProgress | undefined {
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) {
     return undefined;

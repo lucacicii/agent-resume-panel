@@ -80,7 +80,7 @@ function providerLabel(provider: AgentProvider): string {
     case "agy":
       return "Antigravity";
     case "grok":
-      return "Grok";
+      return "Grok Build";
     case "opencode":
       return "OpenCode";
     case "pi":

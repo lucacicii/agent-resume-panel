@@ -1,10 +1,10 @@
 import * as path from "node:path";
 import { parseStringListJson } from "../notes/work";
-import { runSqliteJson } from "../sqlite";
+import { runSqliteJsonRaw } from "../sqlite";
 import {
   deleteSearchDocsByKeys,
   ensureSearchIndexSchema,
-  querySearchSql,
+  querySearchSqlRaw,
   upsertSearchDocsBatch
 } from "./db";
 import {
@@ -12,7 +12,7 @@ import {
   extractAgyTurns,
   extractAlmaTurnsMap,
   extractEarliestTurnTimestampMs,
-  extractJsonlFilesTurns,
+  extractJsonlTurnArtifacts,
   extractLastAssistantSnippet,
   extractNoteBodyText,
   extractOpenCodeTurnsMap,
@@ -208,11 +208,13 @@ async function performSyncSearchIndex(
         body = (agyHistoryFallback.get(row.agent_session_id) ?? "").slice(0, maxBodyChars);
       }
     } else if (jsonlPaths.length > 0) {
-      const turns = await extractJsonlFilesTurns(jsonlPaths, row.provider);
-      body = turnsToBodyText(turns, maxBodyChars);
-      lastAssistantSnippet = extractLastAssistantSnippet(turns);
-      turnCount = turns.length;
-      createdAtMs = extractEarliestTurnTimestampMs(turns);
+      // Incremental extraction: appends since the previous sync are the common
+      // case for active sessions; the cache resumes from the last byte offset.
+      const artifacts = await extractJsonlTurnArtifacts(jsonlPaths, row.provider, maxBodyChars);
+      body = artifacts.body;
+      lastAssistantSnippet = artifacts.lastAssistantSnippet;
+      turnCount = artifacts.turnCount;
+      createdAtMs = artifacts.createdAtMs;
     }
 
     const cjkBigrams = extractUniqueCjkBigrams(
@@ -404,7 +406,7 @@ async function performSyncSearchIndex(
 
 async function loadCatalogSessionsForIndex(catalogDbPath: string): Promise<CatalogSessionSyncRow[]> {
   try {
-    return await runSqliteJson<CatalogSessionSyncRow>(
+    return await runSqliteJsonRaw<CatalogSessionSyncRow>(
       catalogDbPath,
       `SELECT s.provider, s.agent_session_id, s.title, s.user_title, s.project_path, s.project_id,
               s.updated_at_ms, s.archived, s.branch, s.acp_provider, s.transcript_kind,
@@ -421,7 +423,7 @@ async function loadCatalogSessionsForIndex(catalogDbPath: string): Promise<Catal
 
 async function loadCatalogNotesForIndex(catalogDbPath: string): Promise<CatalogNoteSyncRow[]> {
   try {
-    return await runSqliteJson<CatalogNoteSyncRow>(
+    return await runSqliteJsonRaw<CatalogNoteSyncRow>(
       catalogDbPath,
       `SELECT n.note_id, n.scope, n.provider, n.agent_session_id, n.project_path,
               n.filename, n.rel_md_path, n.title, n.content_preview, n.created_at_ms, n.updated_at_ms,
@@ -438,7 +440,7 @@ async function loadCatalogNotesForIndex(catalogDbPath: string): Promise<CatalogN
 }
 
 async function loadExistingSignatures(indexDbPath: string): Promise<Map<string, string>> {
-  const rows = await querySearchSql<{ doc_key: string; source_sig: string }>(
+  const rows = await querySearchSqlRaw<{ doc_key: string; source_sig: string }>(
     indexDbPath,
     "SELECT doc_key, source_sig FROM search_docs;"
   );

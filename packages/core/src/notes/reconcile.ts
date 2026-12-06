@@ -2,9 +2,10 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { AgentProvider } from "../catalog/types";
 import { normalizeProjectPath } from "../pathUtils";
+import { runSqliteTransaction } from "../sqlite";
 import {
-  deleteNoteDirectoriesByRelDirs,
-  deleteNoteRecord,
+  deleteNoteDirectoriesStatements,
+  deleteNoteRecordStatements,
   getCatalogMeta,
   listAllNoteDirectories,
   listAllNotes,
@@ -13,13 +14,14 @@ import {
   listProjectNotes,
   listSessionNotes,
   setCatalogMeta,
-  upsertNoteDirectoryRecord,
+  upsertNoteDirectoryRecordStatement,
   upsertNoteRecord,
+  upsertNoteRecordStatement,
   type NoteDirectoryRecord,
   type NoteRecord
 } from "./catalogNotes";
 import { contentPreview, extractTitle, noteTitle, parseNoteDocument } from "./frontmatter";
-import { syncNoteWorkFromFrontmatter } from "./work";
+import { syncNoteWorkStatements } from "./work";
 import { formatNoteFilename, localDateString } from "./naming";
 import { fileMtimeMs, newNoteId, pathExists, writeNewNoteFile } from "./fs";
 import {
@@ -150,17 +152,29 @@ export async function reconcileNotesIndex(dbPath: string, panelHome: string): Pr
   const byRel = new Map(existing.map((n) => [n.relMdPath, n]));
   const seen = new Set<string>();
 
+  const changed: Array<{ entry: ScannedNote; prev: (typeof existing)[number] | undefined }> = [];
   for (const entry of onDisk) {
     seen.add(entry.relMdPath);
     const prev = byRel.get(entry.relMdPath);
     if (prev && prev.fsMtimeMs === entry.mtimeMs && prev.relDir === entry.relDir && prev.noteId) {
       continue;
     }
+    changed.push({ entry, prev });
+  }
+
+  // Read + parse changed notes with bounded concurrency (file IO, not CPU-bound).
+  const documents = await mapBounded(changed, NOTES_IO_CONCURRENCY, async ({ entry }) => {
     const raw = await fs.readFile(entry.absPath, "utf8");
-    const doc = parseNoteDocument(raw);
+    return { entry, doc: parseNoteDocument(raw) };
+  });
+
+  const statements: string[] = [];
+  for (const { entry, doc } of documents) {
+    const prev = byRel.get(entry.relMdPath);
     // Path is the stable index identity; prefer the existing DB row for this path.
     const noteId = prev?.noteId || doc.frontmatter.id || newNoteId();
     const owner = entry.owner;
+    const createdAtMs = prev?.createdAtMs ?? entry.mtimeMs;
     const record: NoteRecord = {
       noteId,
       scope: owner.scope,
@@ -177,17 +191,20 @@ export async function reconcileNotesIndex(dbPath: string, panelHome: string): Pr
       relMdPath: entry.relMdPath,
       title: noteTitle(doc.frontmatter, doc.body),
       contentPreview: contentPreview(doc.body),
-      createdAtMs: prev?.createdAtMs ?? entry.mtimeMs,
+      createdAtMs,
       updatedAtMs: entry.mtimeMs,
       fsMtimeMs: entry.mtimeMs
     };
-    await upsertNoteRecord(dbPath, record);
-    await syncNoteWorkFromFrontmatter(dbPath, noteId, doc.frontmatter);
+    // Within one scan each rel_md_path is unique and `prev` is exactly the
+    // getNoteByRelPath lookup upsertNoteRecord would perform — resolve the
+    // UNIQUE(path) ownership in memory instead of per-note DB round-trips.
+    statements.push(upsertNoteRecordStatement(record, { noteId, createdAtMs }));
+    statements.push(...syncNoteWorkStatements(noteId, doc.frontmatter));
   }
 
   for (const note of existing) {
     if (!seen.has(note.relMdPath)) {
-      await deleteNoteRecord(dbPath, note.noteId);
+      statements.push(...deleteNoteRecordStatements(note.noteId));
     }
   }
 
@@ -205,17 +222,21 @@ export async function reconcileNotesIndex(dbPath: string, panelHome: string): Pr
     ) {
       continue;
     }
-    await upsertNoteDirectoryRecord(dbPath, {
-      ...dir,
-      createdAtMs: prev?.createdAtMs ?? dir.createdAtMs
-    });
+    statements.push(
+      upsertNoteDirectoryRecordStatement({
+        ...dir,
+        createdAtMs: prev?.createdAtMs ?? dir.createdAtMs
+      })
+    );
   }
 
   const removedDirs = existingDirs
     .map((d) => d.relDir)
     .filter((relDir) => !seenDirs.has(relDir));
-  if (removedDirs.length > 0) {
-    await deleteNoteDirectoriesByRelDirs(dbPath, removedDirs);
+  statements.push(...deleteNoteDirectoriesStatements(removedDirs));
+
+  if (statements.length > 0) {
+    await runSqliteTransaction(dbPath, statements);
   }
 }
 
@@ -230,35 +251,88 @@ interface ScannedNote {
 
 type ScannedDirectory = Omit<NoteDirectoryRecord, "archivedAtMs">;
 
+/** Concurrent readdir/stat/read workers for notes tree scans and file reads. */
+const NOTES_IO_CONCURRENCY = 16;
+
+/** Bounded-concurrency forEach over a static item list. */
+async function runBounded<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  let cursor = 0;
+  const runners = Array.from(
+    { length: Math.max(1, Math.min(limit, items.length)) },
+    async () => {
+      while (cursor < items.length) {
+        const item = items[cursor++];
+        await worker(item);
+      }
+    }
+  );
+  await Promise.all(runners);
+}
+
+/** Bounded-concurrency map over a static item list (results keep input order). */
+async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const runners = Array.from(
+    { length: Math.max(1, Math.min(limit, items.length)) },
+    async () => {
+      while (cursor < items.length) {
+        const index = cursor++;
+        results[index] = await worker(items[index]);
+      }
+    }
+  );
+  await Promise.all(runners);
+  return results;
+}
+
+interface ScanTask {
+  dirPath: string;
+  owner: NoteOwner;
+  subSegments: string[];
+}
+
 async function scanNotesTree(
   panelHome: string
 ): Promise<{ notes: ScannedNote[]; directories: ScannedDirectory[] }> {
   const root = notesRoot(panelHome);
   const notes: ScannedNote[] = [];
   const directories: ScannedDirectory[] = [];
+  const seeds: ScanTask[] = [];
 
   const libraryRoot = path.join(root, "library");
-  try {
+  {
     const owner: NoteOwner = { scope: "library" };
-    await collectSubtree(libraryRoot, owner, [], notes, directories);
-  } catch {
-    // no library yet
+    try {
+      await fs.access(libraryRoot);
+      seeds.push({ dirPath: libraryRoot, owner, subSegments: [] });
+    } catch {
+      // no library yet
+    }
   }
 
   const projectsRoot = path.join(root, "projects");
   try {
     const projectDirs = await fs.readdir(projectsRoot, { withFileTypes: true });
-    for (const dirent of projectDirs) {
-      if (!dirent.isDirectory()) {
-        continue;
+    await runBounded(
+      projectDirs.filter((d) => d.isDirectory()),
+      NOTES_IO_CONCURRENCY,
+      async (dirent) => {
+        const ownerDir = path.join(projectsRoot, dirent.name);
+        const owner = await readOwnerOrInfer(ownerDir, { kind: "project", dirName: dirent.name });
+        if (owner?.scope === "project") {
+          seeds.push({ dirPath: ownerDir, owner, subSegments: [] });
+        }
       }
-      const ownerDir = path.join(projectsRoot, dirent.name);
-      const owner = await readOwnerOrInfer(ownerDir, { kind: "project", dirName: dirent.name });
-      if (!owner || owner.scope !== "project") {
-        continue;
-      }
-      await collectSubtree(ownerDir, owner, [], notes, directories);
-    }
+    );
   } catch {
     // no projects yet
   }
@@ -266,42 +340,59 @@ async function scanNotesTree(
   const sessionsRoot = path.join(root, "sessions");
   try {
     const providers = await fs.readdir(sessionsRoot, { withFileTypes: true });
+    const sessionDirs: Array<{ ownerDir: string; provider: string; dirName: string }> = [];
     for (const providerEnt of providers) {
       if (!providerEnt.isDirectory() || providerEnt.name.startsWith(".")) {
         continue;
       }
       const providerDir = path.join(sessionsRoot, providerEnt.name);
-      const sessionDirs = await fs.readdir(providerDir, { withFileTypes: true });
-      for (const sessionEnt of sessionDirs) {
+      const sessionEnts = await fs.readdir(providerDir, { withFileTypes: true });
+      for (const sessionEnt of sessionEnts) {
         if (!sessionEnt.isDirectory() || sessionEnt.name.startsWith(".")) {
           continue;
         }
-        const ownerDir = path.join(providerDir, sessionEnt.name);
-        const owner = await readOwnerOrInfer(ownerDir, {
-          kind: "session",
+        sessionDirs.push({
+          ownerDir: path.join(providerDir, sessionEnt.name),
           provider: providerEnt.name,
           dirName: sessionEnt.name
         });
-        if (!owner || owner.scope !== "session") {
-          continue;
-        }
-        await collectSubtree(ownerDir, owner, [], notes, directories);
       }
     }
+    await runBounded(sessionDirs, NOTES_IO_CONCURRENCY, async (entry) => {
+      const owner = await readOwnerOrInfer(entry.ownerDir, {
+        kind: "session",
+        provider: entry.provider,
+        dirName: entry.dirName
+      });
+      if (owner?.scope === "session") {
+        seeds.push({ dirPath: entry.ownerDir, owner, subSegments: [] });
+      }
+    });
   } catch {
     // no sessions yet
+  }
+
+  // Breadth-first walk with bounded concurrency: each level is a static list,
+  // subdirectories feed the next frontier.
+  let frontier = seeds;
+  while (frontier.length > 0) {
+    const next: ScanTask[] = [];
+    await runBounded(frontier, NOTES_IO_CONCURRENCY, async (task) => {
+      await scanDirectory(task, notes, directories, next);
+    });
+    frontier = next;
   }
 
   return { notes, directories };
 }
 
-async function collectSubtree(
-  dirPath: string,
-  owner: NoteOwner,
-  subSegments: string[],
+async function scanDirectory(
+  task: ScanTask,
   notes: ScannedNote[],
-  directories: ScannedDirectory[]
+  directories: ScannedDirectory[],
+  nextFrontier: ScanTask[]
 ): Promise<void> {
+  const { dirPath, owner, subSegments } = task;
   let entries;
   try {
     entries = await fs.readdir(dirPath, { withFileTypes: true });
@@ -348,13 +439,11 @@ async function collectSubtree(
       if (entry.name.toLowerCase().endsWith(".assets")) {
         continue;
       }
-      await collectSubtree(
-        path.join(dirPath, entry.name),
+      nextFrontier.push({
+        dirPath: path.join(dirPath, entry.name),
         owner,
-        [...subSegments, entry.name],
-        notes,
-        directories
-      );
+        subSegments: [...subSegments, entry.name]
+      });
       continue;
     }
     if (!entry.isFile() || !entry.name.endsWith(".md")) {

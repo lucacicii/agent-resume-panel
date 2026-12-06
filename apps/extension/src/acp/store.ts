@@ -56,6 +56,26 @@ export async function getAcpRecord(panelHome: string, id: string): Promise<AcpSe
   return getAcpSessionRecord<AcpSessionRecord>(panelHome, id);
 }
 
+let lastSelfWriteMs = 0;
+
+/**
+ * Milliseconds remaining in the local self-write suppression window (0 when expired).
+ * The acp/*.jsonl file watcher uses this to defer re-reads until our own writes settle
+ * instead of silently dropping concurrent external changes.
+ */
+export function acpStoreSelfWriteRemainingMs(withinMs = 1500): number {
+  const remaining = withinMs - (Date.now() - lastSelfWriteMs);
+  return remaining > 0 ? remaining : 0;
+}
+
+export function isRecentAcpStoreSelfWrite(withinMs = 1500): boolean {
+  return acpStoreSelfWriteRemainingMs(withinMs) > 0;
+}
+
+function markSelfWrite(): void {
+  lastSelfWriteMs = Date.now();
+}
+
 export async function createAcpRecord(
   panelHome: string,
   projectPath: string,
@@ -73,17 +93,20 @@ export async function createAcpRecord(
     messageCount: 0,
     ...(options?.source ? { source: options.source } : {})
   };
+  markSelfWrite();
   await insertAcpSessionRecord(panelHome, record);
   await mirrorAcpRecordToCatalog(panelHome, record, { unarchiveProject: true });
   return record;
 }
 
 export async function deleteAcpRecord(panelHome: string, chatId: string): Promise<void> {
+  markSelfWrite();
   await deleteAcpSessionRecord(panelHome, chatId);
   await removeAcpRecordFromCatalog(panelHome, chatId);
 }
 
 export async function updateAcpRecord(panelHome: string, record: AcpSessionRecord): Promise<void> {
+  markSelfWrite();
   await updateAcpSessionRecord(panelHome, record);
   await mirrorAcpRecordToCatalog(panelHome, record);
 }
@@ -128,6 +151,7 @@ export async function loadAcpMessages(panelHome: string, sessionId: string): Pro
 }
 
 export async function appendAcpMessage(panelHome: string, sessionId: string, message: AcpChatMessage): Promise<void> {
+  markSelfWrite();
   await appendAcpThreadMessage(panelHome, sessionId, message);
 }
 

@@ -57,6 +57,7 @@ export class HerdrSessionTracker implements vscode.Disposable {
   readonly onDidChange = this.onDidChangeEmitter.event;
 
   private terminals: HcTerminal[] = [];
+  private terminalsByAddress = new Map<string, HcTerminal>();
   private spaces: HcAppSpace[] = [];
   private spaceNames = new Map<string, string>();
   private recorded = new Map<string, HerdrRecordedSession>();
@@ -64,10 +65,14 @@ export class HerdrSessionTracker implements vscode.Disposable {
   private eventStream: HcEventStream | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private refreshDebounceTimer: ReturnType<typeof setTimeout> | undefined;
+  private bridgeSyncTimer: ReturnType<typeof setTimeout> | undefined;
   private bridgeApi: HerdrBridgeApi | undefined;
   private bridgeSub: vscode.Disposable | undefined;
   private readonly adoptingLabels = new Set<string>();
   private readonly attemptedAdoptions = new Set<string>();
+  /** Per-snapshot match results; cleared whenever the terminal snapshot changes. */
+  private readonly resolveCache = new Map<string, HerdrSessionMatch | undefined>();
+  private readonly unlinkedCache = new Map<string, HerdrSessionMatch | undefined>();
   private disposed = false;
 
   constructor(
@@ -108,6 +113,21 @@ export class HerdrSessionTracker implements vscode.Disposable {
     return this.terminals;
   }
 
+  getTerminalByAddress(address: string | undefined): HcTerminal | undefined {
+    if (!address) {
+      return undefined;
+    }
+    return this.terminalsByAddress.get(address);
+  }
+
+  /** Replaces the terminal snapshot and drops per-snapshot match caches. */
+  private setTerminals(next: HcTerminal[]): void {
+    this.terminals = next;
+    this.terminalsByAddress = new Map(next.map((term) => [term.address, term]));
+    this.resolveCache.clear();
+    this.unlinkedCache.clear();
+  }
+
   getBridgeApi(): HerdrBridgeApi | undefined {
     return this.bridgeApi;
   }
@@ -125,7 +145,8 @@ export class HerdrSessionTracker implements vscode.Disposable {
       this.bridgeApi = undefined;
       this.stopEventLoop();
       this.daemonAvailable = false;
-      this.terminals = [];
+      this.setTerminals([]);
+      this.lastStateFingerprint = "";
       this.onDidChangeEmitter.fire();
       return;
     }
@@ -174,7 +195,7 @@ export class HerdrSessionTracker implements vscode.Disposable {
           this.bridgeApi = api;
           this.bridgeSub?.dispose();
           this.bridgeSub = api.onDidChange(() => {
-            void this.syncFromBridge();
+            this.scheduleBridgeSync();
           });
           await this.syncFromBridge();
           return true;
@@ -186,13 +207,30 @@ export class HerdrSessionTracker implements vscode.Disposable {
     return false;
   }
 
-  private async syncFromBridge(): Promise<void> {
-    if (this.disposed || !this.bridgeApi) {
+  /** Bridge change events can burst; coalesce them like socket event bursts. */
+  private scheduleBridgeSync(delayMs = 150): void {
+    if (this.disposed || this.bridgeSyncTimer) {
       return;
     }
-    this.daemonAvailable = this.bridgeApi.isConnected();
-    this.terminals = this.bridgeApi.getTerminals();
+    this.bridgeSyncTimer = setTimeout(() => {
+      this.bridgeSyncTimer = undefined;
+      void this.syncFromBridge();
+    }, delayMs);
+  }
+
+  private async syncFromBridge(): Promise<void> {
+    if (this.disposed || !this.enabled || !this.bridgeApi) {
+      return;
+    }
+    const connected = this.bridgeApi.isConnected();
+    const terminals = this.bridgeApi.getTerminals();
     const bridgeSpaces = this.bridgeApi.getSpaces();
+    await this.running.warm?.(terminals);
+    if (this.disposed || !this.enabled || !this.bridgeApi) {
+      return;
+    }
+    this.daemonAvailable = connected;
+    this.setTerminals(terminals);
     this.spaces = bridgeSpaces.map((sp) => ({
       id: sp.id,
       name: sp.name,
@@ -207,7 +245,12 @@ export class HerdrSessionTracker implements vscode.Disposable {
     this.spaceNames = nextNames;
     await this.recordMatchedFromTerminals();
     await this.adoptRunningSessions();
-    this.onDidChangeEmitter.fire();
+    if (this.disposed || !this.enabled) {
+      return;
+    }
+    this.resolveCache.clear();
+    this.unlinkedCache.clear();
+    this.fireIfStateChanged();
   }
 
   getSpaceByFolder(folder: string): HcAppSpace | undefined {
@@ -239,13 +282,21 @@ export class HerdrSessionTracker implements vscode.Disposable {
   }
 
   resolve(session: AgentSession): HerdrSessionMatch | undefined {
-    return matchSessionToHerdr(
+    // Called once per session per tree/webview render; memoize per terminal snapshot so
+    // matchSessionToHerdr (O(T log T) sort + per-term resolution) runs once, not S times.
+    const key = herdrSessionKey(session.provider, session.id);
+    if (this.resolveCache.has(key)) {
+      return this.resolveCache.get(key);
+    }
+    const match = matchSessionToHerdr(
       session,
       this.terminals,
       this.spaceNames,
       this.recorded,
       (term, provider) => this.running.resolve(term, provider)
     );
+    this.resolveCache.set(key, match);
+    return match;
   }
 
   /** Session a live terminal runs now, when the provider exposes per-TTY session records. */
@@ -298,43 +349,49 @@ export class HerdrSessionTracker implements vscode.Disposable {
     if (!this.daemonAvailable) {
       return undefined;
     }
+    const cacheKey = herdrSessionKey(session.provider, session.id);
+    if (this.unlinkedCache.has(cacheKey)) {
+      return this.unlinkedCache.get(cacheKey);
+    }
     const dirs = new Set(
       [session.projectPath, session.nativeProjectPath].map((p) => normalizeDirPath(p)).filter(Boolean)
     );
-    if (dirs.size === 0) {
-      return undefined;
+    let match: HerdrSessionMatch | undefined;
+    if (dirs.size > 0) {
+      for (const term of this.terminals) {
+        if (term.state !== "live" || extractSessionIdFromTerminal(term)) {
+          continue;
+        }
+        const provider = detectTerminalProvider(term);
+        if (provider !== session.provider) {
+          continue;
+        }
+        if (this.running.resolve(term, provider) !== undefined) {
+          continue;
+        }
+        const termDirs = [
+          normalizeDirPath(term.foreground?.cwd),
+          normalizeDirPath(term.cwd),
+          normalizeDirPath(term.labels?.workspace)
+        ].filter(Boolean);
+        if (!termDirs.some((d) => dirs.has(d))) {
+          continue;
+        }
+        const spaceId = term.labels?.["herdr.space"];
+        match = {
+          kind: "unlinked",
+          address: term.address,
+          spaceId,
+          spaceName: spaceId ? this.spaceNames.get(spaceId) : undefined,
+          agentState: term.status?.state,
+          statusMsg: term.status?.msg,
+          statusMs: term.status_ms ?? term.created_ms
+        };
+        break;
+      }
     }
-    for (const term of this.terminals) {
-      if (term.state !== "live" || extractSessionIdFromTerminal(term)) {
-        continue;
-      }
-      const provider = detectTerminalProvider(term);
-      if (provider !== session.provider) {
-        continue;
-      }
-      if (this.running.resolve(term, provider) !== undefined) {
-        continue;
-      }
-      const termDirs = [
-        normalizeDirPath(term.foreground?.cwd),
-        normalizeDirPath(term.cwd),
-        normalizeDirPath(term.labels?.workspace)
-      ].filter(Boolean);
-      if (!termDirs.some((d) => dirs.has(d))) {
-        continue;
-      }
-      const spaceId = term.labels?.["herdr.space"];
-      return {
-        kind: "unlinked",
-        address: term.address,
-        spaceId,
-        spaceName: spaceId ? this.spaceNames.get(spaceId) : undefined,
-        agentState: term.status?.state,
-        statusMsg: term.status?.msg,
-        statusMs: term.status_ms ?? term.created_ms
-      };
-    }
-    return undefined;
+    this.unlinkedCache.set(cacheKey, match);
+    return match;
   }
 
   async markLaunchedInHerdr(
@@ -351,6 +408,7 @@ export class HerdrSessionTracker implements vscode.Disposable {
       spaceName,
       updatedAt: Date.now()
     });
+    this.resolveCache.delete(key);
     await this.saveRecordedSessions();
     this.onDidChangeEmitter.fire();
   }
@@ -360,12 +418,13 @@ export class HerdrSessionTracker implements vscode.Disposable {
     if (!this.recorded.delete(key)) {
       return;
     }
+    this.resolveCache.delete(key);
     await this.saveRecordedSessions();
     this.onDidChangeEmitter.fire();
   }
 
   async refresh(): Promise<void> {
-    if (this.disposed) {
+    if (this.disposed || !this.enabled) {
       return;
     }
     if (this.bridgeApi) {
@@ -374,22 +433,77 @@ export class HerdrSessionTracker implements vscode.Disposable {
       return;
     }
     try {
-      await this.client.serverStatus(1200);
+      // A failed terminal.list dial (daemon down) rejects immediately; no separate
+      // server.status probe socket is needed.
       const [list, doc] = await Promise.all([
         this.client.listTerminals(true),
         this.client.docGet<HcAppDoc>("herdr-app").catch(() => undefined)
       ]);
+      if (this.disposed || !this.enabled) {
+        return;
+      }
+      const nextTerminals = list.terminals ?? [];
+      await this.running.warm?.(nextTerminals);
+      if (this.disposed || !this.enabled) {
+        return;
+      }
       this.daemonAvailable = true;
-      this.terminals = list.terminals ?? [];
+      this.setTerminals(nextTerminals);
       this.updateSpaces(doc);
       await this.recordMatchedFromTerminals();
       await this.adoptRunningSessions();
+      if (this.disposed || !this.enabled) {
+        return;
+      }
+      this.resolveCache.clear();
+      this.unlinkedCache.clear();
     } catch {
+      if (this.disposed || !this.enabled) {
+        return;
+      }
       this.daemonAvailable = false;
-      this.terminals = [];
+      this.setTerminals([]);
     }
+    this.fireIfStateChanged();
+  }
+
+  /** Compact projection of everything consumers derive UI state from. */
+  private stateFingerprint(): string {
+    const terminals = this.terminals.map((term) => {
+      const provider = detectTerminalProvider(term);
+      const runningSessionId = provider ? this.running.resolve(term, provider) ?? "" : "";
+      return [
+        term.address,
+        term.state,
+        term.status?.state ?? "",
+        term.status?.msg ?? "",
+        term.status?.title ?? "",
+        term.status?.progress ?? null,
+        term.status_ms ?? 0,
+        term.title ?? "",
+        term.name ?? "",
+        term.cwd ?? "",
+        term.foreground?.pid ?? 0,
+        term.foreground?.cwd ?? "",
+        term.labels ?? {},
+        runningSessionId
+      ];
+    });
+    const spaces = this.spaces.map((sp) => [sp.id, sp.name, sp.folder]);
+    return JSON.stringify([this.daemonAvailable, terminals, spaces, [...this.spaceNames.entries()]]);
+  }
+
+  /** Fires onDidChange only when the terminal/space snapshot actually changed. */
+  private fireIfStateChanged(): void {
+    const next = this.stateFingerprint();
+    if (next === this.lastStateFingerprint) {
+      return;
+    }
+    this.lastStateFingerprint = next;
     this.onDidChangeEmitter.fire();
   }
+
+  private lastStateFingerprint = "";
 
   /**
    * Rewrites a stale `alma.session` label to the session its terminal actually runs.
@@ -568,7 +682,7 @@ export class HerdrSessionTracker implements vscode.Disposable {
         }
         if (!this.disposed) {
           this.daemonAvailable = false;
-          this.onDidChangeEmitter.fire();
+          this.fireIfStateChanged();
           this.scheduleReconnect(2000);
         }
       });
@@ -586,6 +700,9 @@ export class HerdrSessionTracker implements vscode.Disposable {
     this.bridgeSub = undefined;
     if (this.refreshDebounceTimer) {
       clearTimeout(this.refreshDebounceTimer);
+    }
+    if (this.bridgeSyncTimer) {
+      clearTimeout(this.bridgeSyncTimer);
     }
     this.stopEventLoop();
     this.onDidChangeEmitter.dispose();

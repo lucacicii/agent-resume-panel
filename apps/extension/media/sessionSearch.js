@@ -534,10 +534,32 @@
     }
   }
 
+  // Monotonic per-slot request IDs echoed back by the host in `pageResult`.
+  // Out-of-order responses from earlier queries are dropped without disturbing
+  // newer in-flight queries (replacing the broken FIFO queue).
+  let nextPageRequestId = 0;
+  let latestRequestIdBySlot = { all: 0, session: 0, acp: 0, note: 0 };
+  let initRev = 0;
+
+  function allocateRequestId(slot) {
+    nextPageRequestId += 1;
+    if (slot === "all") {
+      latestRequestIdBySlot.all = nextPageRequestId;
+      latestRequestIdBySlot.session = nextPageRequestId;
+      latestRequestIdBySlot.acp = nextPageRequestId;
+      latestRequestIdBySlot.note = nextPageRequestId;
+    } else {
+      latestRequestIdBySlot[slot] = nextPageRequestId;
+    }
+    return nextPageRequestId;
+  }
+
   function requestAllColumns() {
     loadingColumns = { session: true, acp: true, note: true };
+    const requestId = allocateRequestId("all");
     vscode.postMessage({
       type: "queryPage",
+      requestId,
       column: "all",
       sessionsOffset: 0,
       acpOffset: 0,
@@ -558,8 +580,10 @@
         : column === "acp"
           ? state.acp.items.length
           : state.notes.items.length;
+    const requestId = allocateRequestId(column);
     vscode.postMessage({
       type: "queryPage",
+      requestId,
       column,
       offset: currentLen,
       limit: PAGE_SIZE,
@@ -575,28 +599,56 @@
     renderSingleColumn("note", state.notes, colListNotes, colCountNotes);
   }
 
+  function reconcileCardList(listEl, desired) {
+    const existingByKey = new Map();
+    for (const child of listEl.children) {
+      const key = child.dataset && child.dataset.rowKey;
+      if (key && !existingByKey.has(key)) {
+        existingByKey.set(key, child);
+      }
+    }
+    const resolved = [];
+    for (const node of desired) {
+      const key = node.dataset && node.dataset.rowKey;
+      const old = key ? existingByKey.get(key) : undefined;
+      resolved.push(old && old.dataset.rowSig === node.dataset.rowSig ? old : node);
+    }
+    for (let i = 0; i < resolved.length; i++) {
+      if (listEl.children.item(i) !== resolved[i]) {
+        listEl.insertBefore(resolved[i], listEl.children.item(i) || null);
+      }
+    }
+    for (let i = listEl.children.length - 1; i >= resolved.length; i--) {
+      const extra = listEl.children.item(i);
+      if (extra) {
+        extra.remove();
+      }
+    }
+  }
+
   function renderSingleColumn(column, colData, listEl, countEl) {
     countEl.textContent = String(colData.total || 0);
-    listEl.innerHTML = "";
 
     const items = colData.items || [];
+    const builder =
+      column === "session" ? buildSessionCard : column === "acp" ? buildAcpCard : buildNoteCard;
+    const desired = [];
+
     if (!items.length) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
       empty.textContent = selectedProjectPath
         ? uiStrings.emptyNoMatchProject || "No matches in this project."
         : uiStrings.emptyNoMatchSearch || "No matches found.";
-      listEl.appendChild(empty);
-      return;
-    }
-
-    for (const item of items) {
-      if (column === "session") {
-        listEl.appendChild(buildSessionCard(item));
-      } else if (column === "acp") {
-        listEl.appendChild(buildAcpCard(item));
-      } else {
-        listEl.appendChild(buildNoteCard(item));
+      empty.dataset.rowKey = `${column}:__empty`;
+      empty.dataset.rowSig = `${initRev}|${selectedProjectPath ? 1 : 0}|${query}`;
+      desired.push(empty);
+    } else {
+      for (const item of items) {
+        const card = builder(item);
+        card.dataset.rowKey = `${column}:${item.provider ?? ""}:${item.id ?? item.noteId ?? item.title ?? ""}`;
+        card.dataset.rowSig = JSON.stringify([initRev, item, query, selectedProjectPath || "", previewLoadingKey || ""]);
+        desired.push(card);
       }
     }
 
@@ -612,8 +664,12 @@
       moreBtn.textContent = remaining > 0 ? `${baseLabel} (${remaining})` : baseLabel;
       moreBtn.addEventListener("click", () => requestMoreColumn(column));
       moreWrap.appendChild(moreBtn);
-      listEl.appendChild(moreWrap);
+      moreWrap.dataset.rowKey = `${column}:__more`;
+      moreWrap.dataset.rowSig = `${initRev}|${remaining}|${moreBtn.disabled ? 1 : 0}`;
+      desired.push(moreWrap);
     }
+
+    reconcileCardList(listEl, desired);
   }
 
   function buildSessionCard(item) {
@@ -1204,6 +1260,9 @@
     const message = event.data;
 
     if (message.type === "init") {
+      initRev += 1;
+      // Invalidate any in-flight pageResult from before this init snapshot.
+      allocateRequestId("all");
       uiStrings = message.uiStrings || {};
       previewUiStrings = message.previewUiStrings || {};
       providerIcons = message.providerIcons || {};
@@ -1238,16 +1297,24 @@
 
     if (message.type === "pageResult") {
       const col = message.column;
-      if (col === "session" || col === "acp" || col === "note") {
+      const isSingleColumn = col === "session" || col === "acp" || col === "note";
+      const slot = isSingleColumn ? col : "all";
+      if (typeof message.requestId === "number" && message.requestId !== latestRequestIdBySlot[slot]) {
+        // Answer belongs to a superseded/out-of-order query — drop it while keeping
+        // loadingColumns intact for the newer in-flight request.
+        return;
+      }
+      const prevItems = isSingleColumn
+        ? col === "session"
+          ? state.sessions.items
+          : col === "acp"
+            ? state.acp.items
+            : state.notes.items
+        : [];
+      if (isSingleColumn) {
         loadingColumns[col] = false;
         const incoming =
           col === "session" ? message.sessions : col === "acp" ? message.acp : message.notes;
-        const prevItems =
-          col === "session"
-            ? state.sessions.items
-            : col === "acp"
-              ? state.acp.items
-              : state.notes.items;
         const merged = {
           items: message.append ? prevItems.concat(incoming.items || []) : incoming.items || [],
           total: incoming.total ?? 0,

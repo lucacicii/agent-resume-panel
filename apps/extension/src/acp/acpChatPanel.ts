@@ -13,6 +13,14 @@ import {
   parseFileReference,
   resolveTargetFilePath
 } from "./fileNavigation";
+import {
+  AcpHostSocketClient,
+  type AcpHostEvent,
+  type AcpHostSnapshot,
+  type AcpPendingPermission
+} from "@agent-resume/acp-host";
+import { autoApprovePermissions, loadAcpAgentLaunch } from "./config";
+import { ensureHerdrAcpHost } from "./herdrAcpHost";
 import { subscribeSessionUpdates, clearSessionUpdateListeners } from "./sessionUpdateBus";
 import {
   appendAcpMessage,
@@ -89,6 +97,10 @@ export class AcpChatPanel {
   private record: AcpSessionRecord;
   private messages: AcpChatMessage[] = [];
   private connection?: AcpAgentConnection;
+  private hostClient?: AcpHostSocketClient;
+  private hostImageUpload = false;
+  private hostClosingGracefully = false;
+  private activePermissionQuickPick?: { requestId: string; quickPick: vscode.QuickPick<vscode.QuickPickItem & { optionId: string }> };
   private abortController?: AbortController;
   private isRunning = false;
   private isConnecting = false;
@@ -103,6 +115,12 @@ export class AcpChatPanel {
   private turnPlanMessageId?: string;
   private streamingText = "";
   private streamingThinking = "";
+  private streamingAssistantMessage?: AcpChatMessage;
+  private pendingDeltaText = "";
+  private pendingDeltaThinking = "";
+  private pendingDeltaToolCalls = false;
+  private deltaFlushTimer?: ReturnType<typeof setTimeout>;
+  private readonly relayDeltaTextById = new Map<string, string>();
   private activeAcpSessionId?: string;
   private isReplayingLoadedHistory = false;
   private historyReplayDone?: () => void;
@@ -220,6 +238,8 @@ export class AcpChatPanel {
   }
 
   dispose(): void {
+    this.resetDeltaBuffer();
+    this.relayDeltaTextById.clear();
     this.abortController?.abort();
     this.statusTrackerSub?.dispose();
     this.statusTrackerSub = undefined;
@@ -229,6 +249,9 @@ export class AcpChatPanel {
     }
     this.unsubscribeSessionUpdates?.();
     this.unsubscribeSessionUpdates = undefined;
+    this.dismissActivePermissionQuickPick();
+    this.hostClient?.close();
+    this.hostClient = undefined;
     this.connection?.dispose();
     this.connection = undefined;
     this.onDispose();
@@ -287,7 +310,29 @@ export class AcpChatPanel {
       }
       this.unsubscribeSessionUpdates?.();
       this.unsubscribeSessionUpdates = undefined;
+      this.dismissActivePermissionQuickPick();
+      this.hostClient?.close();
+      this.hostClient = undefined;
       this.connection?.dispose();
+      this.connection = undefined;
+
+      // Prefer attaching to (or launching) a persistent `arp-acp` host inside an `hc` terminal.
+      const herdrEndpoint = await ensureHerdrAcpHost({
+        extensionUri: this.context.extensionUri,
+        record: this.record,
+        panelHome: this.panelHome,
+        cwd,
+        launchConfig: loadAcpAgentLaunch(this.record.provider),
+        autoApprove: autoApprovePermissions()
+      });
+      if (herdrEndpoint) {
+        const attached = await this.attachToHerdrHost(herdrEndpoint.socketPath);
+        if (attached) {
+          await this.sendInitialPromptIfNeeded();
+          return;
+        }
+      }
+
       this.connection = new AcpAgentConnection(this.record.provider, cwd);
       this.connection.setOnUnexpectedExit((detail) => {
         this.isRunning = false;
@@ -618,11 +663,62 @@ export class AcpChatPanel {
 
     if (channel === "thinking") {
       this.streamingThinking += delta;
+      this.pendingDeltaThinking += delta;
     } else {
       this.streamingText += delta;
+      this.pendingDeltaText += delta;
     }
 
-    this.postAssistantUpdate(this.getAssistantMessage(this.turnAssistantId), false);
+    this.scheduleDeltaFlush();
+  }
+
+  /** Coalesce streaming chunks (~20ms) and ship only the suffix; full text rides once on assistantDone. */
+  private scheduleDeltaFlush(): void {
+    if (this.deltaFlushTimer) {
+      return;
+    }
+    this.deltaFlushTimer = setTimeout(() => {
+      this.deltaFlushTimer = undefined;
+      this.flushDelta();
+    }, 20);
+  }
+
+  private flushDelta(): void {
+    const id = this.streamingAssistantId;
+    if (!id) {
+      return;
+    }
+    if (!this.pendingDeltaText && !this.pendingDeltaThinking && !this.pendingDeltaToolCalls) {
+      return;
+    }
+    const payload: Record<string, unknown> = {
+      type: "assistantDelta",
+      id,
+      streaming: true
+    };
+    if (this.pendingDeltaText) {
+      payload.deltaText = this.pendingDeltaText;
+      this.pendingDeltaText = "";
+    }
+    if (this.pendingDeltaThinking) {
+      payload.deltaThinking = this.pendingDeltaThinking;
+      this.pendingDeltaThinking = "";
+    }
+    if (this.pendingDeltaToolCalls) {
+      payload.toolCalls = this.streamingAssistantMessage?.toolCalls ?? [];
+      this.pendingDeltaToolCalls = false;
+    }
+    this.post(payload);
+  }
+
+  private resetDeltaBuffer(): void {
+    if (this.deltaFlushTimer) {
+      clearTimeout(this.deltaFlushTimer);
+      this.deltaFlushTimer = undefined;
+    }
+    this.pendingDeltaText = "";
+    this.pendingDeltaThinking = "";
+    this.pendingDeltaToolCalls = false;
   }
 
   private getAssistantMessage(id: string): AcpChatMessage {
@@ -659,6 +755,7 @@ export class AcpChatPanel {
 
     const index = this.messages.findIndex((entry) => entry.id === turnId);
     if (index >= 0) {
+      this.streamingAssistantMessage = this.messages[index];
       return this.messages[index];
     }
 
@@ -670,6 +767,7 @@ export class AcpChatPanel {
       toolCalls: []
     };
     this.messages.push(stub);
+    this.streamingAssistantMessage = stub;
     return stub;
   }
 
@@ -695,6 +793,9 @@ export class AcpChatPanel {
       if (this.streamingThinking) {
         assistant.thinking = this.streamingThinking;
       }
+      this.pendingDeltaToolCalls = true;
+      this.scheduleDeltaFlush();
+      return;
     }
 
     const messageIndex = this.messages.findIndex((entry) => entry.id === assistant.id);
@@ -705,21 +806,7 @@ export class AcpChatPanel {
     this.postAssistantUpdate(assistant);
   }
 
-  private postAssistantUpdate(assistant: AcpChatMessage, includeToolCalls = true): void {
-    const streaming = this.isRunning && this.streamingAssistantId === assistant.id;
-    if (streaming) {
-      this.post({
-        type: "assistantDelta",
-        id: assistant.id,
-        text: assistant.text,
-        thinking: assistant.thinking ?? "",
-        // Text/thinking chunks never change tool calls; skipping them avoids serializing every output per token.
-        ...(includeToolCalls ? { toolCalls: assistant.toolCalls ?? [] } : {}),
-        streaming: true
-      });
-      return;
-    }
-
+  private postAssistantUpdate(assistant: AcpChatMessage): void {
     this.post({ type: "messageUpdate", message: this.enrichMessageForWebview(assistant) });
   }
 
@@ -781,6 +868,10 @@ export class AcpChatPanel {
         await this.sendMessage(message.text ?? "", message.images ?? []);
         return;
       case "stop":
+        if (this.hostClient) {
+          this.hostClient.cancel();
+          return;
+        }
         this.cancelledByUser = true;
         if (this.activeAcpSessionId && this.connection) {
           try {
@@ -802,6 +893,10 @@ export class AcpChatPanel {
         await this.setConfigOption(message);
         return;
       case "reconnect":
+        if (this.hostClient) {
+          this.hostClient.reconnect();
+          return;
+        }
         await this.ensureAgentSession();
         this.postInit();
         return;
@@ -917,6 +1012,13 @@ export class AcpChatPanel {
   }
 
   private async setMode(modeId: string): Promise<void> {
+    if (this.hostClient) {
+      if (!modeId || this.isRunning) {
+        return;
+      }
+      this.hostClient.setMode(modeId);
+      return;
+    }
     if (!modeId || !this.connection || !this.activeAcpSessionId || this.isRunning) {
       return;
     }
@@ -934,6 +1036,18 @@ export class AcpChatPanel {
 
   private async setConfigOption(payload: WebviewSendPayload): Promise<void> {
     const configId = payload.configId;
+    if (this.hostClient) {
+      if (!configId || payload.value === undefined || this.isRunning) {
+        return;
+      }
+      this.hostClient.setConfigOption({
+        configId,
+        value: payload.value,
+        valueType: payload.valueType === "boolean" ? "boolean" : "select",
+        source: payload.source
+      });
+      return;
+    }
     if (!configId || payload.value === undefined || !this.connection || !this.activeAcpSessionId || this.isRunning) {
       return;
     }
@@ -1019,6 +1133,25 @@ export class AcpChatPanel {
     const text = rawText.trim();
     const images = rawImages.filter((image) => image.data);
 
+    if (this.hostClient) {
+      if ((!text && !images.length) || this.isRunning || this.isConnecting) {
+        return;
+      }
+      if (images.length) {
+        const validationError = validateIncomingImages(images);
+        if (validationError) {
+          this.post({ type: "error", message: validationError });
+          return;
+        }
+        if (!this.hostImageUpload) {
+          this.post({ type: "error", message: `${this.record.provider} does not support image uploads.` });
+          return;
+        }
+      }
+      this.hostClient.sendMessage(text, images);
+      return;
+    }
+
     if ((!text && !images.length) || this.isRunning || this.isConnecting || !this.connection || !this.activeAcpSessionId) {
       return;
     }
@@ -1064,10 +1197,12 @@ export class AcpChatPanel {
 
     this.isRunning = true;
     this.cancelledByUser = false;
+    this.resetDeltaBuffer();
     this.abortController = new AbortController();
     this.turnAssistantId = crypto.randomUUID();
     this.turnPlanMessageId = undefined;
     this.streamingAssistantId = undefined;
+    this.streamingAssistantMessage = undefined;
     this.streamingText = "";
     this.streamingThinking = "";
     this.statusTracker?.setTurnStarted(this.record.id);
@@ -1125,6 +1260,9 @@ export class AcpChatPanel {
       this.statusTracker?.setError(this.record.id, errorText);
       this.post({ type: "error", message: errorText });
     } finally {
+      this.resetDeltaBuffer();
+      this.streamingAssistantId = undefined;
+      this.streamingAssistantMessage = undefined;
       this.isRunning = false;
       this.abortController = undefined;
       this.turnPlanMessageId = undefined;
@@ -1156,8 +1294,11 @@ export class AcpChatPanel {
       if (index >= 0) {
         this.messages.splice(index, 1);
       }
+      this.resetDeltaBuffer();
+      this.relayDeltaTextById.clear();
       this.streamingAssistantId = undefined;
       this.turnAssistantId = undefined;
+      this.streamingAssistantMessage = undefined;
       this.streamingText = "";
       this.streamingThinking = "";
       return;
@@ -1179,9 +1320,12 @@ export class AcpChatPanel {
     }
 
     void appendAcpMessage(this.panelHome, this.record.id, assistantMessage);
+    this.resetDeltaBuffer();
+    this.relayDeltaTextById.clear();
     this.post({ type: "assistantDone", message: this.enrichMessageForWebview(assistantMessage), streaming: false });
     this.streamingAssistantId = undefined;
     this.turnAssistantId = undefined;
+    this.streamingAssistantMessage = undefined;
     this.streamingText = "";
     this.streamingThinking = "";
   }
@@ -1206,14 +1350,316 @@ export class AcpChatPanel {
         isRunning: this.isRunning,
         isConnecting: this.isConnecting,
         status: this.isConnecting ? "connecting" : this.isRunning ? "running" : "ready",
-        imageUpload: this.connection?.supportsImageUpload() ?? false,
+        imageUpload: this.hostClient ? this.hostImageUpload : (this.connection?.supportsImageUpload() ?? false),
         uiStrings: getAcpChatUiStrings()
       }
     });
     this.panel.title = this.title();
   }
 
+  private async attachToHerdrHost(socketPath: string): Promise<boolean> {
+    const client = new AcpHostSocketClient(socketPath);
+    try {
+      const snapshot = await client.connect();
+      this.hostClient = client;
+      this.hostClosingGracefully = false;
+      this.applyHerdrSnapshot(snapshot);
+      client.on("event", (event: AcpHostEvent) => this.handleHerdrHostEvent(event));
+      client.on("close", () => {
+        if (this.hostClient !== client) {
+          return;
+        }
+        const graceful = this.hostClosingGracefully;
+        this.hostClient = undefined;
+        this.hostClosingGracefully = false;
+        this.relayDeltaTextById.clear();
+        this.isRunning = false;
+        this.isConnecting = false;
+        this.dismissActivePermissionQuickPick();
+        if (graceful) {
+          this.statusTracker?.setReady(this.record.id);
+          this.post({ type: "status", status: "stopped", isRunning: false, isConnecting: false });
+        } else {
+          this.statusTracker?.setError(this.record.id, "Disconnected from Herdr ACP host");
+          this.post({ type: "status", status: "error", isRunning: false, isConnecting: false });
+        }
+      });
+      return true;
+    } catch {
+      client.close();
+      return false;
+    }
+  }
+
+  private applyHerdrSnapshot(snapshot: AcpHostSnapshot): void {
+    this.record = snapshot.record;
+    this.activeAcpSessionId = snapshot.record.acpSessionId;
+    this.messages = migrateLegacyToolMessages(snapshot.messages);
+    this.availableModes = snapshot.modes;
+    this.currentModeId = snapshot.modeId;
+    this.configOptions = snapshot.configOptions;
+    this.availableCommands = snapshot.commands;
+    this.usage = snapshot.usage;
+    this.isRunning = snapshot.isRunning;
+    this.isConnecting = snapshot.isConnecting;
+    this.hostImageUpload = snapshot.imageUpload;
+
+    if (this.activeAcpSessionId) {
+      this.statusTracker?.bindAcpSession(this.record.id, this.activeAcpSessionId);
+    }
+    this.statusTracker?.updatePanelMeta(this.record.id, { title: this.record.title });
+    if (snapshot.status === "error") {
+      this.statusTracker?.setError(this.record.id, snapshot.statusDetail ?? "ACP host error");
+    } else if (snapshot.isRunning) {
+      this.statusTracker?.setTurnStarted(this.record.id);
+    } else {
+      this.statusTracker?.setReady(this.record.id);
+    }
+
+    this.postHistory();
+    this.postInit();
+    this.post({
+      type: "status",
+      status: snapshot.status,
+      detail: snapshot.statusDetail,
+      isRunning: snapshot.isRunning,
+      isConnecting: snapshot.isConnecting
+    });
+    if (snapshot.commands.length) {
+      this.post({ type: "commands", commands: snapshot.commands });
+    }
+    if (snapshot.usage) {
+      this.post({ type: "usage", usage: snapshot.usage });
+    }
+    if (snapshot.pendingPermission) {
+      this.presentHerdrPermissionPrompt(snapshot.pendingPermission);
+    }
+  }
+
+  private handleHerdrHostEvent(event: AcpHostEvent): void {
+    switch (event.type) {
+      case "record":
+        this.record = event.record;
+        this.activeAcpSessionId = event.record.acpSessionId;
+        this.statusTracker?.updatePanelMeta(this.record.id, { title: this.record.title });
+        this.postInit();
+        void this.reloadTree();
+        break;
+      case "message": {
+        const idx = this.messages.findIndex((m) => m.id === event.message.id);
+        if (idx >= 0) {
+          this.messages[idx] = event.message;
+          this.post({ type: "messageUpdate", message: this.enrichMessageForWebview(event.message) });
+        } else {
+          this.messages.push(event.message);
+          this.post({ type: "message", message: this.enrichMessageForWebview(event.message) });
+        }
+        break;
+      }
+      case "messageUpdate": {
+        const idx = this.messages.findIndex((m) => m.id === event.message.id);
+        if (idx >= 0) {
+          this.messages[idx] = event.message;
+        } else {
+          this.messages.push(event.message);
+        }
+        this.post({ type: "messageUpdate", message: this.enrichMessageForWebview(event.message) });
+        break;
+      }
+      case "assistantDelta": {
+        // Host sends the full accumulated text per delta; convert to suffixes so the
+        // webview never receives O(n²) bytes over the postMessage bridge. When the
+        // prefix was rewritten (or cache evicted), send an explicit `text` overwrite
+        // instead of `deltaText` so the webview replaces rather than appends.
+        const ev = event as Extract<AcpHostEvent, { type: "assistantDelta" }> & { deltaText?: string };
+        const id = ev.id;
+        let deltaText = ev.deltaText;
+        let fullText: string | undefined;
+        if (typeof ev.text === "string") {
+          const prev = this.relayDeltaTextById.get(id);
+          if (prev !== undefined && ev.text.startsWith(prev)) {
+            deltaText = ev.text.slice(prev.length);
+          } else {
+            deltaText = undefined;
+            fullText = ev.text;
+          }
+          this.relayDeltaTextById.set(id, ev.text);
+          if (this.relayDeltaTextById.size > 8) {
+            const oldest = this.relayDeltaTextById.keys().next().value;
+            if (oldest !== undefined && oldest !== id) {
+              this.relayDeltaTextById.delete(oldest);
+            }
+          }
+        }
+        this.post({
+          type: "assistantDelta",
+          id,
+          ...(fullText !== undefined ? { text: fullText } : deltaText ? { deltaText } : {}),
+          ...(ev.thinking !== undefined ? { thinking: ev.thinking } : {}),
+          ...(ev.toolCalls ? { toolCalls: ev.toolCalls } : {}),
+          streaming: ev.streaming
+        });
+        break;
+      }
+      case "assistantDone": {
+        this.relayDeltaTextById.delete(event.message.id);
+        const idx = this.messages.findIndex((m) => m.id === event.message.id);
+        if (idx >= 0) {
+          this.messages[idx] = event.message;
+        } else {
+          this.messages.push(event.message);
+        }
+        this.post({
+          type: "assistantDone",
+          message: this.enrichMessageForWebview(event.message),
+          streaming: false
+        });
+        void this.reloadTree();
+        break;
+      }
+      case "status": {
+        const wasRunning = this.isRunning;
+        this.isRunning = event.isRunning;
+        this.isConnecting = event.isConnecting;
+        if (event.status === "connecting") {
+          this.statusTracker?.setConnecting(this.record.id);
+        } else if (event.status === "needs_input") {
+          if (this.activeAcpSessionId) {
+            this.statusTracker?.markPermissionPending(
+              this.activeAcpSessionId,
+              event.detail ?? "Permission required"
+            );
+          }
+        } else if (event.status === "thinking" || event.status === "running") {
+          if (this.activeAcpSessionId) {
+            this.statusTracker?.clearPermissionPending(this.activeAcpSessionId);
+          }
+          if (!wasRunning) {
+            this.statusTracker?.setTurnStarted(this.record.id);
+          }
+          if (event.phase || event.detail || event.progress) {
+            this.statusTracker?.setTurnActivity(this.record.id, {
+              ...(event.phase ? { phase: event.phase } : {}),
+              ...(event.detail ? { detail: event.detail } : {}),
+              ...(event.progress ? { progress: event.progress } : {})
+            });
+          }
+        } else if (event.status === "ready") {
+          if (this.activeAcpSessionId) {
+            this.statusTracker?.clearPermissionPending(this.activeAcpSessionId);
+          }
+          if (wasRunning) {
+            this.statusTracker?.setTurnCompleted(this.record.id, "end_turn");
+          } else {
+            this.statusTracker?.setReady(this.record.id);
+          }
+        } else if (event.status === "stopped") {
+          if (this.activeAcpSessionId) {
+            this.statusTracker?.clearPermissionPending(this.activeAcpSessionId);
+          }
+          if (wasRunning) {
+            this.statusTracker?.setTurnCompleted(this.record.id, "cancelled");
+          } else {
+            this.statusTracker?.setReady(this.record.id);
+          }
+        } else if (event.status === "error") {
+          this.statusTracker?.setError(this.record.id, event.detail ?? "ACP error");
+        }
+        this.post({
+          type: "status",
+          status: event.status,
+          detail: event.detail,
+          isRunning: event.isRunning,
+          isConnecting: event.isConnecting
+        });
+        break;
+      }
+      case "commands":
+        this.availableCommands = event.commands;
+        this.post({ type: "commands", commands: event.commands });
+        break;
+      case "config":
+        this.availableModes = event.modes;
+        this.currentModeId = event.modeId;
+        this.configOptions = event.configOptions;
+        this.hostImageUpload = event.imageUpload;
+        this.postInit();
+        break;
+      case "usage":
+        this.usage = event.usage;
+        this.post({ type: "usage", usage: event.usage });
+        break;
+      case "permissionRequest":
+        this.presentHerdrPermissionPrompt(event.permission);
+        break;
+      case "permissionResolved":
+        if (this.activePermissionQuickPick?.requestId === event.requestId) {
+          this.dismissActivePermissionQuickPick();
+        }
+        break;
+      case "closing":
+        this.hostClosingGracefully = true;
+        break;
+      case "error":
+        this.post({ type: "error", message: event.message });
+        break;
+    }
+  }
+
+  private presentHerdrPermissionPrompt(permission: AcpPendingPermission): void {
+    this.dismissActivePermissionQuickPick();
+    const quickPick = vscode.window.createQuickPick<vscode.QuickPickItem & { optionId: string }>();
+    quickPick.title = `ACP Permission: ${permission.title}`;
+    quickPick.placeholder = "Select an option (or approve in Herdr terminal)";
+    quickPick.items = permission.options.map((option) => ({
+      label: option.name,
+      description: option.kind,
+      optionId: option.optionId
+    }));
+
+    let settled = false;
+    this.activePermissionQuickPick = { requestId: permission.requestId, quickPick };
+
+    quickPick.onDidAccept(() => {
+      if (settled) return;
+      settled = true;
+      const selected = quickPick.selectedItems[0];
+      this.activePermissionQuickPick = undefined;
+      quickPick.dispose();
+      if (selected) {
+        this.hostClient?.resolvePermission(permission.requestId, {
+          outcome: "selected",
+          optionId: selected.optionId
+        });
+      } else {
+        this.hostClient?.resolvePermission(permission.requestId, { outcome: "cancelled" });
+      }
+    });
+
+    quickPick.onDidHide(() => {
+      if (settled) return;
+      settled = true;
+      if (this.activePermissionQuickPick?.requestId === permission.requestId) {
+        this.activePermissionQuickPick = undefined;
+      }
+      quickPick.dispose();
+    });
+
+    quickPick.show();
+  }
+
+  private dismissActivePermissionQuickPick(): void {
+    if (!this.activePermissionQuickPick) {
+      return;
+    }
+    const { quickPick } = this.activePermissionQuickPick;
+    this.activePermissionQuickPick = undefined;
+    quickPick.hide();
+    quickPick.dispose();
+  }
+
   private postHistory(): void {
+    this.relayDeltaTextById.clear();
     this.post({
       type: "history",
       messages: this.messages.map((entry) => this.enrichMessageForWebview(entry))

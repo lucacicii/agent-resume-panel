@@ -346,3 +346,15 @@ mark.preview-find-hit.active {
   color: var(--vscode-editor-background, #ffffff);
   outline: 1px solid var(--vscode-editor-findMatchBorder, #ff9d00);
 }
+
+/* Find-in-preview highlights via CSS Custom Highlight API (no DOM mutation) */
+::highlight(ar-preview-find-hit) {
+  background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 174, 62, 0.4));
+  color: inherit;
+}
+
+::highlight(ar-preview-find-active) {
+  background: var(--vscode-editor-findMatchBackground, #ea5c00);
+  color: var(--vscode-editor-background, #ffffff);
+  text-decoration: underline solid var(--vscode-editor-findMatchBorder, #ff9d00);
+}

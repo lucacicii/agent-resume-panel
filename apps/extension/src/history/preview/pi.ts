@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { AgentSession } from "../types";
 import { PreviewHomes, SessionPreviewResult } from "./types";
 import { extractPreviewContent, finalizePreviewMessages, isUserOrAssistantRole } from "./text";
-import { listJsonlFiles } from "./fs";
+import { findFilesBySuffix, listJsonlFiles } from "./fs";
 
 interface JsonlSessionHeader {
   type?: string;
@@ -31,73 +31,97 @@ export async function previewOmpSession(session: AgentSession, homes: PreviewHom
   return previewJsonlSession(session, path.join(homes.ompHome, "sessions"));
 }
 
-async function previewJsonlSession(session: AgentSession, sessionsRoot: string): Promise<SessionPreviewResult> {
-  const sessionFiles = await listJsonlFiles(sessionsRoot);
-  const messages: SessionPreviewResult["messages"] = [];
+/**
+ * Reads one transcript, matches it by its `type: "session"` header, and extracts preview
+ * messages. Returns undefined when the file does not belong to the session or has no
+ * previewable messages (so the caller can keep scanning).
+ */
+async function extractSessionFileIfMatched(
+  file: string,
+  expectedSessionId: string,
+  title: string
+): Promise<SessionPreviewResult | undefined> {
+  let content: string;
+  try {
+    content = await fs.readFile(file, "utf8");
+  } catch {
+    return undefined;
+  }
 
-  for (const file of sessionFiles) {
-    let content: string;
+  const lines = content
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) {
+    return undefined;
+  }
+
+  let matchedSession = false;
+  for (const line of lines) {
+    let header: JsonlSessionHeader;
     try {
-      content = await fs.readFile(file, "utf8");
+      header = JSON.parse(line) as JsonlSessionHeader;
+    } catch {
+      continue;
+    }
+    if (header.type === "session") {
+      matchedSession = header.id === expectedSessionId;
+      break;
+    }
+  }
+  if (!matchedSession) {
+    return undefined;
+  }
+
+  const messages: SessionPreviewResult["messages"] = [];
+  for (const line of lines) {
+    let entry: JsonlMessageEntry;
+    try {
+      entry = JSON.parse(line) as JsonlMessageEntry;
     } catch {
       continue;
     }
 
-    const lines = content
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
-    if (!lines.length) {
+    if (entry.type !== "message" || !entry.message?.role) {
+      continue;
+    }
+    if (!isUserOrAssistantRole(entry.message.role)) {
       continue;
     }
 
-    let matchedSession = false;
-    for (const line of lines) {
-      let header: JsonlSessionHeader;
-      try {
-        header = JSON.parse(line) as JsonlSessionHeader;
-      } catch {
-        continue;
-      }
-      if (header.type === "session") {
-        matchedSession = header.id === session.id;
-        break;
-      }
-    }
-    if (!matchedSession) {
+    const extracted = extractPreviewContent(entry.message.content);
+    if (!extracted.text && !extracted.thinking) {
       continue;
     }
 
-    for (const line of lines) {
-      let entry: JsonlMessageEntry;
-      try {
-        entry = JSON.parse(line) as JsonlMessageEntry;
-      } catch {
-        continue;
-      }
+    messages.push({
+      role: entry.message.role,
+      text: extracted.text,
+      thinking: extracted.thinking || undefined,
+      timestamp: entry.timestamp
+    });
+  }
 
-      if (entry.type !== "message" || !entry.message?.role) {
-        continue;
-      }
-      if (!isUserOrAssistantRole(entry.message.role)) {
-        continue;
-      }
+  return messages.length ? finalizePreviewMessages(title, messages) : undefined;
+}
 
-      const extracted = extractPreviewContent(entry.message.content);
-      if (!extracted.text && !extracted.thinking) {
-        continue;
-      }
-
-      messages.push({
-        role: entry.message.role,
-        text: extracted.text,
-        thinking: extracted.thinking || undefined,
-        timestamp: entry.timestamp
-      });
+async function previewJsonlSession(session: AgentSession, sessionsRoot: string): Promise<SessionPreviewResult> {
+  // Fast path: pi/prime/omp name transcripts `<...>_<sessionId>.jsonl`; a suffix lookup
+  // avoids reading and splitting every transcript on disk.
+  const direct = await findFilesBySuffix(sessionsRoot, `_${session.id}.jsonl`);
+  for (const file of direct) {
+    const result = await extractSessionFileIfMatched(file, session.id, session.title);
+    if (result) {
+      return result;
     }
+  }
 
-    if (messages.length) {
-      return finalizePreviewMessages(session.title, messages);
+  // Fallback: scan every transcript for a session header match.
+  const sessionFiles = await listJsonlFiles(sessionsRoot);
+  for (const file of sessionFiles) {
+    const result = await extractSessionFileIfMatched(file, session.id, session.title);
+    if (result) {
+      return result;
     }
   }
 

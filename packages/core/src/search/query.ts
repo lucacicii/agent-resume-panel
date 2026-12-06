@@ -46,6 +46,18 @@ interface SearchDocBodyRow {
   body: string;
 }
 
+/** Narrow row for the fuzzy pool scan — only the columns fuzzy scoring reads. */
+interface FuzzyPoolRow {
+  id: number;
+  title: string;
+  filename: string;
+  branch: string;
+  project_path: string;
+  provider: string;
+  acp_provider: string;
+  updated_at_ms: number;
+}
+
 interface ColumnQueryOptions {
   projectScope?: SearchProjectScopeInput;
   providers?: string[];
@@ -328,8 +340,11 @@ async function querySingleColumn(
   const trigramTerms = terms.filter((t) => [...t].length >= 3);
   const cjkBigramTerms = terms.filter((t) => isCjkBigramTerm(t));
   const shortLikeTerms = terms.filter((t) => [...t].length < 3 && !isCjkBigramTerm(t));
+  const needCount = offset + limit;
 
-  // Pass 1: Strict AND using FTS5 trigram BM25 + CJK 2-gram FTS + short-term LIKE
+  // Pass 1: Strict AND using FTS5 trigram BM25 + CJK 2-gram FTS + short-term LIKE.
+  // Keep full metadata+body recall for short terms so body-only hits and mixed
+  // meta+body multi-term hits are never silently dropped.
   const strictRows = await runCandidateSql(indexDbPath, baseClauses, baseParams, {
     trigramTerms,
     cjkBigramTerms,
@@ -345,6 +360,8 @@ async function querySingleColumn(
       score: number;
       matchSource: UnifiedSearchHit["matchSource"];
       needsBodySnippet: boolean;
+      /** Row only carries fuzzy-pool columns; hydrate full meta before output. */
+      fuzzyOnly?: boolean;
     }
   >();
 
@@ -363,7 +380,6 @@ async function querySingleColumn(
   }
 
   // Pass 2: Multi-term relaxed OR fallback when strict AND yields sparse hits
-  const needCount = offset + limit;
   if (terms.length >= 2 && scoredCandidates.size < Math.max(needCount, 20)) {
     const relaxedBatches: SearchDocMetaRow[][] = [];
     if (trigramTerms.length > 0) {
@@ -420,11 +436,14 @@ async function querySingleColumn(
     }
   }
 
-  // Pass 3: Tight fuzzy subsequence expansion on short identifier metadata only (excludes long summary text)
+  // Pass 3: Tight fuzzy subsequence expansion on short identifier metadata only (excludes long summary text).
+  // Pool scan fetches only the columns fuzzy scoring reads; full meta is
+  // hydrated for the handful of fuzzy hits that reach the visible page.
   if (options.allowFuzzy !== false && scoredCandidates.size < needCount) {
-    const fuzzyPool = await querySearchSql<SearchDocMetaRow>(
+    const fuzzyPool = await querySearchSql<FuzzyPoolRow>(
       indexDbPath,
-      `SELECT ${META_SELECT_COLUMNS}
+      `SELECT d.id, d.title, d.filename, d.branch, d.project_path,
+              d.provider, d.acp_provider, d.updated_at_ms
        FROM search_docs d
        WHERE ${baseWhere}
        ORDER BY d.updated_at_ms DESC
@@ -456,10 +475,11 @@ async function querySingleColumn(
         }
         if (bestFz > 0) {
           scoredCandidates.set(row.id, {
-            row,
+            row: row as unknown as SearchDocMetaRow,
             score: Number((10 + bestFz + recencyBonus(row.updated_at_ms, nowMs) * 0.5).toFixed(3)),
             matchSource: "fuzzy",
-            needsBodySnippet: false
+            needsBodySnippet: false,
+            fuzzyOnly: true
           });
         }
       }
@@ -477,8 +497,38 @@ async function querySingleColumn(
 
   const pageSlice = sorted.slice(offset, offset + limit);
 
+  // Hydrate full meta for fuzzy hits that reached the visible page (their pool
+  // rows only carried the scoring columns).
+  const fuzzyPageIds = pageSlice
+    .filter((entry) => entry.fuzzyOnly)
+    .map((entry) => entry.row.id);
+  if (fuzzyPageIds.length > 0) {
+    const placeholders = fuzzyPageIds.map(() => "?").join(",");
+    const fullRows = await querySearchSql<SearchDocMetaRow>(
+      indexDbPath,
+      `SELECT ${META_SELECT_COLUMNS}
+       FROM search_docs d
+       WHERE d.id IN (${placeholders});`,
+      fuzzyPageIds
+    );
+    const fullById = new Map(fullRows.map((row) => [row.id, row]));
+    for (const entry of pageSlice) {
+      if (entry.fuzzyOnly) {
+        const full = fullById.get(entry.row.id);
+        if (full) {
+          entry.row = full;
+          entry.fuzzyOnly = false;
+        }
+      }
+    }
+  }
+
+  // Drop any fuzzy-only rows whose underlying doc was deleted between the fuzzy
+  // pool scan and hydration so malformed partial rows are never emitted.
+  const hydratedPage = pageSlice.filter((entry) => !entry.fuzzyOnly);
+
   // Fetch body text ONLY for visible page slice hits that need body snippets
-  const bodyIds = pageSlice
+  const bodyIds = hydratedPage
     .filter((entry) => entry.needsBodySnippet)
     .map((entry) => entry.row.id);
 
@@ -495,7 +545,7 @@ async function querySingleColumn(
     }
   }
 
-  const items = pageSlice.map((entry) => {
+  const items = hydratedPage.map((entry) => {
     let snippets: string[] | undefined;
     let snippet: string | undefined;
     if (entry.needsBodySnippet) {
@@ -530,21 +580,30 @@ async function runCandidateSql(
   const joins: string[] = [];
   const clauses = [...baseClauses];
   const params = [...baseParams];
+  let from = "FROM search_docs d";
   let rankSelect = "";
   let orderBy = "ORDER BY d.updated_at_ms DESC";
 
   if (spec.trigramTerms.length > 0) {
-    joins.push("JOIN search_docs_fts fts ON fts.rowid = d.id");
+    // CROSS JOIN is deliberate: it forces SQLite to drive the join from the
+    // FTS table. A plain JOIN lets the planner scan search_docs (via the
+    // type+updated index) and evaluate MATCH per row, which is ~150x slower
+    // for ubiquitous trigram terms.
+    from = "FROM search_docs_fts fts CROSS JOIN search_docs d ON d.id = fts.rowid";
     const joiner = spec.operator === "OR" ? " OR " : " ";
     const ftsExpr = spec.trigramTerms.map(escapeFtsTerm).join(joiner);
     clauses.push("search_docs_fts MATCH ?");
     params.push(ftsExpr);
     rankSelect = ", bm25(search_docs_fts, 10.0, 5.0, 2.0, 2.0, 5.0, 1.0) AS fts_rank";
     orderBy = "ORDER BY fts_rank ASC, d.updated_at_ms DESC";
-  }
-
-  if (spec.cjkBigramTerms.length > 0) {
-    joins.push("JOIN search_docs_cjk_fts cjk ON cjk.rowid = d.id");
+    if (spec.cjkBigramTerms.length > 0) {
+      joins.push("JOIN search_docs_cjk_fts cjk ON cjk.rowid = d.id");
+      const cjkExpr = spec.cjkBigramTerms.map(escapeFtsTerm).join(joiner);
+      clauses.push("search_docs_cjk_fts MATCH ?");
+      params.push(cjkExpr);
+    }
+  } else if (spec.cjkBigramTerms.length > 0) {
+    from = "FROM search_docs_cjk_fts cjk CROSS JOIN search_docs d ON d.id = cjk.rowid";
     const joiner = spec.operator === "OR" ? " OR " : " ";
     const cjkExpr = spec.cjkBigramTerms.map(escapeFtsTerm).join(joiner);
     clauses.push("search_docs_cjk_fts MATCH ?");
@@ -577,7 +636,7 @@ async function runCandidateSql(
   return querySearchSql<SearchDocMetaRow>(
     indexDbPath,
     `SELECT ${META_SELECT_COLUMNS}${rankSelect}
-     FROM search_docs d
+     ${from}
      ${joins.join("\n     ")}
      WHERE ${clauses.join(" AND ")}
      ${orderBy}

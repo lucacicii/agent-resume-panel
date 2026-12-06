@@ -204,8 +204,9 @@ export async function applySettingsPatch(
     }
 
     const normalized = normalizeValue(field, value);
-    await config.update(key, normalized, vscode.ConfigurationTarget.Global);
-
+    // Keep ~/.agent-resume-panel/settings.json in sync even when resetting an LLM
+    // field back to field.default while VS Code Global was previously unset (the
+    // displayed value may have come from settings.json via readLlmSettingWithPanelFallback).
     if (key === "llm.baseUrl" && typeof normalized === "string") {
       llmPanelPatch.baseUrl = normalized;
     } else if (key === "llm.model" && typeof normalized === "string") {
@@ -215,6 +216,21 @@ export async function applySettingsPatch(
     } else if (key === "llm.maxContextChars" && typeof normalized === "number") {
       llmPanelPatch.maxContextChars = normalized;
     }
+
+    // Compare against the Global value (not effective config.get(), which may be shadowed
+    // by a workspace override) before skipping a Global config.update IPC round-trip.
+    const inspected = config.inspect<unknown>(key);
+    const currentGlobal = inspected?.globalValue;
+    const compareTarget = currentGlobal !== undefined ? currentGlobal : field.default;
+    const unchanged =
+      normalized === compareTarget ||
+      (Array.isArray(normalized) &&
+        Array.isArray(compareTarget) &&
+        JSON.stringify(normalized) === JSON.stringify(compareTarget));
+    if (unchanged) {
+      continue;
+    }
+    await config.update(key, normalized, vscode.ConfigurationTarget.Global);
   }
 
   // Keep ~/.agent-resume-panel/settings.json in sync.

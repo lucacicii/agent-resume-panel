@@ -88,33 +88,48 @@ export async function queryRecentSessionsPage(
   }
 ): Promise<CatalogSessionsPage> {
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
-  const total = await queryVisibleSessionCount(
-    dbPath,
-    options.projectFilter,
-    options.sessionKindFilter
-  );
-  const remaining = Math.max(0, total - offset);
-  const limit = Math.max(0, Math.min(Math.floor(options.limit), remaining, 5_000));
-  if (limit <= 0) {
-    return { sessions: [], total };
-  }
+  const requestedLimit = Math.max(0, Math.min(Math.floor(options.limit), 5_000));
   const projectClause = options.projectFilter
     ? ` AND (${buildProjectRootsSqlWhere("s", options.projectFilter, escapeSql)})`
     : "";
   const kindClause = buildSessionKindSqlWhere("s", options.sessionKindFilter);
-  const rows = await runSqliteJson<CatalogSessionRow>(
-    dbPath,
-    `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
+  if (requestedLimit <= 0) {
+    const rows = await runSqliteJson<{ total: number }>(
+      dbPath,
+      `SELECT COUNT(*) AS total
+       FROM sessions s
+       LEFT JOIN projects p ON p.project_id = s.project_id
+       WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0${projectClause}${kindClause};`
+    );
+    return { sessions: [], total: Number(rows[0]?.total) || 0 };
+  }
+  // Count and page run concurrently; the requested limit bounds the fetch and the
+  // total-aware clamp slices afterwards, replacing the serial count→page round-trips.
+  const [countRows, fetched] = await Promise.all([
+    runSqliteJson<{ total: number }>(
+      dbPath,
+      `SELECT COUNT(*) AS total
+       FROM sessions s
+       LEFT JOIN projects p ON p.project_id = s.project_id
+       WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0${projectClause}${kindClause};`
+    ),
+    runSqliteJson<CatalogSessionRow>(
+      dbPath,
+      `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
       s.message_count, s.model, s.branch, s.source, s.acp_provider, s.user_title, s.hidden, s.panel_archived_at_ms, s.last_synced_at_ms,
       s.session_summary, s.session_summary_language, s.session_summary_at_ms, s.project_id, s.native_project_path
      FROM sessions s
      LEFT JOIN projects p ON p.project_id = s.project_id
      WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0${projectClause}${kindClause}
      ORDER BY s.updated_at_ms DESC, s.provider ASC, s.agent_session_id ASC
-     LIMIT ${limit} OFFSET ${offset};`
-  );
+     LIMIT ${requestedLimit} OFFSET ${offset};`
+    )
+  ]);
+  const total = Number(countRows[0]?.total) || 0;
+  const remaining = Math.max(0, total - offset);
+  const limit = Math.max(0, Math.min(requestedLimit, remaining));
   return {
-    sessions: rows.map((row) => toAgentSession(row, options.outputLanguage, options.summaryPolicy ?? "match")),
+    sessions: fetched.slice(0, limit).map((row) => toAgentSession(row, options.outputLanguage, options.summaryPolicy ?? "match")),
     total
   };
 }
@@ -257,21 +272,19 @@ export async function queryProjectSessionsPage(
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
   const limit = Math.max(1, Math.min(Math.floor(options.limit), 5_000));
 
-  const countRows = await runSqliteJson<{ total: number }>(
-    dbPath,
-    `SELECT COUNT(*) AS total
+  // Count and page run concurrently — the WHERE clauses are identical and the limit is
+  // fixed, so the two serial round-trips collapse into one wait.
+  const [countRows, rows] = await Promise.all([
+    runSqliteJson<{ total: number }>(
+      dbPath,
+      `SELECT COUNT(*) AS total
      FROM sessions s
      LEFT JOIN projects p ON p.project_id = s.project_id
      WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0 AND (${where})${kindClause};`
-  );
-  const total = Number(countRows[0]?.total) || 0;
-  if (offset >= total) {
-    return { sessions: [], total };
-  }
-
-  const rows = await runSqliteJson<CatalogSessionRow>(
-    dbPath,
-    `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
+    ),
+    runSqliteJson<CatalogSessionRow>(
+      dbPath,
+      `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
       s.message_count, s.model, s.branch, s.source, s.acp_provider, s.user_title, s.hidden, s.panel_archived_at_ms, s.last_synced_at_ms,
       s.session_summary, s.session_summary_language, s.session_summary_at_ms, s.project_id, s.native_project_path
      FROM sessions s
@@ -279,7 +292,12 @@ export async function queryProjectSessionsPage(
      WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0 AND (${where})${kindClause}
      ORDER BY ${orderBy}
      LIMIT ${limit} OFFSET ${offset};`
-  );
+    )
+  ]);
+  const total = Number(countRows[0]?.total) || 0;
+  if (offset >= total) {
+    return { sessions: [], total };
+  }
 
   return {
     sessions: rows.map((row) => toAgentSession(row, options.outputLanguage, options.summaryPolicy ?? "match")),
@@ -412,25 +430,26 @@ export async function queryArchivedProjectSessionsPage(
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
   const limit = Math.max(1, Math.min(Math.floor(options.limit), 5_000));
 
-  const countRows = await runSqliteJson<{ total: number }>(
-    dbPath,
-    `SELECT COUNT(*) AS total FROM sessions s WHERE s.hidden = 1 AND (${where})${kindClause};`
-  );
-  const total = Number(countRows[0]?.total) || 0;
-  if (offset >= total) {
-    return { sessions: [], total };
-  }
-
-  const rows = await runSqliteJson<CatalogSessionRow>(
-    dbPath,
-    `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
+  const [countRows, rows] = await Promise.all([
+    runSqliteJson<{ total: number }>(
+      dbPath,
+      `SELECT COUNT(*) AS total FROM sessions s WHERE s.hidden = 1 AND (${where})${kindClause};`
+    ),
+    runSqliteJson<CatalogSessionRow>(
+      dbPath,
+      `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
       s.message_count, s.model, s.branch, s.source, s.acp_provider, s.user_title, s.hidden, s.panel_archived_at_ms, s.last_synced_at_ms,
       s.session_summary, s.session_summary_language, s.session_summary_at_ms, s.project_id, s.native_project_path
      FROM sessions s
      WHERE s.hidden = 1 AND (${where})${kindClause}
      ORDER BY ${orderBy}
      LIMIT ${limit} OFFSET ${offset};`
-  );
+    )
+  ]);
+  const total = Number(countRows[0]?.total) || 0;
+  if (offset >= total) {
+    return { sessions: [], total };
+  }
 
   return {
     sessions: rows.map((row) => toAgentSession(row, options.outputLanguage, options.summaryPolicy ?? "match")),
@@ -456,21 +475,17 @@ export async function queryStandaloneArchivedSessionsPage(
     : "";
   const kindClause = buildSessionKindSqlWhere("s", options.sessionKindFilter);
 
-  const countRows = await runSqliteJson<{ total: number }>(
-    dbPath,
-    `SELECT COUNT(*) AS total
+  const [countRows, rows] = await Promise.all([
+    runSqliteJson<{ total: number }>(
+      dbPath,
+      `SELECT COUNT(*) AS total
      FROM sessions s
      LEFT JOIN projects p ON p.project_id = s.project_id
      WHERE s.hidden = 1 AND COALESCE(p.hidden, 0) = 0${projectClause}${kindClause};`
-  );
-  const total = Number(countRows[0]?.total) || 0;
-  if (offset >= total) {
-    return { sessions: [], total };
-  }
-
-  const rows = await runSqliteJson<CatalogSessionRow>(
-    dbPath,
-    `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
+    ),
+    runSqliteJson<CatalogSessionRow>(
+      dbPath,
+      `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
       s.message_count, s.model, s.branch, s.source, s.acp_provider, s.user_title, s.hidden, s.panel_archived_at_ms, s.last_synced_at_ms,
       s.session_summary, s.session_summary_language, s.session_summary_at_ms, s.project_id, s.native_project_path
      FROM sessions s
@@ -478,7 +493,12 @@ export async function queryStandaloneArchivedSessionsPage(
      WHERE s.hidden = 1 AND COALESCE(p.hidden, 0) = 0${projectClause}${kindClause}
      ORDER BY COALESCE(s.panel_archived_at_ms, s.updated_at_ms) DESC, s.updated_at_ms DESC, s.provider ASC, s.agent_session_id ASC
      LIMIT ${limit} OFFSET ${offset};`
-  );
+    )
+  ]);
+  const total = Number(countRows[0]?.total) || 0;
+  if (offset >= total) {
+    return { sessions: [], total };
+  }
 
   return {
     sessions: rows.map((row) => toAgentSession(row, options.outputLanguage, options.summaryPolicy ?? "match")),
@@ -533,23 +553,19 @@ export async function queryGtdSessionsPage(
     ? ` AND (${buildProjectRootsSqlWhere("s", options.projectFilter, escapeSql)})`
     : "";
 
-  const countRows = await runSqliteJson<{ total: number }>(
-    dbPath,
-    `SELECT COUNT(*) AS total
+  const [countRows, rows] = await Promise.all([
+    runSqliteJson<{ total: number }>(
+      dbPath,
+      `SELECT COUNT(*) AS total
      FROM sessions s
      LEFT JOIN projects p ON p.project_id = s.project_id
      INNER JOIN session_gtd g
        ON s.provider = g.provider AND s.agent_session_id = g.agent_session_id
      WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0 AND g.status = '${statusLit}'${projectClause};`
-  );
-  const total = Number(countRows[0]?.total) || 0;
-  if (offset >= total) {
-    return { sessions: [], total };
-  }
-
-  const rows = await runSqliteJson<CatalogSessionRow>(
-    dbPath,
-    `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
+    ),
+    runSqliteJson<CatalogSessionRow>(
+      dbPath,
+      `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
       s.message_count, s.model, s.branch, s.source, s.acp_provider, s.user_title, s.hidden, s.panel_archived_at_ms, s.last_synced_at_ms,
       s.session_summary, s.session_summary_language, s.session_summary_at_ms, s.project_id, s.native_project_path
      FROM sessions s
@@ -559,7 +575,12 @@ export async function queryGtdSessionsPage(
      WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0 AND g.status = '${statusLit}'${projectClause}
      ORDER BY s.updated_at_ms DESC, s.provider ASC, s.agent_session_id ASC
      LIMIT ${limit} OFFSET ${offset};`
-  );
+    )
+  ]);
+  const total = Number(countRows[0]?.total) || 0;
+  if (offset >= total) {
+    return { sessions: [], total };
+  }
 
   return {
     sessions: rows.map((row) => toAgentSession(row, options.outputLanguage, options.summaryPolicy ?? "match")),
@@ -570,24 +591,40 @@ export async function queryGtdSessionsPage(
 export async function querySessionsByKeys(
   dbPath: string,
   keys: Array<{ provider: string; id: string }>,
-  outputLanguage?: LlmOutputLanguage
+  outputLanguage?: LlmOutputLanguage,
+  options?: { includeArchived?: boolean }
 ): Promise<AgentSession[]> {
   if (!keys.length) {
     return [];
   }
-  const clauses = keys
-    .slice(0, 500)
-    .map((key) => `(provider = '${escapeSql(key.provider)}' AND agent_session_id = '${escapeSql(key.id)}')`)
-    .join(" OR ");
-  const rows = await runSqliteJson<CatalogSessionRow>(
-    dbPath,
-    `SELECT provider, agent_session_id, title, project_path, updated_at_ms, archived,
-      message_count, model, branch, source, acp_provider, user_title, hidden, last_synced_at_ms,
-      session_summary, session_summary_language, session_summary_at_ms, project_id, native_project_path
-     FROM sessions
-     WHERE hidden = 0 AND (${clauses});`
+  // One query per 500-key chunk (SQL literal limits) instead of one query per key.
+  const hiddenClause = options?.includeArchived ? "" : " AND hidden = 0";
+  const chunks: Array<Array<{ provider: string; id: string }>> = [];
+  for (let i = 0; i < keys.length; i += 500) {
+    chunks.push(keys.slice(i, i + 500));
+  }
+  const rowLists = await Promise.all(
+    chunks.map((chunk) => {
+      const clauses = chunk
+        .map((key) => `(provider = '${escapeSql(key.provider)}' AND agent_session_id = '${escapeSql(key.id)}')`)
+        .join(" OR ");
+      return runSqliteJson<CatalogSessionRow>(
+        dbPath,
+        `SELECT provider, agent_session_id, title, project_path, updated_at_ms, archived,
+          message_count, model, branch, source, acp_provider, user_title, hidden, last_synced_at_ms,
+          session_summary, session_summary_language, session_summary_at_ms, project_id, native_project_path
+         FROM sessions
+         WHERE (${clauses})${hiddenClause};`
+      );
+    })
   );
-  return rows.map((row) => toAgentSession(row, outputLanguage, "any"));
+  const byKey = new Map<string, AgentSession>();
+  for (const rows of rowLists) {
+    for (const row of rows) {
+      byKey.set(`${row.provider}:${row.agent_session_id}`, toAgentSession(row, outputLanguage, "any"));
+    }
+  }
+  return [...byKey.values()];
 }
 
 export async function queryFilteredSessionsPage(
@@ -598,21 +635,17 @@ export async function queryFilteredSessionsPage(
   const offset = Math.max(0, Math.floor(request.offset ?? 0));
   const where = buildFilteredSessionsWhere("s", "p", request);
 
-  const countRows = await runSqliteJson<{ total: number }>(
-    dbPath,
-    `SELECT COUNT(*) AS total
+  const [countRows, rows] = await Promise.all([
+    runSqliteJson<{ total: number }>(
+      dbPath,
+      `SELECT COUNT(*) AS total
      FROM sessions s
      LEFT JOIN projects p ON p.project_id = s.project_id
      WHERE ${where};`
-  );
-  const total = Number(countRows[0]?.total) || 0;
-  if (offset >= total) {
-    return { sessions: [], total };
-  }
-
-  const rows = await runSqliteJson<CatalogSessionRow>(
-    dbPath,
-    `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
+    ),
+    runSqliteJson<CatalogSessionRow>(
+      dbPath,
+      `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
       s.message_count, s.model, s.branch, s.source, s.acp_provider, s.user_title, s.hidden, s.panel_archived_at_ms, s.last_synced_at_ms,
       s.session_summary, s.session_summary_language, s.session_summary_at_ms, s.project_id, s.native_project_path
      FROM sessions s
@@ -620,7 +653,12 @@ export async function queryFilteredSessionsPage(
      WHERE ${where}
      ORDER BY s.updated_at_ms DESC, s.provider ASC, s.agent_session_id ASC
      LIMIT ${limit} OFFSET ${offset};`
-  );
+    )
+  ]);
+  const total = Number(countRows[0]?.total) || 0;
+  if (offset >= total) {
+    return { sessions: [], total };
+  }
 
   return {
     sessions: rows.map((row) =>

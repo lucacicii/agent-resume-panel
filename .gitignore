@@ -7,6 +7,7 @@ apps/extension/dist/
 apps/extension/.pack-staging/
 packages/core/dist/
 packages/mcp/dist/
+packages/acp-host/dist/
 
 # Packaged VS Code extension artifacts
 *.vsix

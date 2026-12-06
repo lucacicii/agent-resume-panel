@@ -176,17 +176,694 @@ function pushCleanTurn(
   rawText: string,
   timestampMs?: number
 ): void {
-  const cleaned = rawText.replace(/\r\n/g, "\n").trim();
-  if (!cleaned || !isConversationPreviewText(cleaned)) {
+  const cleaned = cleanTurnText(rawText);
+  if (!cleaned) {
     return;
   }
-  const text = cleaned.length > MAX_SINGLE_TURN_CHARS ? cleaned.slice(0, MAX_SINGLE_TURN_CHARS) : cleaned;
   turns.push({
     index: turns.length + 1,
     role,
-    text,
+    text: cleaned,
     ...(timestampMs ? { timestampMs } : {})
   });
+}
+
+function cleanTurnText(rawText: string): string | undefined {
+  const cleaned = rawText.replace(/\r\n/g, "\n").trim();
+  if (!cleaned || !isConversationPreviewText(cleaned)) {
+    return undefined;
+  }
+  return cleaned.length > MAX_SINGLE_TURN_CHARS ? cleaned.slice(0, MAX_SINGLE_TURN_CHARS) : cleaned;
+}
+
+function assistantSnippetFromText(text: string, maxChars: number): string | undefined {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (!normalized) {
+    return undefined;
+  }
+  if (normalized.length <= maxChars) {
+    return normalized;
+  }
+  const headLen = Math.floor(maxChars * 0.5);
+  const tailLen = Math.max(40, maxChars - headLen - 3);
+  return `${normalized.slice(0, headLen).trimEnd()} … ${normalized.slice(-tailLen).trimStart()}`;
+}
+
+/**
+ * Derived per-transcript document artifacts (indexer payload without the turn list).
+ * Caching these avoids re-reading and re-parsing an entire JSONL transcript on every
+ * sync cycle for actively-growing sessions.
+ */
+export interface TurnArtifacts {
+  body: string;
+  lastAssistantSnippet: string;
+  turnCount: number;
+  createdAtMs: number;
+}
+
+/**
+ * Exact turn count for a single transcript file when the incremental cache
+ * already holds a fresh entry (same hit contract as extractJsonlTurnArtifacts,
+ * so a prior search sync or slice populates it). Returns undefined when the
+ * caller must fall back to a full parse.
+ */
+export async function getCachedJsonlTurnCount(
+  filePath: string,
+  provider: string,
+  maxBodyChars = DEFAULT_MAX_BODY_CHARS
+): Promise<number | undefined> {
+  let st: import("node:fs").Stats;
+  try {
+    st = await fs.stat(filePath);
+  } catch {
+    return undefined;
+  }
+  const cached = incrementalCache.get(`${provider}\0${filePath}`);
+  if (
+    cached &&
+    cached.maxBodyChars === maxBodyChars &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.size === st.size &&
+    cached.offset <= st.size
+  ) {
+    touchIncrementalEntry(`${provider}\0${filePath}`, cached);
+    return cached.turnCount;
+  }
+  return undefined;
+}
+
+export interface JsonlTurnWindow {
+  /** First N turns. */
+  head?: number;
+  /** Last N turns; indices are derived from totalTurns. */
+  tail?: number;
+  /** Exact total turns (required for tail index numbering). */
+  totalTurns?: number;
+  /** 1-based inclusive turn range. */
+  rangeFrom?: number;
+  rangeTo?: number;
+}
+
+const WINDOW_READ_CHUNK = 4 * 1024 * 1024;
+
+/**
+ * Parse only the lines a head/tail/range view needs. Per-line semantics
+ * (parse + extract + clean) are identical to extractJsonlFilesTurns; only the
+ * scanned byte range differs, which is sound because positional windows never
+ * depend on unscanned lines. Falls back to reading the whole file when the
+ * requested window extends past the prefetched chunk.
+ */
+export async function extractJsonlTurnWindow(
+  filePath: string,
+  provider: string,
+  want: JsonlTurnWindow
+): Promise<SessionTurn[]> {
+  if (want.tail !== undefined) {
+    return extractTailTurnWindow(filePath, provider, Math.max(1, want.tail), want.totalTurns);
+  }
+  const from = Math.max(1, want.rangeFrom ?? 1);
+  const to = Math.max(from, want.rangeTo ?? want.head ?? Number.MAX_SAFE_INTEGER);
+  return extractForwardTurnWindow(filePath, provider, from, to);
+}
+
+async function readHeadChunk(filePath: string): Promise<{ buffer: Buffer; full: boolean }> {
+  let handle;
+  try {
+    handle = await fs.open(filePath, "r");
+  } catch {
+    return { buffer: Buffer.alloc(0), full: true };
+  }
+  try {
+    const size = (await handle.stat()).size;
+    const length = Math.min(size, WINDOW_READ_CHUNK);
+    const buffer = Buffer.alloc(length);
+    const read = await handle.read(buffer, 0, length, 0);
+    return { buffer: buffer.subarray(0, read.bytesRead), full: read.bytesRead >= size };
+  } catch {
+    return { buffer: Buffer.alloc(0), full: true };
+  } finally {
+    await handle.close();
+  }
+}
+
+async function readTailChunk(filePath: string): Promise<{ buffer: Buffer; full: boolean }> {
+  let handle;
+  try {
+    handle = await fs.open(filePath, "r");
+  } catch {
+    return { buffer: Buffer.alloc(0), full: true };
+  }
+  try {
+    const size = (await handle.stat()).size;
+    const length = Math.min(size, WINDOW_READ_CHUNK);
+    const buffer = Buffer.alloc(length);
+    const read = await handle.read(buffer, 0, length, size - length);
+    return { buffer: buffer.subarray(0, read.bytesRead), full: size - length <= 0 };
+  } catch {
+    return { buffer: Buffer.alloc(0), full: true };
+  } finally {
+    await handle.close();
+  }
+}
+
+async function extractForwardTurnWindow(
+  filePath: string,
+  provider: string,
+  from: number,
+  to: number
+): Promise<SessionTurn[]> {
+  const chunk = await readHeadChunk(filePath);
+  const scanned = scanForwardTurns(chunk.buffer, provider, from, to);
+  if (scanned.ordinal < to && !chunk.full) {
+    // The window extends past the prefetched chunk: redo against the full file.
+    const full = await fs.readFile(filePath).catch(() => chunk.buffer);
+    return scanForwardTurns(full, provider, from, to).turns;
+  }
+  return scanned.turns;
+}
+
+function scanForwardTurns(
+  raw: Buffer,
+  provider: string,
+  from: number,
+  to: number
+): { turns: SessionTurn[]; ordinal: number } {
+  const turns: SessionTurn[] = [];
+  let ordinal = 0;
+  let start = 0; // byte offset of the current line
+  while (start < raw.length && ordinal < to) {
+    const nl = raw.indexOf(10, start);
+    const end = nl === -1 ? raw.length : nl;
+    const lineStart = start;
+    start = end + 1;
+    if (end <= lineStart) continue; // empty line
+    const text = raw.toString("utf8", lineStart, end).trim();
+    if (!text) continue;
+    let row: Record<string, unknown>;
+    try {
+      row = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const extracted = extractJsonlRowTurn(row, provider);
+    if (!extracted) continue;
+    const cleaned = cleanTurnText(extracted.text);
+    if (!cleaned) continue;
+    ordinal++;
+    if (ordinal >= from) {
+      turns.push({
+        index: ordinal,
+        role: extracted.role,
+        text: cleaned,
+        ...(extracted.timestampMs ? { timestampMs: extracted.timestampMs } : {})
+      });
+    }
+  }
+  return { turns, ordinal };
+}
+
+async function extractTailTurnWindow(
+  filePath: string,
+  provider: string,
+  wantTail: number,
+  totalTurns: number | undefined
+): Promise<SessionTurn[]> {
+  const chunk = await readTailChunk(filePath);
+  let collected = scanBackwardTurns(chunk.buffer, provider, wantTail);
+  if (collected.length < wantTail && !chunk.full) {
+    // Fewer turns than requested inside the prefetched chunk: redo on the full file.
+    const full = await fs.readFile(filePath).catch(() => chunk.buffer);
+    collected = scanBackwardTurns(full, provider, wantTail);
+  }
+  const total = totalTurns ?? collected.length;
+  collected.reverse(); // scan collected newest-first; restore oldest-first order
+  for (let i = 0; i < collected.length; i++) {
+    collected[i].index = total - (collected.length - 1 - i);
+  }
+  return collected;
+}
+
+function scanBackwardTurns(raw: Buffer, provider: string, wantTail: number): SessionTurn[] {
+  const collected: SessionTurn[] = [];
+  let end = raw.length; // exclusive end of the current line
+  while (end > 0 && collected.length < wantTail) {
+    const nl = raw.lastIndexOf(10, end - 1);
+    const lineStart = nl === -1 ? 0 : nl + 1;
+    const lineBytes = end - lineStart;
+    end = nl === -1 ? 0 : nl;
+    if (lineBytes <= 0) continue;
+    const text = raw.toString("utf8", lineStart, lineStart + lineBytes).trim();
+    if (!text) continue;
+    let row: Record<string, unknown>;
+    try {
+      row = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const extracted = extractJsonlRowTurn(row, provider);
+    if (!extracted) continue;
+    const cleaned = cleanTurnText(extracted.text);
+    if (!cleaned) continue;
+    collected.push({
+      index: 0,
+      role: extracted.role,
+      text: cleaned,
+      ...(extracted.timestampMs ? { timestampMs: extracted.timestampMs } : {})
+    });
+  }
+  return collected;
+}
+
+interface IncrementalEntry {
+  provider: string;
+  maxBodyChars: number;
+  mtimeMs: number;
+  size: number;
+  /** Byte offset of the next unparsed line. */
+  offset: number;
+  /** Trailing bytes after the last newline of the parsed region. */
+  carry: Buffer;
+  /** Last <=64 bytes before `offset`; guards against detecting a grown
+   * rewrite as an append. */
+  boundary: Buffer;
+  body: string;
+  lastAssistantSnippet: string;
+  turnCount: number;
+  createdAtMs: number;
+}
+
+const incrementalCache = new Map<string, IncrementalEntry>();
+const INCREMENTAL_MAX_ENTRIES = 256;
+const INCREMENTAL_BODY_BUDGET_CHARS = 32_000_000;
+let incrementalBodyTotal = 0;
+
+function touchIncrementalEntry(key: string, entry: IncrementalEntry): void {
+  incrementalCache.delete(key);
+  incrementalCache.set(key, entry);
+}
+
+function setIncrementalEntry(key: string, entry: IncrementalEntry): void {
+  const prev = incrementalCache.get(key);
+  if (prev) {
+    incrementalBodyTotal -= prev.body.length;
+    incrementalCache.delete(key);
+  }
+  incrementalBodyTotal += entry.body.length;
+  incrementalCache.set(key, entry);
+  evictIncrementalEntries();
+}
+
+function deleteIncrementalEntry(key: string): void {
+  const prev = incrementalCache.get(key);
+  if (prev) {
+    incrementalBodyTotal -= prev.body.length;
+    incrementalCache.delete(key);
+  }
+}
+
+async function readExactBytes(
+  handle: fs.FileHandle,
+  start: number,
+  length: number
+): Promise<Buffer> {
+  if (length <= 0) {
+    return Buffer.alloc(0);
+  }
+  const buffer = Buffer.alloc(length);
+  let totalRead = 0;
+  while (totalRead < length) {
+    const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, start + totalRead);
+    if (bytesRead <= 0) {
+      break;
+    }
+    totalRead += bytesRead;
+  }
+  return totalRead === length ? buffer : buffer.subarray(0, totalRead);
+}
+
+function mergeBoundary(prevBoundary: Buffer, chunk: Buffer, consumed: number): Buffer {
+  if (consumed <= 0) {
+    return prevBoundary;
+  }
+  if (consumed >= BOUNDARY_BYTES) {
+    return Buffer.from(chunk.subarray(consumed - BOUNDARY_BYTES, consumed));
+  }
+  const tail = chunk.subarray(0, consumed);
+  if (prevBoundary.length === 0) {
+    return Buffer.from(tail);
+  }
+  const keepPrev = Math.max(0, BOUNDARY_BYTES - consumed);
+  const prevSlice = prevBoundary.subarray(Math.max(0, prevBoundary.length - keepPrev));
+  return Buffer.concat([prevSlice, tail]);
+}
+
+function evictIncrementalEntries(): void {
+  while (
+    incrementalCache.size > INCREMENTAL_MAX_ENTRIES ||
+    (incrementalBodyTotal > INCREMENTAL_BODY_BUDGET_CHARS && incrementalCache.size > 0)
+  ) {
+    const oldest = incrementalCache.keys().next().value;
+    if (oldest === undefined) {
+      return;
+    }
+    const entry = incrementalCache.get(oldest)!;
+    incrementalBodyTotal -= entry.body.length;
+    incrementalCache.delete(oldest);
+  }
+}
+
+/**
+ * Extract transcript artifacts for JSONL files, resuming from the last parsed
+ * byte offset when only appends happened since the previous call. Falls back
+ * to a full parse for multi-file refs, shrunk/rotated files, or cache misses.
+ */
+export async function extractJsonlTurnArtifacts(
+  filePaths: string[],
+  provider: string,
+  maxBodyChars = DEFAULT_MAX_BODY_CHARS
+): Promise<TurnArtifacts> {
+  if (filePaths.length !== 1) {
+    return extractTurnArtifactsFull(filePaths, provider, maxBodyChars);
+  }
+  const filePath = filePaths[0];
+  let st: import("node:fs").Stats | undefined;
+  try {
+    st = await fs.stat(filePath);
+  } catch {
+    return { body: "", lastAssistantSnippet: "", turnCount: 0, createdAtMs: 0 };
+  }
+
+  const key = `${provider}\0${filePath}`;
+  const cached = incrementalCache.get(key);
+  if (
+    cached &&
+    cached.maxBodyChars === maxBodyChars &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.size === st.size &&
+    cached.offset <= st.size
+  ) {
+    touchIncrementalEntry(key, cached);
+    return {
+      body: cached.body,
+      lastAssistantSnippet: cached.lastAssistantSnippet,
+      turnCount: cached.turnCount,
+      createdAtMs: cached.createdAtMs
+    };
+  }
+
+  if (
+    cached &&
+    cached.maxBodyChars === maxBodyChars &&
+    st.size > cached.size &&
+    cached.offset <= cached.size
+  ) {
+    try {
+      if (!(await boundaryMatches(filePath, cached))) {
+        // Bytes before the resume offset changed: the file was rewritten, not appended.
+        throw new Error("boundary mismatch");
+      }
+      const appended = await readAppendedLines(filePath, cached.offset, cached.carry, cached.boundary);
+      if (appended) {
+        const prevLen = cached.body.length;
+        applyTurnLines(
+          cached,
+          provider,
+          appended.lines
+        );
+        if (incrementalCache.get(key) === cached) {
+          incrementalBodyTotal += cached.body.length - prevLen;
+        }
+        cached.mtimeMs = appended.mtimeMs;
+        cached.size = appended.size;
+        cached.offset = appended.nextOffset;
+        cached.carry = appended.carry;
+        cached.boundary = appended.boundary;
+        setIncrementalEntry(key, cached);
+        return {
+          body: cached.body,
+          lastAssistantSnippet: cached.lastAssistantSnippet,
+          turnCount: cached.turnCount,
+          createdAtMs: cached.createdAtMs
+        };
+      }
+    } catch {
+      // fall through to full parse
+    }
+  }
+
+  const fresh: IncrementalEntry = {
+    provider,
+    maxBodyChars,
+    mtimeMs: st.mtimeMs,
+    size: st.size,
+    offset: 0,
+    carry: Buffer.alloc(0),
+    boundary: Buffer.alloc(0),
+    body: "",
+    lastAssistantSnippet: "",
+    turnCount: 0,
+    createdAtMs: 0
+  };
+  const consumed = await readAndApplyRange(filePath, fresh);
+  if (!consumed) {
+    // Unreadable file: contribute nothing and do not poison the cache.
+    deleteIncrementalEntry(key);
+    return { body: "", lastAssistantSnippet: "", turnCount: 0, createdAtMs: 0 };
+  }
+  fresh.offset = consumed.nextOffset;
+  fresh.carry = consumed.carry;
+  fresh.boundary = consumed.boundary;
+  fresh.mtimeMs = consumed.mtimeMs;
+  fresh.size = consumed.size;
+  setIncrementalEntry(key, fresh);
+  return {
+    body: fresh.body,
+    lastAssistantSnippet: fresh.lastAssistantSnippet,
+    turnCount: fresh.turnCount,
+    createdAtMs: fresh.createdAtMs
+  };
+}
+
+/** Compatibility helper: artifacts via the (uncached) full turn extraction path. */
+async function extractTurnArtifactsFull(
+  filePaths: string[],
+  provider: string,
+  maxBodyChars: number
+): Promise<TurnArtifacts> {
+  const turns = await extractJsonlFilesTurns(filePaths, provider);
+  return {
+    body: turnsToBodyText(turns, maxBodyChars),
+    lastAssistantSnippet: extractLastAssistantSnippet(turns),
+    turnCount: turns.length,
+    createdAtMs: extractEarliestTurnTimestampMs(turns)
+  };
+}
+
+/**
+ * Split a read chunk into parseable lines + trailing carry.
+ * `baseOffset` is the file offset of chunk[0]. A trailing partial line is
+ * consumed immediately when it already parses as JSON (files do not always
+ * end with a newline, and the old full-read path indexed those lines too);
+ * otherwise it is kept until its newline arrives from a later append.
+ */
+function finalizeChunk(
+  baseOffset: number,
+  chunk: Buffer
+): { lines: string[]; nextOffset: number; carry: Buffer } {
+  const newline = chunk.lastIndexOf(0x0a);
+  const complete = newline >= 0 ? chunk.subarray(0, newline) : Buffer.alloc(0);
+  // Copy the trailing slice out of `chunk` so the cached entry never pins a
+  // multi-megabyte read Buffer's backing ArrayBuffer in the LRU cache.
+  const rawCarry = newline >= 0 ? chunk.subarray(newline + 1) : chunk;
+  let carry = rawCarry.length > 0 ? Buffer.from(rawCarry) : Buffer.alloc(0);
+  let nextOffset = newline >= 0 ? baseOffset + newline + 1 : baseOffset;
+  const lines = complete.toString("utf8").split(/\r?\n/);
+  if (carry.length > 0) {
+    const text = carry.toString("utf8");
+    let parseable = false;
+    try {
+      JSON.parse(text);
+      parseable = true;
+    } catch {
+      // keep waiting for the rest of the line
+    }
+    if (parseable) {
+      lines.push(text);
+      nextOffset = baseOffset + chunk.length;
+      carry = Buffer.alloc(0);
+    }
+  }
+  return { lines, nextOffset, carry };
+}
+
+async function readAndApplyRange(
+  filePath: string,
+  entry: IncrementalEntry
+): Promise<{ nextOffset: number; carry: Buffer; boundary: Buffer; size: number; mtimeMs: number } | undefined> {
+  let handle: fs.FileHandle | undefined;
+  try {
+    handle = await fs.open(filePath, "r");
+    const handleStat = await handle.stat();
+    // entry.carry holds file bytes [offset, offset+carry.length); resume after them.
+    const start = entry.offset + entry.carry.length;
+    const length = Math.max(0, handleStat.size - start);
+    if (length === 0) {
+      return {
+        nextOffset: entry.offset,
+        carry: entry.carry,
+        boundary: entry.boundary,
+        size: handleStat.size,
+        mtimeMs: handleStat.mtimeMs
+      };
+    }
+    const readBuf = await readExactBytes(handle, start, length);
+    const chunk = entry.carry.length
+      ? Buffer.concat([entry.carry, readBuf])
+      : readBuf;
+    const result = finalizeChunk(entry.offset, chunk);
+    applyTurnLines(entry, entry.provider, result.lines);
+    const consumed = result.nextOffset - entry.offset;
+    const actualSize = start + readBuf.length;
+    return {
+      nextOffset: result.nextOffset,
+      carry: result.carry,
+      boundary: mergeBoundary(entry.boundary, chunk, consumed),
+      size: actualSize,
+      mtimeMs: handleStat.mtimeMs
+    };
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close();
+  }
+}
+
+const BOUNDARY_BYTES = 64;
+
+/** Verify the cached boundary bytes still exist right before the resume offset. */
+async function boundaryMatches(filePath: string, entry: IncrementalEntry): Promise<boolean> {
+  if (entry.boundary.length === 0) {
+    return true;
+  }
+  let handle: fs.FileHandle | undefined;
+  try {
+    handle = await fs.open(filePath, "r");
+    const start = entry.offset - entry.boundary.length;
+    if (start < 0) {
+      return false;
+    }
+    const buffer = Buffer.alloc(entry.boundary.length);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
+    return bytesRead === entry.boundary.length && buffer.equals(entry.boundary);
+  } catch {
+    return false;
+  } finally {
+    await handle?.close();
+  }
+}
+
+interface AppendedLines {
+  lines: string[];
+  nextOffset: number;
+  carry: Buffer;
+  boundary: Buffer;
+  size: number;
+  mtimeMs: number;
+}
+
+async function readAppendedLines(
+  filePath: string,
+  offset: number,
+  carry: Buffer,
+  prevBoundary: Buffer
+): Promise<AppendedLines | undefined> {
+  let handle: fs.FileHandle | undefined;
+  try {
+    handle = await fs.open(filePath, "r");
+    let handleStat: import("node:fs").Stats;
+    try {
+      handleStat = await handle.stat();
+    } catch {
+      return undefined;
+    }
+    // carry holds file bytes [offset, offset+carry.length); resume after them.
+    const readFrom = offset + carry.length;
+    const length = handleStat.size - readFrom;
+    if (length <= 0) {
+      return undefined;
+    }
+    const readBuf = await readExactBytes(handle, readFrom, length);
+    const chunk = carry.length
+      ? Buffer.concat([carry, readBuf])
+      : readBuf;
+    const result = finalizeChunk(offset, chunk);
+    const consumed = result.nextOffset - offset;
+    return {
+      lines: result.lines,
+      nextOffset: result.nextOffset,
+      carry: result.carry,
+      boundary: mergeBoundary(prevBoundary, chunk, consumed),
+      size: readFrom + readBuf.length,
+      mtimeMs: handleStat.mtimeMs
+    };
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close();
+  }
+}
+
+/** Feed newly parsed JSONL lines into a mutable artifact accumulator. */
+function applyTurnLines(
+  entry: {
+    maxBodyChars: number;
+    body: string;
+    lastAssistantSnippet: string;
+    turnCount: number;
+    createdAtMs: number;
+  },
+  provider: string,
+  lines: string[]
+): void {
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      continue;
+    }
+    let row: Record<string, unknown>;
+    try {
+      row = JSON.parse(trimmed) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const extracted = extractJsonlRowTurn(row, provider);
+    if (!extracted) {
+      continue;
+    }
+    const text = cleanTurnText(extracted.text);
+    if (!text) {
+      continue;
+    }
+    entry.turnCount++;
+    const cap = entry.maxBodyChars;
+    if (entry.body.length === 0) {
+      entry.body = text.length > cap ? text.slice(0, cap) : text;
+    } else if (entry.body.length < cap) {
+      const space = cap - entry.body.length - 1;
+      if (space > 0) {
+        entry.body += "\n" + (text.length > space ? text.slice(0, space) : text);
+      }
+    }
+    if (extracted.role === "assistant") {
+      const snippet = assistantSnippetFromText(text, DEFAULT_LAST_ASSISTANT_SNIPPET_CHARS);
+      if (snippet) {
+        entry.lastAssistantSnippet = snippet;
+      }
+    }
+    if (entry.createdAtMs === 0 && extracted.timestampMs && extracted.timestampMs > 0) {
+      entry.createdAtMs = extracted.timestampMs;
+    }
+  }
 }
 
 export async function extractJsonlFilesTurns(

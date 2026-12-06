@@ -16,6 +16,7 @@ import { runAutoRename, runSummarize } from "./sessionAssistActions";
 import { openSettingsPanelToLlm } from "../settings/settingsPanel";
 import { LLM_API_KEY_SECRET } from "../settings/settingsSchema";
 import { t } from "../i18n";
+import { getExtensionRoot } from "../util/extensionRoot";
 import { getSessionPreviewUiStrings } from "../webview/uiStrings";
 import { SessionTreeProvider } from "../tree/sessionTree";
 import { getPreviewRenderMode, setPreviewRenderMode } from "./previewRenderMode";
@@ -389,7 +390,7 @@ function getLocalResourceRoots(): vscode.Uri[] {
 }
 
 function getExtensionUri(): vscode.Uri {
-  return vscode.Uri.file(path.join(__dirname, "..", ".."));
+  return vscode.Uri.file(getExtensionRoot());
 }
 
 function readMediaFile(filePath: string): string {
