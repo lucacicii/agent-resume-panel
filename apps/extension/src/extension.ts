@@ -206,6 +206,7 @@ let backgroundAutoRename: BackgroundAutoRenameController | undefined;
 let activeSessionStatusService: SessionStatusService | undefined;
 let lastCatalogArchiveSignature: string | undefined;
 let lastCatalogSelfSyncAt = 0;
+let catalogSelfSyncInFlight = 0;
 
 async function readCatalogArchiveSignature(dbPath: string): Promise<string | undefined> {
   if (!fs.existsSync(dbPath)) {
@@ -328,8 +329,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       if (remainingMs > 0) {
         acpStoreRefreshTimer = setTimeout(() => {
           acpStoreRefreshTimer = undefined;
-          void refreshAfterAcpChange();
-          void acpChatManager.refreshExternalStore();
+          refreshAcpStoreFromDisk();
         }, remainingMs + 50);
         return;
       }
@@ -365,9 +365,10 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     catalogDbRefreshTimer = setTimeout(() => {
       catalogDbRefreshTimer = undefined;
       void (async () => {
-        // Defer bursts caused by our own syncCatalog() WAL writes until the window
-        // expires rather than dropping concurrent external changes (e.g. MCP/other window).
-        const remainingMs = 1500 - (Date.now() - lastCatalogSelfSyncAt);
+        // Defer bursts caused by our own syncCatalog() WAL writes until the sync finishes
+        // and the self-write window expires rather than dropping concurrent external changes.
+        const remainingMs =
+          catalogSelfSyncInFlight > 0 ? 500 : 1500 - (Date.now() - lastCatalogSelfSyncAt);
         if (remainingMs > 0) {
           catalogDbRefreshTimer = setTimeout(() => {
             catalogDbRefreshTimer = undefined;
@@ -411,6 +412,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
   let notesFsChangeTimer: ReturnType<typeof setTimeout> | undefined;
   let notesReloadInFlight: Promise<void> | undefined;
   let notesReloadQueued = false;
+  let notesReloadAnySucceeded = false;
   const runNotesReload = (): void => {
     if (!notesStore || notesReloadInFlight) {
       notesReloadQueued = notesReloadQueued || Boolean(notesReloadInFlight);
@@ -421,6 +423,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       .reload()
       .then(() => {
         succeeded = true;
+        notesReloadAnySucceeded = true;
       })
       .catch((error) => {
         console.error("[agent-resume] notes reload failed:", formatError(error));
@@ -432,7 +435,8 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
           runNotesReload();
           return;
         }
-        if (succeeded) {
+        if (succeeded || notesReloadAnySucceeded) {
+          notesReloadAnySucceeded = false;
           refreshNotesUi(tree);
           scheduleUnifiedSearchIndexSync(() => notifySearchPanelIndexUpdated(), 800);
         }
@@ -581,6 +585,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       tree.setWorkspaceRoots(currentProjectFilter.getWorkspaceRoots());
     }),
     tree.onDidChangeTreeData(() => {
+      sessionStatusService.invalidateCaches();
       sidebarProvider.markTabsDirty(["sessions"]);
       sidebarProvider.scheduleRefresh();
     }),
@@ -683,6 +688,12 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
           clearTimeout(catalogDbRefreshTimer);
         }
         catalogDbWatcher?.dispose();
+        if (notesFsChangeTimer) {
+          clearTimeout(notesFsChangeTimer);
+        }
+        if (configRefreshTimer) {
+          clearTimeout(configRefreshTimer);
+        }
       }
     },
     vscode.commands.registerCommand("agentResume.refresh", () => refresh(tree, true)),
@@ -1329,7 +1340,9 @@ async function refresh(tree: SessionTreeProvider, showToast: boolean): Promise<v
     refreshPendingToast = refreshPendingToast || showToast;
     return refreshInFlight;
   }
-  const run = (async (): Promise<void> => {
+  let run: Promise<void> | undefined;
+  run = (async (): Promise<void> => {
+  try {
   let currentShowToast = showToast;
   do {
   refreshPending = false;
@@ -1339,8 +1352,14 @@ async function refresh(tree: SessionTreeProvider, showToast: boolean): Promise<v
   const catalog = loadCatalogSettings(config);
 
   try {
-    const result = await syncCatalog(loadOptions, catalog);
-    lastCatalogSelfSyncAt = Date.now();
+    catalogSelfSyncInFlight += 1;
+    let result: Awaited<ReturnType<typeof syncCatalog>>;
+    try {
+      result = await syncCatalog(loadOptions, catalog);
+    } finally {
+      lastCatalogSelfSyncAt = Date.now();
+      catalogSelfSyncInFlight = Math.max(0, catalogSelfSyncInFlight - 1);
+    }
     const llmConfig = extensionContext ? await getLlmConfig(extensionContext) : undefined;
     await Promise.all([
       projectAliasStore?.reload(),
@@ -1394,15 +1413,14 @@ async function refresh(tree: SessionTreeProvider, showToast: boolean): Promise<v
   }
   currentShowToast = refreshPendingToast;
   } while (refreshPending);
-  })();
-  refreshInFlight = run;
-  try {
-    await run;
   } finally {
     if (refreshInFlight === run) {
       refreshInFlight = undefined;
     }
   }
+  })();
+  refreshInFlight = run;
+  await run;
 }
 
 let refreshAcpChatsInFlight: Promise<void> | undefined;
@@ -1415,32 +1433,33 @@ async function refreshAcpChats(acpTree: AcpChatTreeProvider, showToast: boolean)
     refreshAcpChatsPendingToast = refreshAcpChatsPendingToast || showToast;
     return refreshAcpChatsInFlight;
   }
-  const run = (async (): Promise<void> => {
-    let currentShowToast = showToast;
-    do {
-      refreshAcpChatsPending = false;
-      refreshAcpChatsPendingToast = false;
-      try {
-        const records = await loadAcpRecords(panelHomeFromConfig());
-        acpTree.setData(records);
-        if (currentShowToast) {
-          vscode.window.showInformationMessage(t("notification.loadedAcpChats", records.length));
+  let run: Promise<void> | undefined;
+  run = (async (): Promise<void> => {
+    try {
+      let currentShowToast = showToast;
+      do {
+        refreshAcpChatsPending = false;
+        refreshAcpChatsPendingToast = false;
+        try {
+          const records = await loadAcpRecords(panelHomeFromConfig());
+          acpTree.setData(records);
+          if (currentShowToast) {
+            vscode.window.showInformationMessage(t("notification.loadedAcpChats", records.length));
+          }
+        } catch (error) {
+          acpTree.setData([], [formatError(error)]);
+          vscode.window.showErrorMessage(t("notification.acpRefreshFailed", formatError(error)));
         }
-      } catch (error) {
-        acpTree.setData([], [formatError(error)]);
-        vscode.window.showErrorMessage(t("notification.acpRefreshFailed", formatError(error)));
+        currentShowToast = refreshAcpChatsPendingToast;
+      } while (refreshAcpChatsPending);
+    } finally {
+      if (refreshAcpChatsInFlight === run) {
+        refreshAcpChatsInFlight = undefined;
       }
-      currentShowToast = refreshAcpChatsPendingToast;
-    } while (refreshAcpChatsPending);
+    }
   })();
   refreshAcpChatsInFlight = run;
-  try {
-    await run;
-  } finally {
-    if (refreshAcpChatsInFlight === run) {
-      refreshAcpChatsInFlight = undefined;
-    }
-  }
+  await run;
 }
 
 function buildHistoryLoadOptions(
@@ -2362,6 +2381,8 @@ async function setProjectAliasCommand(
   }
   tree.refresh();
   acpTree.refresh();
+  gtdTree?.refresh();
+  notesTree?.refresh();
   await refreshSessionSearchPanel();
   await refreshSessionManagerPanel();
   vscode.window.showInformationMessage(

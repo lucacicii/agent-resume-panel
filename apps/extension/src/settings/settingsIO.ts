@@ -204,6 +204,19 @@ export async function applySettingsPatch(
     }
 
     const normalized = normalizeValue(field, value);
+    // Keep ~/.agent-resume-panel/settings.json in sync even when resetting an LLM
+    // field back to field.default while VS Code Global was previously unset (the
+    // displayed value may have come from settings.json via readLlmSettingWithPanelFallback).
+    if (key === "llm.baseUrl" && typeof normalized === "string") {
+      llmPanelPatch.baseUrl = normalized;
+    } else if (key === "llm.model" && typeof normalized === "string") {
+      llmPanelPatch.model = normalized;
+    } else if (key === "llm.outputLanguage" && typeof normalized === "string") {
+      llmPanelPatch.outputLanguage = normalized;
+    } else if (key === "llm.maxContextChars" && typeof normalized === "number") {
+      llmPanelPatch.maxContextChars = normalized;
+    }
+
     // Compare against the Global value (not effective config.get(), which may be shadowed
     // by a workspace override) before skipping a Global config.update IPC round-trip.
     const inspected = config.inspect<unknown>(key);
@@ -218,16 +231,6 @@ export async function applySettingsPatch(
       continue;
     }
     await config.update(key, normalized, vscode.ConfigurationTarget.Global);
-
-    if (key === "llm.baseUrl" && typeof normalized === "string") {
-      llmPanelPatch.baseUrl = normalized;
-    } else if (key === "llm.model" && typeof normalized === "string") {
-      llmPanelPatch.model = normalized;
-    } else if (key === "llm.outputLanguage" && typeof normalized === "string") {
-      llmPanelPatch.outputLanguage = normalized;
-    } else if (key === "llm.maxContextChars" && typeof normalized === "number") {
-      llmPanelPatch.maxContextChars = normalized;
-    }
   }
 
   // Keep ~/.agent-resume-panel/settings.json in sync.

@@ -76,6 +76,7 @@ interface FileIdentity {
 }
 interface CachedConnection extends FileIdentity {
   db: NodeDatabase;
+  walIdentity?: FileIdentity;
   timer?: ReturnType<typeof setTimeout>;
 }
 const rwConnections = new Map<string, CachedConnection>();
@@ -131,6 +132,10 @@ function refreshCachedIdentity(map: Map<string, CachedConnection>, resolved: str
     cached.ctimeNs = next.ctimeNs;
     cached.size = next.size;
   }
+  const walSt = statFileIdentity(`${resolved}-wal`);
+  if (walSt) {
+    cached.walIdentity = walSt;
+  }
   scheduleConnectionIdleClose(map, resolved, cached);
 }
 
@@ -151,25 +156,27 @@ function dropConnection(map: Map<string, CachedConnection>, resolved: string): v
 
 /**
  * Safely retire a cached RW handle after an external in-place overwrite of the
- * same inode (e.g. `cp backup/catalog.db catalog.db`). SQLite checkpoints any
- * uncheckpointed frames from the old WAL fd onto the main db inode during
- * close(), which would clobber the restored file; if close() mutates the file,
- * restore the pre-close snapshot and remove stale WAL/SHM sidecars.
+ * same inode whose WAL sidecar was externally removed (e.g. `rm -wal -shm && cp backup.db catalog.db`).
+ * Only called when `-wal` is confirmed absent on disk, so multi-process WAL
+ * checkpoints (where `-wal` remains intact) never trigger file snapshots or deletion.
  */
 function dropStaleReplacedConnection(
   map: Map<string, CachedConnection>,
   resolved: string,
   readonly: boolean,
-  currentSt: FileIdentity | undefined
+  currentSt: FileIdentity | undefined,
+  currentWalSt: FileIdentity | undefined
 ): void {
   const cached = map.get(resolved);
   if (!cached) return;
-  const inPlaceOverwrite =
+  const inPlaceRestoreAfterWalRemoval =
     !readonly &&
     Boolean(currentSt) &&
     cached.ino === currentSt!.ino &&
-    cached.dev === currentSt!.dev;
-  if (!inPlaceOverwrite) {
+    cached.dev === currentSt!.dev &&
+    cached.walIdentity !== undefined &&
+    currentWalSt === undefined;
+  if (!inPlaceRestoreAfterWalRemoval) {
     dropConnection(map, resolved);
     return;
   }
@@ -194,8 +201,9 @@ function dropStaleReplacedConnection(
 }
 
 function openNewConnection(resolved: string, readonly: boolean): NodeDatabase | null {
+  let db: NodeDatabase | null = null;
   try {
-    const db = readonly
+    db = readonly
       ? new NodeDatabaseSync!(resolved, { readOnly: true })
       : new NodeDatabaseSync!(resolved);
     db.exec(readonly
@@ -203,6 +211,11 @@ function openNewConnection(resolved: string, readonly: boolean): NodeDatabase | 
       : `PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -8000;`);
     return db;
   } catch {
+    try {
+      db?.close();
+    } catch {
+      // ignore close error
+    }
     return null;
   }
 }
@@ -223,14 +236,33 @@ function acquireConnection(resolved: string, readonly: boolean): NodeDatabase | 
     return cached.db;
   }
   if (cached) {
-    dropStaleReplacedConnection(map, resolved, readonly, st);
+    const currentWalSt = !readonly ? statFileIdentity(`${resolved}-wal`) : undefined;
+    const sameInode = Boolean(st) && cached.ino === st!.ino && cached.dev === st!.dev;
+    const walStillIntact =
+      !readonly &&
+      sameInode &&
+      currentWalSt !== undefined &&
+      (cached.walIdentity === undefined ||
+        (currentWalSt.ino === cached.walIdentity.ino && currentWalSt.dev === cached.walIdentity.dev));
+    if (walStillIntact && st) {
+      // Another SQLite process checkpointed WAL frames onto the same inode; SQLite
+      // observes those changes natively via -shm without dropping or overwriting anything.
+      cached.mtimeNs = st.mtimeNs;
+      cached.ctimeNs = st.ctimeNs;
+      cached.size = st.size;
+      cached.walIdentity = currentWalSt;
+      scheduleConnectionIdleClose(map, resolved, cached);
+      return cached.db;
+    }
+    dropStaleReplacedConnection(map, resolved, readonly, st, currentWalSt);
   }
 
   const db = openNewConnection(resolved, readonly);
   if (!db) return null;
   const identity = statFileIdentity(resolved) ?? st;
   if (identity) {
-    const entry: CachedConnection = { db, ...identity };
+    const walIdentity = !readonly ? statFileIdentity(`${resolved}-wal`) : undefined;
+    const entry: CachedConnection = { db, ...identity, walIdentity };
     scheduleConnectionIdleClose(map, resolved, entry);
     map.set(resolved, entry);
   }
@@ -339,7 +371,7 @@ function splitSqlStatements(sql: string): string[] {
     }
     if (ch === "/" && sql[i + 1] === "*") {
       blockComment = true;
-      current += ch;
+      current += ch + sql[++i];
       continue;
     }
     if (ch === ";") {

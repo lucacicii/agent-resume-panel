@@ -4,22 +4,6 @@ import { isNodeError } from "../jsonl";
 
 const DIR_WALK_CONCURRENCY = 16;
 
-async function runBounded<T>(items: readonly T[], worker: (item: T) => Promise<void>): Promise<void> {
-  if (items.length === 0) {
-    return;
-  }
-  let nextIndex = 0;
-  const count = Math.min(DIR_WALK_CONCURRENCY, items.length);
-  await Promise.all(
-    Array.from({ length: count }, async () => {
-      while (nextIndex < items.length) {
-        const idx = nextIndex++;
-        await worker(items[idx]);
-      }
-    })
-  );
-}
-
 async function readDirEntries(dir: string): Promise<import("node:fs").Dirent[] | undefined> {
   try {
     return await fs.readdir(dir, { withFileTypes: true });
@@ -31,28 +15,77 @@ async function readDirEntries(dir: string): Promise<import("node:fs").Dirent[] |
   }
 }
 
+/**
+ * Walk a directory tree with a single global concurrency bound across all depths
+ * so wide/deep trees never multiply concurrency (e.g. 16^depth) or hit EMFILE.
+ */
+async function walkTreeBounded(
+  root: string,
+  maxDepth: number,
+  onFile: (fullPath: string, name: string) => void
+): Promise<void> {
+  const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
+  let active = 0;
+  let firstError: unknown;
+
+  await new Promise<void>((resolve, reject) => {
+    const pump = (): void => {
+      if (firstError !== undefined) {
+        if (active === 0) {
+          reject(firstError);
+        }
+        return;
+      }
+      while (active < DIR_WALK_CONCURRENCY && queue.length > 0) {
+        const item = queue.pop()!;
+        if (item.depth > maxDepth) {
+          continue;
+        }
+        active++;
+        void readDirEntries(item.dir)
+          .then((entries) => {
+            if (firstError === undefined && entries) {
+              for (const entry of entries) {
+                const fullPath = path.join(item.dir, entry.name);
+                if (entry.isDirectory()) {
+                  if (item.depth + 1 <= maxDepth) {
+                    queue.push({ dir: fullPath, depth: item.depth + 1 });
+                  }
+                } else if (entry.isFile()) {
+                  onFile(fullPath, entry.name);
+                }
+              }
+            }
+          })
+          .catch((error) => {
+            if (firstError === undefined) {
+              firstError = error;
+            }
+          })
+          .finally(() => {
+            active--;
+            pump();
+          });
+      }
+      if (active === 0 && queue.length === 0) {
+        if (firstError !== undefined) {
+          reject(firstError);
+        } else {
+          resolve();
+        }
+      }
+    };
+    pump();
+  });
+}
+
 export async function listJsonlFiles(root: string): Promise<string[]> {
   const output: string[] = [];
-
-  async function visit(dir: string): Promise<void> {
-    const entries = await readDirEntries(dir);
-    if (!entries) {
-      return;
+  await walkTreeBounded(root, Number.POSITIVE_INFINITY, (fullPath, name) => {
+    if (name.endsWith(".jsonl")) {
+      output.push(fullPath);
     }
-    const subdirs: string[] = [];
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        subdirs.push(fullPath);
-      } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-        output.push(fullPath);
-      }
-    }
-    // Recurse with bounded concurrency to stay fast without risking EMFILE on huge trees.
-    await runBounded(subdirs, visit);
-  }
-
-  await visit(root);
+  });
   return output;
 }
 
@@ -62,28 +95,11 @@ export async function findFilesByName(
   maxDepth = 8
 ): Promise<string[]> {
   const output: string[] = [];
-
-  async function visit(dir: string, depth: number): Promise<void> {
-    if (depth > maxDepth) {
-      return;
+  await walkTreeBounded(root, maxDepth, (fullPath, name) => {
+    if (name === fileName) {
+      output.push(fullPath);
     }
-    const entries = await readDirEntries(dir);
-    if (!entries) {
-      return;
-    }
-    const subdirs: string[] = [];
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        subdirs.push(fullPath);
-      } else if (entry.isFile() && entry.name === fileName) {
-        output.push(fullPath);
-      }
-    }
-    await runBounded(subdirs, (sub) => visit(sub, depth + 1));
-  }
-
-  await visit(root, 0);
+  });
   return output;
 }
 
@@ -93,27 +109,10 @@ export async function findFilesBySuffix(
   maxDepth = 8
 ): Promise<string[]> {
   const output: string[] = [];
-
-  async function visit(dir: string, depth: number): Promise<void> {
-    if (depth > maxDepth) {
-      return;
+  await walkTreeBounded(root, maxDepth, (fullPath, name) => {
+    if (name.endsWith(nameSuffix)) {
+      output.push(fullPath);
     }
-    const entries = await readDirEntries(dir);
-    if (!entries) {
-      return;
-    }
-    const subdirs: string[] = [];
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        subdirs.push(fullPath);
-      } else if (entry.isFile() && entry.name.endsWith(nameSuffix)) {
-        output.push(fullPath);
-      }
-    }
-    await runBounded(subdirs, (sub) => visit(sub, depth + 1));
-  }
-
-  await visit(root, 0);
+  });
   return output;
 }

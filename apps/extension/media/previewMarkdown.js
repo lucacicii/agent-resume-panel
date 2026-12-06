@@ -102,15 +102,21 @@
     for (const node of textNodes) {
       const value = node.nodeValue || "";
       const lower = value.toLowerCase();
+      const stepLen = Math.max(1, lowerQuery.length);
       let index = lower.indexOf(lowerQuery);
 
       if (FIND_HIGHLIGHT_API_SUPPORTED) {
+        const maxOffset = value.length;
         while (index >= 0 && hits.length < FIND_MAX_HIGHLIGHT_RANGES) {
-          const range = document.createRange();
-          range.setStart(node, index);
-          range.setEnd(node, index + queryLen);
-          hits.push(range);
-          index = lower.indexOf(lowerQuery, index + queryLen);
+          const start = Math.min(index, maxOffset);
+          const end = Math.min(index + stepLen, maxOffset);
+          if (end > start) {
+            const range = document.createRange();
+            range.setStart(node, start);
+            range.setEnd(node, end);
+            hits.push(range);
+          }
+          index = lower.indexOf(lowerQuery, index + stepLen);
         }
         if (hits.length >= FIND_MAX_HIGHLIGHT_RANGES) return;
         continue;
@@ -127,10 +133,10 @@
         }
         const mark = document.createElement("mark");
         mark.className = "preview-find-hit";
-        mark.textContent = value.slice(index, index + queryLen);
+        mark.textContent = value.slice(index, index + stepLen);
         fragment.appendChild(mark);
         hits.push(mark);
-        cursor = index + queryLen;
+        cursor = index + stepLen;
         index = lower.indexOf(lowerQuery, cursor);
       }
       if (fragment !== null) {
@@ -175,10 +181,7 @@
           CSS.highlights.delete("ar-preview-find-active");
         }
         if (scroll && activeIndex >= 0 && hits[activeIndex]) {
-          const anchor = hits[activeIndex].startContainer.parentElement;
-          if (anchor) {
-            anchor.scrollIntoView({ block: "center", behavior: "smooth" });
-          }
+          scrollRangeIntoView(hits[activeIndex]);
         }
       } else {
         for (let i = 0; i < hits.length; i++) {
@@ -205,7 +208,47 @@
       if (nextBtn) nextBtn.disabled = hits.length === 0;
     }
 
+    function scrollRangeIntoView(range) {
+      const anchor = range.startContainer.parentElement;
+      const rect = typeof range.getBoundingClientRect === "function" ? range.getBoundingClientRect() : null;
+      if (rect && (rect.height > 0 || rect.width > 0) && anchor) {
+        let scroller = anchor;
+        while (scroller && scroller !== document.body && scroller !== document.documentElement) {
+          const style = typeof getComputedStyle === "function" ? getComputedStyle(scroller) : null;
+          const overflowY = style ? style.overflowY : "";
+          if ((overflowY === "auto" || overflowY === "scroll") && scroller.scrollHeight > scroller.clientHeight) {
+            const scrollerRect = scroller.getBoundingClientRect();
+            const targetTop =
+              scroller.scrollTop + (rect.top - scrollerRect.top) - (scroller.clientHeight - rect.height) / 2;
+            if (typeof scroller.scrollTo === "function") {
+              scroller.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+            } else {
+              scroller.scrollTop = Math.max(0, targetTop);
+            }
+            return;
+          }
+          scroller = scroller.parentElement;
+        }
+        const targetY = window.scrollY + rect.top - (window.innerHeight - rect.height) / 2;
+        if (typeof window.scrollTo === "function") {
+          window.scrollTo({ top: Math.max(0, targetY), behavior: "smooth" });
+          return;
+        }
+      }
+      if (anchor) {
+        anchor.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+    }
+
+    function cancelPendingFindDebounce() {
+      if (findDebounceTimer !== null) {
+        clearTimeout(findDebounceTimer);
+        findDebounceTimer = null;
+      }
+    }
+
     function refresh(scrollToFirst) {
+      cancelPendingFindDebounce();
       clearFindHighlights(containers);
       hits = [];
       activeIndex = -1;
@@ -248,6 +291,7 @@
     }
 
     function close() {
+      cancelPendingFindDebounce();
       if (!barEl) return;
       barEl.classList.add("hidden");
       updateToggleState();
@@ -280,13 +324,20 @@
     nextBtn?.addEventListener("click", () => step(1));
 
     inputEl?.addEventListener("input", () => {
-      clearTimeout(findDebounceTimer);
-      findDebounceTimer = setTimeout(() => refresh(true), FIND_INPUT_DEBOUNCE_MS);
+      cancelPendingFindDebounce();
+      findDebounceTimer = setTimeout(() => {
+        findDebounceTimer = null;
+        refresh(true);
+      }, FIND_INPUT_DEBOUNCE_MS);
     });
     inputEl?.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
-        step(event.shiftKey ? -1 : 1);
+        if (findDebounceTimer !== null) {
+          refresh(true);
+        } else {
+          step(event.shiftKey ? -1 : 1);
+        }
       } else if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();

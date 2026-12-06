@@ -339,6 +339,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
   private initialStateSent = false;
   private lastStaticJson = "";
   private lastActiveStatusJson: string | undefined;
+  private lastHerdrAvailable: boolean | undefined;
   private cachedProviderIcons:
     | { webview: vscode.Webview; value: ReturnType<typeof buildWebviewAgentIconMap> }
     | undefined;
@@ -374,6 +375,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     this.initialStateSent = false;
     this.lastStaticJson = "";
     this.lastActiveStatusJson = undefined;
+    this.lastHerdrAvailable = undefined;
     this.cachedProviderIcons = undefined;
   }
 
@@ -386,8 +388,21 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     if (!this.view) {
       return;
     }
+    if (this.postStateInFlight) {
+      // A full state rebuild is already in flight; retry shortly after it settles so we
+      // never patch against a stale cached tab snapshot.
+      this.scheduleStatusPatch(50);
+      return;
+    }
     if (!this.initialStateSent || !this.cachedSessionsTab || this.cachedGtdTab === undefined) {
       // The webview has no state to patch yet (fresh/reloaded view) — send a full state.
+      this.markTabsDirty(["sessions", "gtd"]);
+      void this.postState();
+      return;
+    }
+    const herdrAvailableNow = Boolean(getHerdrSessionTracker()?.isDaemonAvailable());
+    if (this.lastHerdrAvailable !== undefined && herdrAvailableNow !== this.lastHerdrAvailable) {
+      this.markTabsDirty(["sessions", "gtd"]);
       void this.postState();
       return;
     }
@@ -408,6 +423,8 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     };
     const patchSessionsByKey = new Map<string, PatchSessionEntry>();
     const patchProjects: Array<{ key: string; activeState: SidebarProjectDto["activeState"] }> = [];
+    const pendingSessionCommits: Array<() => void> = [];
+    const pendingProjectCommits: Array<() => void> = [];
     let needsFullState = false;
 
     const considerSession = (dto: SidebarSessionDto, showProjectName: boolean): void => {
@@ -496,23 +513,22 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         return;
       }
       patchSessionsByKey.set(key, entry);
-      // Mirror the merge into the cached payload so the baseline tracks the webview.
-      dto.runtimeStatus = next.runtimeStatus;
-      dto.description = next.description;
-      dto.tooltip = next.tooltip;
-      dto.gtdStatusLabel = next.gtdStatusLabel;
-      dto.hasNote = next.hasNote;
-      dto.canHandoff = next.canHandoff;
-      if (next.panelArchived) {
-        dto.panelArchived = true;
-      } else {
-        delete dto.panelArchived;
-      }
+      // Defer baseline mutation until the whole walk succeeds without falling back to full state.
+      pendingSessionCommits.push(() => {
+        dto.runtimeStatus = next.runtimeStatus;
+        dto.description = next.description;
+        dto.tooltip = next.tooltip;
+        dto.gtdStatusLabel = next.gtdStatusLabel;
+        dto.hasNote = next.hasNote;
+        dto.canHandoff = next.canHandoff;
+        if (next.panelArchived) {
+          dto.panelArchived = true;
+        } else {
+          delete dto.panelArchived;
+        }
+      });
     };
 
-    // The webview's applyStatusPatch reaches recent/current/favorites/archived sections and
-    // gtd buckets; the plain `projects` section is shaped {items,remaining} which the merge
-    // cannot walk, so changes there (or any activeState clearing to undefined) fall back to full state.
     const considerProject = (dto: SidebarProjectDto, patchable: boolean): void => {
       if (needsFullState) {
         return;
@@ -534,7 +550,9 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         return;
       }
       patchProjects.push({ key: dto.key, activeState: next });
-      dto.activeState = next;
+      pendingProjectCommits.push(() => {
+        dto.activeState = next;
+      });
     };
     const walkProjectDto = (dto: SidebarProjectDto | undefined, patchable: boolean): void => {
       if (!dto) {
@@ -542,7 +560,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       }
       considerProject(dto, patchable);
       for (const child of dto.childProjects ?? []) {
-        considerProject(child, patchable);
+        walkProjectDto(child, patchable);
       }
       for (const session of dto.sessions ?? []) {
         considerSession(session, false);
@@ -560,17 +578,15 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     }
     walkProjects(tab.currentProjects, true);
     walkProjects(tab.favorites, true);
-    walkProjects(tab.archived?.projects, true);
+    walkProjects(tab.projects?.items, true);
+    // Archived project rows do not render activeState; only walk their expanded sessions.
+    for (const archivedProject of tab.archived?.projects ?? []) {
+      for (const session of archivedProject.sessions ?? []) {
+        considerSession(session, false);
+      }
+    }
     for (const dto of tab.archived?.sessions ?? []) {
       considerSession(dto, true);
-    }
-    if (!needsFullState && tab.projects?.items?.length) {
-      for (const dto of tab.projects.items) {
-        considerProject(dto, false);
-        if (needsFullState) {
-          break;
-        }
-      }
     }
     if (!needsFullState) {
       for (const bucket of this.cachedGtdTab.buckets ?? []) {
@@ -589,12 +605,21 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     const activeStatusChanged = summaryJson !== this.lastActiveStatusJson;
 
     if (needsFullState) {
+      this.markTabsDirty(["sessions", "gtd"]);
       void this.postState();
       return;
     }
     if (patchSessions.length === 0 && patchProjects.length === 0 && !activeStatusChanged) {
       // Nothing visible actually changed — skip the IPC round-trip entirely.
       return;
+    }
+
+    // Commit cached baseline mutations only now that we are definitely sending the patch.
+    for (const commit of pendingSessionCommits) {
+      commit();
+    }
+    for (const commit of pendingProjectCommits) {
+      commit();
     }
 
     if (activeStatusChanged && this.view) {
@@ -632,20 +657,24 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       }
       return this.postStateInFlight;
     }
-    this.postStateInFlight = (async () => {
-      await this.runPostState(extra);
-      while (this.postQueued) {
-        this.postQueued = false;
-        const collapseAll = this.queuedCollapseAll;
-        this.queuedCollapseAll = false;
-        await this.runPostState(collapseAll ? { collapseAll: true } : undefined);
+    let run: Promise<void> | undefined;
+    run = (async () => {
+      try {
+        await this.runPostState(extra);
+        while (this.postQueued) {
+          this.postQueued = false;
+          const collapseAll = this.queuedCollapseAll;
+          this.queuedCollapseAll = false;
+          await this.runPostState(collapseAll ? { collapseAll: true } : undefined);
+        }
+      } finally {
+        if (this.postStateInFlight === run) {
+          this.postStateInFlight = undefined;
+        }
       }
     })();
-    try {
-      await this.postStateInFlight;
-    } finally {
-      this.postStateInFlight = undefined;
-    }
+    this.postStateInFlight = run;
+    await run;
   }
 
   private async runPostState(extra?: { collapseAll?: boolean }): Promise<void> {
@@ -655,15 +684,15 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     const measure = process.env.AGENT_RESUME_MEASURE_IPC === "1";
     const startedAt = measure ? Date.now() : 0;
 
-    // Session/project/note caches are NOT cleared here: they are keyed by stable ids,
-    // overwritten by the next build, and postStatusPatch() needs the session objects of
-    // the last posted payload.
-
     const [sessionsTab, gtdTab] = await Promise.all([
       this.getCachedSessionsTab(),
       this.getCachedGtdTab()
     ]);
+    if (!this.view) {
+      return;
+    }
     const notesTab = this.getCachedNotesTab();
+    this.pruneStaleCaches(sessionsTab, gtdTab, notesTab);
 
     // uiStrings/providerIcons/menuConfig only ship on the initial state for a view and
     // when locale/menu settings actually changed; the webview keeps the previous values
@@ -677,6 +706,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     this.lastStaticJson = staticJson;
 
     const tracker = getHerdrSessionTracker();
+    const herdrAvailable = Boolean(tracker?.isDaemonAvailable());
     const activeSummary = this.deps.statusService?.getSummary();
     if (activeSummary && activeSummary.attentionCount > 0) {
       this.view.badge = {
@@ -704,7 +734,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         description: this.deps.currentProjectFilter.getDescriptionLabel() ?? ""
       },
       capabilities: {
-        herdrAvailable: Boolean(tracker?.isDaemonAvailable()),
+        herdrAvailable,
         codexIdePanelEnabled: isCodexIdePanelResumeAvailable()
       },
       mcpPromo: {
@@ -715,12 +745,92 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       notesTab
     };
     this.lastActiveStatusJson = activeSummary ? JSON.stringify(activeSummary) : undefined;
+    this.lastHerdrAvailable = herdrAvailable;
     this.initialStateSent = true;
     await this.view.webview.postMessage(message);
     if (measure) {
       const elapsed = Date.now() - startedAt;
       const bytes = JSON.stringify(message).length;
       console.log(`[arp-perf] state bytes=${bytes} statics=${includeStatics ? "included" : "omitted"} ms=${elapsed}`);
+    }
+  }
+
+  /**
+   * Drop entries from session/project/note/folder caches that are no longer referenced by
+   * any of the three cached tabs so caches stay bounded and deleted records don't linger.
+   */
+  private pruneStaleCaches(
+    sessionsTab: Awaited<ReturnType<SidebarWebviewProvider["buildSessionsTab"]>>,
+    gtdTab: Awaited<ReturnType<SidebarWebviewProvider["buildGtdTab"]>>,
+    notesTab: ReturnType<SidebarWebviewProvider["buildNotesTab"]>
+  ): void {
+    const liveSessionKeys = new Set<string>();
+    const liveProjectKeys = new Set<string>();
+    const liveNoteIds = new Set<string>();
+    const liveFolderDirs = new Set<string>();
+
+    const visitProject = (dto: SidebarProjectDto): void => {
+      liveProjectKeys.add(dto.key);
+      for (const s of dto.sessions ?? []) {
+        liveSessionKeys.add(`${s.provider}:${s.id}`);
+      }
+      for (const child of dto.childProjects ?? []) {
+        visitProject(child);
+      }
+    };
+
+    for (const s of sessionsTab.recent?.items ?? []) {
+      liveSessionKeys.add(`${s.provider}:${s.id}`);
+    }
+    for (const p of sessionsTab.currentProjects ?? []) visitProject(p);
+    for (const p of sessionsTab.favorites ?? []) visitProject(p);
+    for (const p of sessionsTab.projects?.items ?? []) visitProject(p);
+    for (const p of sessionsTab.archived?.projects ?? []) visitProject(p);
+    for (const s of sessionsTab.archived?.sessions ?? []) {
+      liveSessionKeys.add(`${s.provider}:${s.id}`);
+    }
+
+    for (const bucket of gtdTab.buckets ?? []) {
+      for (const item of bucket.items ?? []) {
+        if (item.kind === "session") {
+          liveSessionKeys.add(`${item.session.provider}:${item.session.id}`);
+        } else if (item.kind === "note") {
+          liveNoteIds.add(item.note.noteId);
+        }
+      }
+    }
+
+    const visitFolder = (folder: SidebarNoteFolderDto): void => {
+      liveFolderDirs.add(folder.relDir);
+      for (const note of folder.notes ?? []) liveNoteIds.add(note.noteId);
+      for (const child of folder.folders ?? []) visitFolder(child);
+    };
+    const visitOwnerGroup = (group: { relDir?: string; notes?: SidebarNoteDto[]; folders?: SidebarNoteFolderDto[] }): void => {
+      if (group.relDir) liveFolderDirs.add(group.relDir);
+      for (const note of group.notes ?? []) liveNoteIds.add(note.noteId);
+      for (const folder of group.folders ?? []) visitFolder(folder);
+    };
+
+    for (const note of notesTab.libraryNotes ?? []) liveNoteIds.add(note.noteId);
+    for (const folder of notesTab.libraryFolders ?? []) visitFolder(folder);
+    for (const grp of notesTab.projectGroups ?? []) visitOwnerGroup(grp);
+    for (const grp of notesTab.sessionGroups ?? []) visitOwnerGroup(grp);
+    for (const grp of notesTab.archived?.projects ?? []) visitOwnerGroup(grp);
+    for (const grp of notesTab.archived?.sessions ?? []) visitOwnerGroup(grp);
+    for (const folder of notesTab.archived?.folders ?? []) visitFolder(folder);
+    for (const note of notesTab.archived?.notes ?? []) liveNoteIds.add(note.noteId);
+
+    for (const key of this.sessionCache.keys()) {
+      if (!liveSessionKeys.has(key)) this.sessionCache.delete(key);
+    }
+    for (const key of this.projectCache.keys()) {
+      if (!liveProjectKeys.has(key)) this.projectCache.delete(key);
+    }
+    for (const key of this.noteCache.keys()) {
+      if (!liveNoteIds.has(key)) this.noteCache.delete(key);
+    }
+    for (const key of this.noteFolderCache.keys()) {
+      if (!liveFolderDirs.has(key)) this.noteFolderCache.delete(key);
     }
   }
 
@@ -757,6 +867,14 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     webviewView.onDidDispose(() => {
       if (this.view === webviewView) {
         this.view = undefined;
+        if (this.pendingPostTimer) {
+          clearTimeout(this.pendingPostTimer);
+          this.pendingPostTimer = undefined;
+        }
+        if (this.statusPatchTimer) {
+          clearTimeout(this.statusPatchTimer);
+          this.statusPatchTimer = undefined;
+        }
       }
     });
   }
@@ -830,6 +948,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
           }
           await this.deps.context.workspaceState.update(EXPANDED_PROJECTS_KEY, [...this.expandedProjects]);
         }
+        this.markTabsDirty(["sessions"]);
         await this.postState();
         return;
       }
@@ -844,6 +963,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
           this.expandedGtdStatuses.delete(message.status);
         }
         await this.deps.context.workspaceState.update(EXPANDED_GTD_KEY, [...this.expandedGtdStatuses]);
+        this.markTabsDirty(["gtd"]);
         await this.postState();
         return;
       }
@@ -870,6 +990,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
           ),
           this.deps.context.workspaceState.update(EXPANDED_GTD_KEY, [])
         ]);
+        this.markTabsDirty(["sessions", "gtd"]);
         await this.postState({ collapseAll: true });
         return;
 

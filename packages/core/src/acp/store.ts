@@ -87,7 +87,11 @@ export async function insertAcpSessionRecord<T extends AcpSessionStoreRecord>(
 
     if (lines.length <= Math.max(byId.size * 4, ACP_SESSIONS_COMPACT_MIN_LINES)) {
       await ensureAcpStoreDirs(panelHome);
-      await fs.appendFile(filePath, `${JSON.stringify(record)}\n`, "utf8");
+      const prefix = raw.length > 0 && !raw.endsWith("\n") ? "\n" : "";
+      await fs.appendFile(filePath, `${prefix}${JSON.stringify(record)}\n`, {
+        encoding: "utf8",
+        mode: 0o600
+      });
       return;
     }
 

@@ -34,7 +34,8 @@ const metrics = {
 };
 let domDirty = false;
 let fakeNow = 10_000; // virtual ms — matches real performance.now() magnitudes
-const rafQueue = [];
+let nextRafId = 1;
+const rafQueue = new Map();
 const ioInstances = [];
 const allElements = new Set();
 
@@ -605,9 +606,9 @@ function makeDocument({ autoCreateIds = true } = {}) {
 function flushFrames(count = 1) {
   for (let i = 0; i < count; i++) {
     fakeNow += 16;
-    const q = [...rafQueue];
-    rafQueue.length = 0;
-    for (const cb of q) cb(fakeNow);
+    const entries = [...rafQueue.values()];
+    rafQueue.clear();
+    for (const cb of entries) cb(fakeNow);
   }
 }
 
@@ -645,12 +646,12 @@ function runModule(file, extraContext = {}) {
   const context = {
     performance: { now: () => fakeNow },
     requestAnimationFrame(cb) {
-      rafQueue.push(cb);
-      return rafQueue.length;
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
     },
     cancelAnimationFrame(id) {
-      const i = id - 1;
-      if (i >= 0 && i < rafQueue.length) rafQueue.splice(i, 1);
+      rafQueue.delete(id);
     },
     IntersectionObserver: FakeIntersectionObserver,
     MutationObserver: FakeMutationObserver,
@@ -952,13 +953,40 @@ function runSidebarBench() {
   record("sidebar capabilities change: chrome re-rendered", chromeDelta.innerHTMLSets + chromeDelta.createElement, "ops", () => {
     assert.ok(chromeDelta.innerHTMLSets + chromeDelta.createElement > 0, "capabilities change must re-render chrome");
   });
+
+  // Regression: statusPatch with empty sessions:[] must still apply activeStatus & projects updates,
+  // and sessions inside sessionsTab.projects.items must also receive statusPatch updates.
+  const statusBar = doc.getElementById("active-status-bar");
+  send({
+    type: "statusPatch",
+    sessions: [],
+    activeStatus: {
+      summary: { needsInput: 1, error: 0, working: 1, done: 0, idle: 0, totalActive: 2, attentionCount: 1 }
+    },
+    projects: [{ key: "p1", activeState: "working" }]
+  });
+  const p1RowAfter = tree.children.find((c) => c.dataset && c.dataset.key === "proj:top:p1");
+  const p1HasDot = Boolean(p1RowAfter && p1RowAfter.querySelector(".status-dot.working"));
+  record("sidebar empty-sessions statusPatch applies activeStatus + projects", p1HasDot ? "applied" : "dropped", "state", () => {
+    assert.ok(p1HasDot, "project p1 activeState must update even when patch.sessions is empty");
+    assert.ok(statusBar && !statusBar.className.includes("hidden"), "active status bar must update when patch.sessions is empty");
+  });
+  send({
+    type: "statusPatch",
+    sessions: [{ provider: "agy", id: "s0", runtimeStatus: { source: "herdr", state: "needs_input", detail: "needs input" } }]
+  });
+  const p1SessionRow = tree.children.find((c) => c.dataset && c.dataset.key === "sess:top:p1:agy:s0");
+  const p1SessionNeedsInput = Boolean(p1SessionRow && p1SessionRow.querySelector(".status-dot.needs_input"));
+  record("sidebar statusPatch updates sessions inside projects.items", p1SessionNeedsInput ? "updated" : "stale", "state", () => {
+    assert.ok(p1SessionNeedsInput, "session nested under projects.items must receive statusPatch");
+  });
 }
 
 // ---------------------------------------------------------------------------
 // 2. acpChat.js — streaming 50KB in 200 chunks + 1000-message history
 // ---------------------------------------------------------------------------
 
-function runAcpChatBench() {
+async function runAcpChatBench() {
   const doc = makeDocument();
   const winListeners = new Map();
   let webState = {};
@@ -1101,14 +1129,13 @@ function runAcpChatBench() {
       guard++;
     }
   };
-  const tDrainPromise = drainOlder().then(() => {
-    record("history older chunks: final node count", messagesInner.children.length, "nodes", () =>
-      assert.ok(messagesInner.children.length >= 1000, "all messages must eventually render")
-    );
-    record("history older chunks: sentinel-triggered passes", guard, "triggers");
-    record("history older chunks: forced reflows during drain", metrics.forcedReflow - reflowAtStart, "reads");
-    reflowAtStart = metrics.forcedReflow;
-  });
+  await drainOlder();
+  record("history older chunks: final node count", messagesInner.children.length, "nodes", () =>
+    assert.ok(messagesInner.children.length >= 1000, "all messages must eventually render")
+  );
+  record("history older chunks: sentinel-triggered passes", guard, "triggers");
+  record("history older chunks: forced reflows during drain", metrics.forcedReflow - reflowAtStart, "reads");
+  reflowAtStart = metrics.forcedReflow;
 
   // Legacy history model: per-message row build + parse + scroll read (old code path costs)
   resetMetrics();
@@ -1147,8 +1174,6 @@ function runAcpChatBench() {
     assert.equal(coalText1, "Hello world!", "two deltas in one rAF must coalesce instead of dropping the first");
     assert.equal(coalText2, "Rewritten answer", "explicit full text overwrite must replace rather than append");
   });
-
-  return tDrainPromise;
 }
 
 // ---------------------------------------------------------------------------
@@ -1177,6 +1202,7 @@ async function runSearchBench() {
   const doc = makeDocument();
   let webState = {};
   const { win, winListeners } = makeSharedWindow(doc);
+  const postedQueries = [];
   // previewMarkdown.js first: registers window.AgentResumePreviewMarkdown/Find
   runModule("previewMarkdown.js", { document: doc, window: win });
   runModule("sessionSearch.js", {
@@ -1187,7 +1213,9 @@ async function runSearchBench() {
       setState: (n) => {
         webState = n;
       },
-      postMessage: () => {}
+      postMessage: (m) => {
+        if (m && m.type === "queryPage") postedQueries.push(m);
+      }
     }),
     setTimeout,
     clearTimeout,
@@ -1215,8 +1243,9 @@ async function runSearchBench() {
     projectName: "proj",
     matchSource: "title"
   });
-  const page = (items, append = false) => ({
+  const page = (items, requestId, append = false) => ({
     type: "pageResult",
+    requestId,
     column: "all",
     append,
     sessions: { items, total: items.length, hasMore: false },
@@ -1227,38 +1256,36 @@ async function runSearchBench() {
     usingFallback: false
   });
 
-  // Query alpha in flight, then query beta: the alpha response must be dropped.
+  // Query alpha in flight, then query beta: out-of-order (beta first, then stale alpha) must keep beta!
   searchInput.value = "alpha";
   searchInput.dispatchEvent("input");
-  await sleep(150); // debounce 120ms -> request A
+  await sleep(160); // debounce 120ms -> request A
+  const reqA = postedQueries[postedQueries.length - 1];
   searchInput.value = "beta";
   searchInput.dispatchEvent("input");
-  await sleep(150); // request B; queue = [A, B]
+  await sleep(160); // request B
+  const reqB = postedQueries[postedQueries.length - 1];
 
-  dispatch(page([mkItem("s1", "alpha one"), mkItem("s2", "alpha two")]));
-  record("search stale response: dropped (0 cards)", cards().length, "cards", () => {
-    assert.equal(cards().length, 0, "superseded response must not render");
+  // Deliver B first, then stale A (out of order)
+  dispatch(page([mkItem("s1", "beta one"), mkItem("s2", "beta two"), mkItem("s3", "beta three")], reqB.requestId));
+  const betaCards = cards();
+  record("search current response (out-of-order first): rendered", betaCards.length, "cards", () => {
+    assert.equal(betaCards.length, 3, "current response must render even when it arrives before an older slow query");
   });
 
-  dispatch(page([mkItem("s1", "beta one"), mkItem("s2", "beta two"), mkItem("s3", "beta three")]));
-  const betaCards = cards();
-  record("search current response: rendered", betaCards.length, "cards", () => {
-    assert.equal(betaCards.length, 3, "current response renders");
+  dispatch(page([mkItem("s1", "alpha one"), mkItem("s2", "alpha two")], reqA.requestId));
+  record("search stale response (out-of-order late): dropped", cards().length, "cards", () => {
+    assert.equal(cards().length, 3, "late superseded response must not overwrite newer results");
   });
 
   // Same query, one item changed: unchanged cards must be reused by identity.
   searchInput.dispatchEvent("input");
-  await sleep(150); // re-request same key
+  await sleep(160); // re-request same key
+  const reqC = postedQueries[postedQueries.length - 1];
   const changedItems = [mkItem("s1", "beta one"), mkItem("s2", "BETA TWO CHANGED"), mkItem("s3", "beta three")];
-  dispatch(page(changedItems));
+  dispatch(page(changedItems, reqC.requestId));
   const afterCards = cards();
   let reused = 0;
-  for (let i = 0; i < betaCards.length; i++) {
-    const before = betaCards.find((c) => c.dataset.rowKey === afterCards[i].dataset.rowKey);
-    const beforeOrig = [...list.children].find((c) => c.dataset.rowKey === afterCards[i].dataset.rowKey);
-    void before;
-    void beforeOrig;
-  }
   const byKeyBefore = new Map(betaCards.map((c) => [c.dataset.rowKey, c]));
   for (const c of afterCards) if (byKeyBefore.get(c.dataset.rowKey) === c) reused++;
   record("search update: cards reused", `${reused}/${afterCards.length}`, "nodes", () =>

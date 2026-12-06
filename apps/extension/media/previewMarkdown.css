@@ -356,5 +356,5 @@ mark.preview-find-hit.active {
 ::highlight(ar-preview-find-active) {
   background: var(--vscode-editor-findMatchBackground, #ea5c00);
   color: var(--vscode-editor-background, #ffffff);
-  outline: 1px solid var(--vscode-editor-findMatchBorder, #ff9d00);
+  text-decoration: underline solid var(--vscode-editor-findMatchBorder, #ff9d00);
 }

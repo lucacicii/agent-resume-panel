@@ -62,6 +62,12 @@
     "vscode"
   ],
   "activationEvents": [
+    "onStartupFinished",
+    "onWebviewPanel:agentResume.settings",
+    "onWebviewPanel:agentResume.sessionManager",
+    "onWebviewPanel:agentResume.searchSessions",
+    "onWebviewPanel:agentResume.sessionPreview",
+    "onWebviewPanel:agentResume.acpChatPanel",
     "onView:agentResume.panel",
     "onView:agentResume.sessions",
     "onView:agentResume.acpChats",
@@ -109,7 +115,7 @@
   ],
   "main": "./out/extension.js",
   "scripts": {
-    "compile": "node ../../scripts/run-tsc.mjs --cwd . -p ./ && node scripts/copy-mcp-bundle.mjs && node scripts/copy-acp-host-bundle.mjs && node scripts/build-extension.mjs --minify",
+    "compile": "node ../../scripts/run-tsc.mjs --cwd . -p ./ && node scripts/copy-mcp-bundle.mjs && node scripts/copy-acp-host-bundle.mjs && node scripts/build-extension.mjs --minify --sourcemap",
     "watch": "node ../../scripts/run-tsc.mjs --cwd . -p ./ -w",
     "package": "pnpm run compile && node scripts/package.mjs",
     "install:local": "pnpm run package && node scripts/install-local.mjs",

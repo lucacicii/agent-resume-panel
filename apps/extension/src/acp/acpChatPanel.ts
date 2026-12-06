@@ -238,6 +238,8 @@ export class AcpChatPanel {
   }
 
   dispose(): void {
+    this.resetDeltaBuffer();
+    this.relayDeltaTextById.clear();
     this.abortController?.abort();
     this.statusTrackerSub?.dispose();
     this.statusTrackerSub = undefined;
@@ -1195,10 +1197,12 @@ export class AcpChatPanel {
 
     this.isRunning = true;
     this.cancelledByUser = false;
+    this.resetDeltaBuffer();
     this.abortController = new AbortController();
     this.turnAssistantId = crypto.randomUUID();
     this.turnPlanMessageId = undefined;
     this.streamingAssistantId = undefined;
+    this.streamingAssistantMessage = undefined;
     this.streamingText = "";
     this.streamingThinking = "";
     this.statusTracker?.setTurnStarted(this.record.id);
@@ -1256,6 +1260,9 @@ export class AcpChatPanel {
       this.statusTracker?.setError(this.record.id, errorText);
       this.post({ type: "error", message: errorText });
     } finally {
+      this.resetDeltaBuffer();
+      this.streamingAssistantId = undefined;
+      this.streamingAssistantMessage = undefined;
       this.isRunning = false;
       this.abortController = undefined;
       this.turnPlanMessageId = undefined;
@@ -1365,6 +1372,7 @@ export class AcpChatPanel {
         const graceful = this.hostClosingGracefully;
         this.hostClient = undefined;
         this.hostClosingGracefully = false;
+        this.relayDeltaTextById.clear();
         this.isRunning = false;
         this.isConnecting = false;
         this.dismissActivePermissionQuickPick();
@@ -1651,6 +1659,7 @@ export class AcpChatPanel {
   }
 
   private postHistory(): void {
+    this.relayDeltaTextById.clear();
     this.post({
       type: "history",
       messages: this.messages.map((entry) => this.enrichMessageForWebview(entry))

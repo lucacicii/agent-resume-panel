@@ -275,7 +275,7 @@ test("persistent sqlite connection detects in-place backup restore (same inode) 
 test("incremental JSONL cache copies carry/boundary out of large read buffers (no ArrayBuffer pinning)", async () => {
   const dir = await makeTmpDir();
   try {
-    const extractUrl = pathToFileURL(path.resolve(path.dirname(new URL(import.meta.url).pathname), "../dist/search/extract.js")).href;
+    const extractUrl = new URL("../dist/search/extract.js", import.meta.url).href;
     // Create 3 x ~6MB JSONL files (18MB total) with trailing partial lines.
     const files = [];
     for (let f = 0; f < 3; f++) {
@@ -309,6 +309,66 @@ test("incremental JSONL cache copies carry/boundary out of large read buffers (n
       arrayBuffers < 4 * 1024 * 1024,
       `expected detached small carry/boundary buffers (<4MB), got ${(arrayBuffers / 1024 / 1024).toFixed(2)}MB`
     );
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("persistent sqlite connection preserves concurrent multi-process WAL writes after checkpoint", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = await makeTmpDir();
+  const dbPath = path.join(dir, "catalog.db");
+  try {
+    // Process A opens persistent RW handle via sqlite.ts
+    await runSqlite(dbPath, "CREATE TABLE items (id TEXT PRIMARY KEY); INSERT INTO items VALUES ('a1');");
+
+    // Process B writes, checkpoints onto the same inode, then commits another tx to -wal
+    const dbB = new DatabaseSync(dbPath);
+    dbB.exec("PRAGMA journal_mode = WAL;");
+    dbB.exec("INSERT INTO items VALUES ('b_checkpointed');");
+    dbB.exec("PRAGMA wal_checkpoint(PASSIVE);");
+    dbB.exec("INSERT INTO items VALUES ('b_in_wal');");
+    dbB.close();
+
+    // Process A queries within the idle window: must preserve b_in_wal and never clobber -wal
+    const rows = await runSqliteJson(dbPath, "SELECT id FROM items ORDER BY id;");
+    assert.deepEqual(rows.map((r) => r.id), ["a1", "b_checkpointed", "b_in_wal"]);
+  } finally {
+    closeSqliteConnections(dbPath);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("partial-line append keeps boundary guard intact so subsequent grown rewrite is detected", async () => {
+  const dir = await makeTmpDir();
+  const file = path.join(dir, "partial-rewrite.jsonl");
+  try {
+    const initial = [
+      claudeLine("user", "original turn one", "2026-01-01T00:00:01Z"),
+      claudeLine("assistant", "original reply one", "2026-01-01T00:00:02Z")
+    ].join("\n") + "\n";
+    await fs.writeFile(file, initial, "utf8");
+    const first = await extractJsonlTurnArtifacts([file], "claude", 512_000);
+    assert.equal(first.turnCount, 2);
+
+    // Append an incomplete partial line (consumed === 0): must NOT wipe cached boundary.
+    await fs.appendFile(file, '{"type":"user","partial":', "utf8");
+    const afterPartial = await extractJsonlTurnArtifacts([file], "claude", 512_000);
+    assert.equal(afterPartial.turnCount, 2);
+
+    // Rewrite the whole file so it grows beyond the previous size with completely new content.
+    const rewritten = [
+      claudeLine("user", "brand new rewritten question alpha", "2026-01-02T00:00:01Z"),
+      claudeLine("assistant", "brand new rewritten answer beta", "2026-01-02T00:00:02Z"),
+      claudeLine("user", "brand new third turn gamma", "2026-01-02T00:00:03Z")
+    ].join("\n") + "\n";
+    assert.ok(rewritten.length > (await fs.stat(file)).size);
+    await fs.writeFile(file, rewritten, "utf8");
+
+    const afterRewrite = await extractJsonlTurnArtifacts([file], "claude", 512_000);
+    assert.equal(afterRewrite.turnCount, 3);
+    assert.ok(!afterRewrite.body.includes("original turn one"), "stale pre-rewrite body must not leak");
+    assert.ok(afterRewrite.body.includes("brand new rewritten question alpha"));
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

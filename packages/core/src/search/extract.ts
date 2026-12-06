@@ -462,6 +462,61 @@ function touchIncrementalEntry(key: string, entry: IncrementalEntry): void {
   incrementalCache.set(key, entry);
 }
 
+function setIncrementalEntry(key: string, entry: IncrementalEntry): void {
+  const prev = incrementalCache.get(key);
+  if (prev) {
+    incrementalBodyTotal -= prev.body.length;
+    incrementalCache.delete(key);
+  }
+  incrementalBodyTotal += entry.body.length;
+  incrementalCache.set(key, entry);
+  evictIncrementalEntries();
+}
+
+function deleteIncrementalEntry(key: string): void {
+  const prev = incrementalCache.get(key);
+  if (prev) {
+    incrementalBodyTotal -= prev.body.length;
+    incrementalCache.delete(key);
+  }
+}
+
+async function readExactBytes(
+  handle: fs.FileHandle,
+  start: number,
+  length: number
+): Promise<Buffer> {
+  if (length <= 0) {
+    return Buffer.alloc(0);
+  }
+  const buffer = Buffer.alloc(length);
+  let totalRead = 0;
+  while (totalRead < length) {
+    const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, start + totalRead);
+    if (bytesRead <= 0) {
+      break;
+    }
+    totalRead += bytesRead;
+  }
+  return totalRead === length ? buffer : buffer.subarray(0, totalRead);
+}
+
+function mergeBoundary(prevBoundary: Buffer, chunk: Buffer, consumed: number): Buffer {
+  if (consumed <= 0) {
+    return prevBoundary;
+  }
+  if (consumed >= BOUNDARY_BYTES) {
+    return Buffer.from(chunk.subarray(consumed - BOUNDARY_BYTES, consumed));
+  }
+  const tail = chunk.subarray(0, consumed);
+  if (prevBoundary.length === 0) {
+    return Buffer.from(tail);
+  }
+  const keepPrev = Math.max(0, BOUNDARY_BYTES - consumed);
+  const prevSlice = prevBoundary.subarray(Math.max(0, prevBoundary.length - keepPrev));
+  return Buffer.concat([prevSlice, tail]);
+}
+
 function evictIncrementalEntries(): void {
   while (
     incrementalCache.size > INCREMENTAL_MAX_ENTRIES ||
@@ -527,22 +582,23 @@ export async function extractJsonlTurnArtifacts(
         // Bytes before the resume offset changed: the file was rewritten, not appended.
         throw new Error("boundary mismatch");
       }
-      const appended = await readAppendedLines(filePath, cached.offset, cached.carry);
+      const appended = await readAppendedLines(filePath, cached.offset, cached.carry, cached.boundary);
       if (appended) {
-        incrementalBodyTotal -= cached.body.length;
+        const prevLen = cached.body.length;
         applyTurnLines(
           cached,
           provider,
           appended.lines
         );
-        incrementalBodyTotal += cached.body.length;
-        cached.mtimeMs = st.mtimeMs;
-        cached.size = st.size;
+        if (incrementalCache.get(key) === cached) {
+          incrementalBodyTotal += cached.body.length - prevLen;
+        }
+        cached.mtimeMs = appended.mtimeMs;
+        cached.size = appended.size;
         cached.offset = appended.nextOffset;
         cached.carry = appended.carry;
         cached.boundary = appended.boundary;
-        touchIncrementalEntry(key, cached);
-        evictIncrementalEntries();
+        setIncrementalEntry(key, cached);
         return {
           body: cached.body,
           lastAssistantSnippet: cached.lastAssistantSnippet,
@@ -571,17 +627,15 @@ export async function extractJsonlTurnArtifacts(
   const consumed = await readAndApplyRange(filePath, fresh);
   if (!consumed) {
     // Unreadable file: contribute nothing and do not poison the cache.
-    incrementalCache.delete(key);
+    deleteIncrementalEntry(key);
     return { body: "", lastAssistantSnippet: "", turnCount: 0, createdAtMs: 0 };
   }
   fresh.offset = consumed.nextOffset;
   fresh.carry = consumed.carry;
   fresh.boundary = consumed.boundary;
-  fresh.mtimeMs = st.mtimeMs;
-  fresh.size = st.size;
-  incrementalBodyTotal += fresh.body.length;
-  touchIncrementalEntry(key, fresh);
-  evictIncrementalEntries();
+  fresh.mtimeMs = consumed.mtimeMs;
+  fresh.size = consumed.size;
+  setIncrementalEntry(key, fresh);
   return {
     body: fresh.body,
     lastAssistantSnippet: fresh.lastAssistantSnippet,
@@ -645,29 +699,37 @@ function finalizeChunk(
 async function readAndApplyRange(
   filePath: string,
   entry: IncrementalEntry
-): Promise<{ nextOffset: number; carry: Buffer; boundary: Buffer } | undefined> {
+): Promise<{ nextOffset: number; carry: Buffer; boundary: Buffer; size: number; mtimeMs: number } | undefined> {
   let handle: fs.FileHandle | undefined;
   try {
     handle = await fs.open(filePath, "r");
+    const handleStat = await handle.stat();
     // entry.carry holds file bytes [offset, offset+carry.length); resume after them.
     const start = entry.offset + entry.carry.length;
-    const length = Math.max(0, entry.size - start);
+    const length = Math.max(0, handleStat.size - start);
     if (length === 0) {
-      return { nextOffset: entry.offset, carry: entry.carry, boundary: entry.boundary };
+      return {
+        nextOffset: entry.offset,
+        carry: entry.carry,
+        boundary: entry.boundary,
+        size: handleStat.size,
+        mtimeMs: handleStat.mtimeMs
+      };
     }
-    const buffer = Buffer.alloc(length);
-    const { bytesRead } = await handle.read(buffer, 0, length, start);
+    const readBuf = await readExactBytes(handle, start, length);
     const chunk = entry.carry.length
-      ? Buffer.concat([entry.carry, buffer.subarray(0, bytesRead)])
-      : buffer.subarray(0, bytesRead);
+      ? Buffer.concat([entry.carry, readBuf])
+      : readBuf;
     const result = finalizeChunk(entry.offset, chunk);
     applyTurnLines(entry, entry.provider, result.lines);
     const consumed = result.nextOffset - entry.offset;
-    const boundarySlice = chunk.subarray(Math.max(0, consumed - BOUNDARY_BYTES), consumed);
+    const actualSize = start + readBuf.length;
     return {
       nextOffset: result.nextOffset,
       carry: result.carry,
-      boundary: boundarySlice.length > 0 ? Buffer.from(boundarySlice) : Buffer.alloc(0)
+      boundary: mergeBoundary(entry.boundary, chunk, consumed),
+      size: actualSize,
+      mtimeMs: handleStat.mtimeMs
     };
   } catch {
     return undefined;
@@ -705,40 +767,44 @@ interface AppendedLines {
   nextOffset: number;
   carry: Buffer;
   boundary: Buffer;
+  size: number;
+  mtimeMs: number;
 }
 
 async function readAppendedLines(
   filePath: string,
   offset: number,
-  carry: Buffer
+  carry: Buffer,
+  prevBoundary: Buffer
 ): Promise<AppendedLines | undefined> {
   let handle: fs.FileHandle | undefined;
   try {
     handle = await fs.open(filePath, "r");
-    let size: number;
+    let handleStat: import("node:fs").Stats;
     try {
-      size = (await handle.stat()).size;
+      handleStat = await handle.stat();
     } catch {
       return undefined;
     }
     // carry holds file bytes [offset, offset+carry.length); resume after them.
     const readFrom = offset + carry.length;
-    const length = size - readFrom;
+    const length = handleStat.size - readFrom;
     if (length <= 0) {
       return undefined;
     }
-    const buffer = Buffer.alloc(length);
-    const { bytesRead } = await handle.read(buffer, 0, length, readFrom);
+    const readBuf = await readExactBytes(handle, readFrom, length);
     const chunk = carry.length
-      ? Buffer.concat([carry, buffer.subarray(0, bytesRead)])
-      : buffer.subarray(0, bytesRead);
+      ? Buffer.concat([carry, readBuf])
+      : readBuf;
     const result = finalizeChunk(offset, chunk);
     const consumed = result.nextOffset - offset;
     return {
       lines: result.lines,
       nextOffset: result.nextOffset,
       carry: result.carry,
-      boundary: chunk.subarray(Math.max(0, consumed - BOUNDARY_BYTES), consumed)
+      boundary: mergeBoundary(prevBoundary, chunk, consumed),
+      size: readFrom + readBuf.length,
+      mtimeMs: handleStat.mtimeMs
     };
   } catch {
     return undefined;

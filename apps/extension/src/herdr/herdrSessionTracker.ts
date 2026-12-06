@@ -146,6 +146,7 @@ export class HerdrSessionTracker implements vscode.Disposable {
       this.stopEventLoop();
       this.daemonAvailable = false;
       this.setTerminals([]);
+      this.lastStateFingerprint = "";
       this.onDidChangeEmitter.fire();
       return;
     }
@@ -218,12 +219,18 @@ export class HerdrSessionTracker implements vscode.Disposable {
   }
 
   private async syncFromBridge(): Promise<void> {
-    if (this.disposed || !this.bridgeApi) {
+    if (this.disposed || !this.enabled || !this.bridgeApi) {
       return;
     }
-    this.daemonAvailable = this.bridgeApi.isConnected();
-    this.setTerminals(this.bridgeApi.getTerminals());
+    const connected = this.bridgeApi.isConnected();
+    const terminals = this.bridgeApi.getTerminals();
     const bridgeSpaces = this.bridgeApi.getSpaces();
+    await this.running.warm?.(terminals);
+    if (this.disposed || !this.enabled || !this.bridgeApi) {
+      return;
+    }
+    this.daemonAvailable = connected;
+    this.setTerminals(terminals);
     this.spaces = bridgeSpaces.map((sp) => ({
       id: sp.id,
       name: sp.name,
@@ -236,9 +243,13 @@ export class HerdrSessionTracker implements vscode.Disposable {
       }
     }
     this.spaceNames = nextNames;
-    await this.running.warm?.(this.terminals);
     await this.recordMatchedFromTerminals();
     await this.adoptRunningSessions();
+    if (this.disposed || !this.enabled) {
+      return;
+    }
+    this.resolveCache.clear();
+    this.unlinkedCache.clear();
     this.fireIfStateChanged();
   }
 
@@ -413,7 +424,7 @@ export class HerdrSessionTracker implements vscode.Disposable {
   }
 
   async refresh(): Promise<void> {
-    if (this.disposed) {
+    if (this.disposed || !this.enabled) {
       return;
     }
     if (this.bridgeApi) {
@@ -428,13 +439,28 @@ export class HerdrSessionTracker implements vscode.Disposable {
         this.client.listTerminals(true),
         this.client.docGet<HcAppDoc>("herdr-app").catch(() => undefined)
       ]);
+      if (this.disposed || !this.enabled) {
+        return;
+      }
+      const nextTerminals = list.terminals ?? [];
+      await this.running.warm?.(nextTerminals);
+      if (this.disposed || !this.enabled) {
+        return;
+      }
       this.daemonAvailable = true;
-      this.setTerminals(list.terminals ?? []);
+      this.setTerminals(nextTerminals);
       this.updateSpaces(doc);
-      await this.running.warm?.(this.terminals);
       await this.recordMatchedFromTerminals();
       await this.adoptRunningSessions();
+      if (this.disposed || !this.enabled) {
+        return;
+      }
+      this.resolveCache.clear();
+      this.unlinkedCache.clear();
     } catch {
+      if (this.disposed || !this.enabled) {
+        return;
+      }
       this.daemonAvailable = false;
       this.setTerminals([]);
     }
@@ -443,20 +469,26 @@ export class HerdrSessionTracker implements vscode.Disposable {
 
   /** Compact projection of everything consumers derive UI state from. */
   private stateFingerprint(): string {
-    const terminals = this.terminals.map((term) => [
-      term.address,
-      term.state,
-      term.status?.state ?? "",
-      term.status?.msg ?? "",
-      term.status?.title ?? "",
-      term.status?.progress ?? null,
-      term.status_ms ?? 0,
-      term.title ?? "",
-      term.name ?? "",
-      term.foreground?.pid ?? 0,
-      term.foreground?.cwd ?? "",
-      term.labels ?? {}
-    ]);
+    const terminals = this.terminals.map((term) => {
+      const provider = detectTerminalProvider(term);
+      const runningSessionId = provider ? this.running.resolve(term, provider) ?? "" : "";
+      return [
+        term.address,
+        term.state,
+        term.status?.state ?? "",
+        term.status?.msg ?? "",
+        term.status?.title ?? "",
+        term.status?.progress ?? null,
+        term.status_ms ?? 0,
+        term.title ?? "",
+        term.name ?? "",
+        term.cwd ?? "",
+        term.foreground?.pid ?? 0,
+        term.foreground?.cwd ?? "",
+        term.labels ?? {},
+        runningSessionId
+      ];
+    });
     const spaces = this.spaces.map((sp) => [sp.id, sp.name, sp.folder]);
     return JSON.stringify([this.daemonAvailable, terminals, spaces, [...this.spaceNames.entries()]]);
   }

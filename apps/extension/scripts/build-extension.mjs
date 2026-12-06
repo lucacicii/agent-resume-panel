@@ -23,6 +23,7 @@
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -91,6 +92,9 @@ if (warnings.length) {
   for (const w of warnings.slice(0, 10)) console.log(`  - ${w}`);
 }
 if (path.resolve(outfile) === path.join(extRoot, "out", "extension.js")) {
+  if (!sourcemap) {
+    fs.rmSync(`${outfile}.map`, { force: true });
+  }
   console.log("note: out/mcp-server.cjs and out/arp-acp.cjs are separate bundles and are untouched");
 }
 
@@ -99,7 +103,8 @@ if (!bench) {
   process.exit(0);
 }
 
-const benchDir = fs.mkdtempSync(path.join(os_tmpdir(), "ext-bundle-bench-"));
+const benchDir = fs.mkdtempSync(path.join(os.tmpdir(), "ext-bundle-bench-"));
+try {
 fs.writeFileSync(
   path.join(benchDir, "vscode-stub.cjs"),
   // Deep proxy: any property access / call / construction returns another stub.
@@ -186,7 +191,10 @@ function coldRequireMs(target) {
 
 const unbundled = walkJs(path.join(extRoot, "out"));
 const unbundledEntry = path.join(extRoot, "out", "extension.js");
-const hasUnbundled = fs.existsSync(unbundledEntry);
+const hasUnbundled =
+  fs.existsSync(unbundledEntry) &&
+  path.resolve(outfile) !== path.resolve(unbundledEntry) &&
+  /require\("\.\//.test(fs.readFileSync(unbundledEntry, "utf8"));
 
 console.log("\nbundle vs unbundled out/ tree:");
 console.log(`  bundle:  1 file, ${(bundleBytes / 1024).toFixed(1)} KB`);
@@ -207,11 +215,8 @@ if (hasUnbundled) {
     `  -> ${((1 - bundledTimes.median / unbundledTimes.median) * 100).toFixed(0)}% faster median cold require (single-file parse vs ${unbundled.files}-file graph)`
   );
 } else {
-  console.log("  (no out/extension.js present — skipped unbundled comparison)");
+  console.log("  (no raw tsc out/extension.js distinct from --out — skipped unbundled comparison)");
 }
-
-fs.rmSync(benchDir, { recursive: true, force: true });
-
-function os_tmpdir() {
-  return process.env.TMPDIR ?? "/tmp";
+} finally {
+  fs.rmSync(benchDir, { recursive: true, force: true });
 }

@@ -106,8 +106,8 @@ interface AgentSessionLoadDetails {
 const PROVIDERS: SyncableAgentProvider[] = ["codex", "claude", "agy", "grok", "opencode", "pi", "prime", "omp", "cursor", "cursor-ide", "alma"];
 const listCache = new Map<string, { expiresAt: number; value: string[] }>();
 const codexOriginatorCache = new Map<string, { mtimeMs: number; size: number; value?: string }>();
-/** Last-seen stat signature of external sqlite DBs (opencode/alma); unchanged DBs skip the query. */
-const externalDbSigCache = new Map<string, { sig: string }>();
+/** Last-seen stat signature + parsed sessions of external sqlite DBs (opencode/alma); unchanged DBs skip the query. */
+const externalDbSigCache = new Map<string, { sig: string; filterKey: string; sessions: LoadedSession[] }>();
 const syncTasks = new Map<string, Promise<AgentSessionSyncResult>>();
 const BATCH_SIZE = 80;
 const FILE_IO_CONCURRENCY = 16;
@@ -632,34 +632,29 @@ async function loadGrok(home: string, showSubagents: boolean, snapshot?: Catalog
     .sort(byUpdated);
 }
 
-async function loadOpenCode(options: AgentSessionSyncOptions, snapshot?: CatalogSyncSnapshot): Promise<ProviderLoadResult> {
+async function loadOpenCode(options: AgentSessionSyncOptions, _snapshot?: CatalogSyncSnapshot): Promise<ProviderLoadResult> {
   const dbPath = path.join(options.opencodeHome, "opencode.db");
   if (!await fileExists(dbPath)) return { provider: "opencode", sessions: [], warning: `OpenCode database not found at ${dbPath}.`, failed: true };
   // Unchanged external DB: stat db + optional -wal instead of running a full sqlite query;
-  // cache key includes catalog dbPath and filter options, and is only populated after a
-  // successful query so transient read failures can never poison future syncs.
+  // caches parsed sessions directly (decoupled from catalog.db purges/resets) keyed by
+  // resolved external DB path and filter options, and only populates after a successful query.
   const sig = await sqliteFileStatSignature(dbPath);
-  const cacheKey = `${options.dbPath}\0${dbPath}\0archived=${options.showArchivedOpenCode ? 1 : 0}`;
-  if (sig && snapshot) {
+  const cacheKey = `opencode\0${path.resolve(dbPath)}`;
+  const filterKey = `archived=${options.showArchivedOpenCode ? 1 : 0}`;
+  if (sig) {
     const cached = externalDbSigCache.get(cacheKey);
-    if (cached?.sig === sig) {
-      const ids = snapshot.idsByProvider.get("opencode");
-      const sessions = [...(ids ?? [])]
-        .map((id) => snapshot.byKey.get(`opencode\0${id}`))
-        .filter((row): row is CatalogSessionSnapshotRow => Boolean(row))
-        .map(snapshotRowToLoadedSession)
-        .filter((item) => options.showArchivedOpenCode || !item.archived)
-        .sort(byUpdated);
-      return { provider: "opencode", sessions };
+    if (cached && cached.sig === sig && cached.filterKey === filterKey) {
+      return { provider: "opencode", sessions: cached.sessions };
     }
   } else {
     externalDbSigCache.delete(cacheKey);
   }
   const rows = await runSqliteJson<any>(dbPath, `SELECT id,directory,title,time_updated,time_archived,model FROM session ${options.showArchivedOpenCode ? "" : "WHERE time_archived IS NULL"} ORDER BY time_updated DESC`);
-  if (sig && snapshot) {
-    externalDbSigCache.set(cacheKey, { sig });
+  const sessions = rows.filter((row) => row.id).map((row) => session("opencode", row.id, clean(row.title) || row.id, row.directory || os.homedir(), Number(row.time_updated || 0), { archived: row.time_archived != null, model: parseOpenCodeModel(row.model), source: "sqlite", transcriptKind: "sqlite", transcriptRefs: JSON.stringify({ kind: "sqlite", dbPath, dialect: "opencode", sessionId: row.id }) }));
+  if (sig) {
+    externalDbSigCache.set(cacheKey, { sig, filterKey, sessions });
   }
-  return { provider: "opencode", sessions: rows.filter((row) => row.id).map((row) => session("opencode", row.id, clean(row.title) || row.id, row.directory || os.homedir(), Number(row.time_updated || 0), { archived: row.time_archived != null, model: parseOpenCodeModel(row.model), source: "sqlite", transcriptKind: "sqlite", transcriptRefs: JSON.stringify({ kind: "sqlite", dbPath, dialect: "opencode", sessionId: row.id }) })) };
+  return { provider: "opencode", sessions };
 }
 
 interface AlmaThreadRow {
@@ -675,26 +670,20 @@ interface AlmaThreadRow {
   message_count?: number | null;
 }
 
-async function loadAlma(options: AgentSessionSyncOptions, snapshot?: CatalogSyncSnapshot): Promise<ProviderLoadResult> {
+async function loadAlma(options: AgentSessionSyncOptions, _snapshot?: CatalogSyncSnapshot): Promise<ProviderLoadResult> {
   const dbPath = path.join(options.almaHome, "chat_threads.db");
   if (!await fileExists(dbPath)) {
     return { provider: "alma", sessions: [], warning: `Alma database not found at ${dbPath}.`, failed: true };
   }
-  const unfiltered = options.showIncognitoAlma && options.showSubagentAlma && options.showTempWorkspaceAlma;
-  // Unchanged external DB with no row filtering: stat db + optional -wal instead of
-  // running a full query; cache is only populated after the query succeeds.
+  // Unchanged external DB: stat db + optional -wal instead of running a full query;
+  // caches parsed sessions directly keyed by resolved external DB path and active filters.
   const sig = await sqliteFileStatSignature(dbPath);
-  const cacheKey = `${options.dbPath}\0${dbPath}\0unfiltered=1`;
-  if (sig && snapshot && unfiltered) {
+  const cacheKey = `alma\0${path.resolve(dbPath)}`;
+  const filterKey = `${options.showIncognitoAlma ? 1 : 0}:${options.showSubagentAlma ? 1 : 0}:${options.showTempWorkspaceAlma ? 1 : 0}`;
+  if (sig) {
     const cached = externalDbSigCache.get(cacheKey);
-    if (cached?.sig === sig) {
-      const ids = snapshot.idsByProvider.get("alma");
-      const sessions = [...(ids ?? [])]
-        .map((id) => snapshot.byKey.get(`alma\0${id}`))
-        .filter((row): row is CatalogSessionSnapshotRow => Boolean(row))
-        .map(snapshotRowToLoadedSession)
-        .sort(byUpdated);
-      return { provider: "alma", sessions };
+    if (cached && cached.sig === sig && cached.filterKey === filterKey) {
+      return { provider: "alma", sessions: cached.sessions };
     }
   } else {
     externalDbSigCache.delete(cacheKey);
@@ -725,25 +714,26 @@ async function loadAlma(options: AgentSessionSyncOptions, snapshot?: CatalogSync
      GROUP BY ct.id
      ORDER BY ct.updated_at DESC`
   );
-  if (sig && snapshot && unfiltered) {
-    externalDbSigCache.set(cacheKey, { sig });
+  const sessions = rows.filter((row) => row.id).map((row) => {
+    const updatedAt = Date.parse(row.updated_at || "") || Date.parse(row.created_at || "") || 0;
+    const projectPath = row.workspace_path?.trim() || os.homedir();
+    const messageCount = typeof row.message_count === "number" && Number.isFinite(row.message_count)
+      ? row.message_count
+      : undefined;
+    return session("alma", row.id, clean(row.title) || row.id, projectPath, updatedAt, {
+      model: row.model?.trim() || undefined,
+      messageCount,
+      source: row.parent_thread_id ? "subagent" : "sqlite",
+      transcriptKind: "sqlite",
+      transcriptRefs: JSON.stringify({ kind: "sqlite", dbPath, dialect: "alma", sessionId: row.id })
+    });
+  });
+  if (sig) {
+    externalDbSigCache.set(cacheKey, { sig, filterKey, sessions });
   }
   return {
     provider: "alma",
-    sessions: rows.filter((row) => row.id).map((row) => {
-      const updatedAt = Date.parse(row.updated_at || "") || Date.parse(row.created_at || "") || 0;
-      const projectPath = row.workspace_path?.trim() || os.homedir();
-      const messageCount = typeof row.message_count === "number" && Number.isFinite(row.message_count)
-        ? row.message_count
-        : undefined;
-      return session("alma", row.id, clean(row.title) || row.id, projectPath, updatedAt, {
-        model: row.model?.trim() || undefined,
-        messageCount,
-        source: row.parent_thread_id ? "subagent" : "sqlite",
-        transcriptKind: "sqlite",
-        transcriptRefs: JSON.stringify({ kind: "sqlite", dbPath, dialect: "alma", sessionId: row.id })
-      });
-    })
+    sessions
   };
 }
 

@@ -82,6 +82,8 @@ const readStmtCache = new WeakMap<
   Map<string, { all(...params: unknown[]): unknown[] }>
 >();
 
+const READ_STMT_CACHE_MAX = 128;
+
 function prepareCachedRead(
   db: InstanceType<NodeDatabaseSyncType>,
   sql: string
@@ -93,6 +95,9 @@ function prepareCachedRead(
   }
   let stmt = stmts.get(sql);
   if (!stmt) {
+    if (stmts.size >= READ_STMT_CACHE_MAX) {
+      stmts.clear();
+    }
     stmt = db.prepare(sql);
     stmts.set(sql, stmt);
   }
@@ -234,8 +239,13 @@ export function closeSearchReadConnections(indexDbPath?: string): void {
 export function resetSearchIndexSchemaCache(indexDbPath?: string): void {
   closeSearchReadConnections(indexDbPath);
   if (indexDbPath) {
-    ensuredIndexPaths.delete(path.resolve(indexDbPath));
+    const resolved = path.resolve(indexDbPath);
+    dropWriteConnection(resolved);
+    ensuredIndexPaths.delete(resolved);
   } else {
+    for (const key of [...writeConnections.keys()]) {
+      dropWriteConnection(key);
+    }
     ensuredIndexPaths.clear();
   }
 }
@@ -313,7 +323,16 @@ function acquireCachedReadDb(resolved: string): InstanceType<NodeDatabaseSyncTyp
   }
 
   const db = new NodeDatabaseSync(resolved, { readOnly: true });
-  db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}; PRAGMA query_only = ON;`);
+  try {
+    db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}; PRAGMA query_only = ON;`);
+  } catch (err) {
+    try {
+      db.close();
+    } catch {
+      // ignore close error
+    }
+    throw err;
+  }
   const entry: CachedReadConnection = { db, ...st };
   scheduleIdleClose(resolved, entry);
   readConnections.set(resolved, entry);
@@ -367,6 +386,7 @@ export async function runSearchRead<T>(
 /** Persistent write connections (one per index file), invalidated by inode/mtime/ctime/size change and idle-closed. */
 interface CachedWriteConnection extends FileIdentity {
   db: InstanceType<NodeDatabaseSyncType>;
+  walIdentity?: FileIdentity;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -395,6 +415,10 @@ function refreshWriteIdentity(resolved: string, db: InstanceType<NodeDatabaseSyn
     existing.ctimeNs = next.ctimeNs;
     existing.size = next.size;
   }
+  const walSt = statFileIdentity(`${resolved}-wal`);
+  if (walSt) {
+    existing.walIdentity = walSt;
+  }
   scheduleWriteIdleClose(resolved, existing);
 }
 
@@ -410,10 +434,25 @@ function acquireWriteDb(resolved: string): InstanceType<NodeDatabaseSyncType> | 
     return existing.db;
   }
   if (existing) {
-    const inPlaceOverwrite =
-      Boolean(st) && existing.ino === st!.ino && existing.dev === st!.dev;
+    const currentWalSt = statFileIdentity(`${resolved}-wal`);
+    const sameInode = Boolean(st) && existing.ino === st!.ino && existing.dev === st!.dev;
+    const walStillIntact =
+      sameInode &&
+      currentWalSt !== undefined &&
+      (existing.walIdentity === undefined ||
+        (currentWalSt.ino === existing.walIdentity.ino && currentWalSt.dev === existing.walIdentity.dev));
+    if (walStillIntact && st) {
+      existing.mtimeNs = st.mtimeNs;
+      existing.ctimeNs = st.ctimeNs;
+      existing.size = st.size;
+      existing.walIdentity = currentWalSt;
+      scheduleWriteIdleClose(resolved, existing);
+      return existing.db;
+    }
+    const inPlaceRestoreAfterWalRemoval =
+      sameInode && existing.walIdentity !== undefined && currentWalSt === undefined;
     let snapshot: Buffer | undefined;
-    if (inPlaceOverwrite) {
+    if (inPlaceRestoreAfterWalRemoval) {
       try {
         snapshot = fsSync.readFileSync(resolved);
       } catch {
@@ -436,12 +475,22 @@ function acquireWriteDb(resolved: string): InstanceType<NodeDatabaseSyncType> | 
   }
 
   const db = new NodeDatabaseSync(resolved);
-  db.exec(
-    `PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16000;`
-  );
+  try {
+    db.exec(
+      `PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16000;`
+    );
+  } catch (err) {
+    try {
+      db.close();
+    } catch {
+      // ignore close error
+    }
+    throw err;
+  }
   const identity = statFileIdentity(resolved) ?? st;
   if (identity) {
-    const entry: CachedWriteConnection = { db, ...identity };
+    const walIdentity = statFileIdentity(`${resolved}-wal`);
+    const entry: CachedWriteConnection = { db, ...identity, walIdentity };
     scheduleWriteIdleClose(resolved, entry);
     writeConnections.set(resolved, entry);
   }
@@ -479,18 +528,25 @@ export async function runSearchWrite<T>(
           refreshWriteIdentity(resolved, db);
           return result;
         } catch (err) {
+          // Always discard the handle on error so an aborted transaction or broken
+          // connection state can never poison later operations.
+          dropWriteConnection(resolved);
           if (!isSchemaOrStaleDbError(err)) {
             throw err;
           }
           // Stale schema/connection: reopen once and retry.
-          dropWriteConnection(resolved);
           const reopened = acquireWriteDb(resolved);
           if (!reopened) {
             throw err;
           }
-          const result = await operation(reopened);
-          refreshWriteIdentity(resolved, reopened);
-          return result;
+          try {
+            const result = await operation(reopened);
+            refreshWriteIdentity(resolved, reopened);
+            return result;
+          } catch (retryErr) {
+            dropWriteConnection(resolved);
+            throw retryErr;
+          }
         }
       }
     }

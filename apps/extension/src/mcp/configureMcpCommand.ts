@@ -12,6 +12,7 @@ import {
   type McpLaunchSpec,
   buildAgentSelfInstallPrompt,
   buildMcpConfigSnippet,
+  clearMcpDetectionCache,
   detectMcpClients,
   readRegisteredMcpSpec,
   removeMcpClientConfig,
@@ -200,6 +201,7 @@ export function getMcpToolsCatalog(): McpToolInfo[] {
 }
 
 export async function verifyMcpRegistration(context: vscode.ExtensionContext): Promise<McpVerificationResult> {
+  clearMcpDetectionCache();
   const status = getMcpStatusSummary();
   const detectedClients = detectMcpClients();
   const brokenClients: Array<{ id: string; label: string; reason: string }> = [];

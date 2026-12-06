@@ -414,6 +414,21 @@ export async function reconcileProjectsFromSessions(
   dbPath: string,
   options?: { machineId?: string }
 ): Promise<{ projectCount: number; linkedSessions: number }> {
+  try {
+    return await reconcileProjectsFromSessionsOnce(dbPath, options);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    if (/UNIQUE constraint failed:\s*projects\.portable_key/i.test(message)) {
+      return await reconcileProjectsFromSessionsOnce(dbPath, options);
+    }
+    throw error;
+  }
+}
+
+async function reconcileProjectsFromSessionsOnce(
+  dbPath: string,
+  options?: { machineId?: string }
+): Promise<{ projectCount: number; linkedSessions: number }> {
   await ensureProjectsCatalogSchema(dbPath);
   const machineId = options?.machineId || (await getMachineId());
   const now = Date.now();
@@ -493,10 +508,11 @@ export async function reconcileProjectsFromSessions(
   let createdCount = 0;
 
   const resolveOrCreate = (absolute: string): ProjectState => {
-    const portableKey = toPortableKey(absolute);
+    const localAbs = normalizeProjectPath(expandHome(absolute));
+    const portableKey = toPortableKey(localAbs);
     let state = byPortable.get(portableKey);
     if (!state) {
-      const owner = localByPath.get(absolute);
+      const owner = localByPath.get(localAbs);
       if (owner) state = byId.get(owner);
     }
     if (!state) {
@@ -518,7 +534,7 @@ export async function reconcileProjectsFromSessions(
         `INSERT INTO projects (project_id, portable_key, alias, hidden, pinned, last_seen_at_ms, updated_at_ms)
          VALUES ('${escapeSqlLiteral(state.projectId)}', '${escapeSqlLiteral(portableKey)}', '', 0, 0, ${now}, ${now});`
       );
-    } else if (state.created || (state.lastSeenAtMs ?? 0) < now - 60_000) {
+    } else if ((state.lastSeenAtMs ?? 0) < now - 60_000) {
       // Touch last_seen at most once a minute per project instead of on every sync.
       statements.push(
         `UPDATE projects SET last_seen_at_ms = ${now} WHERE project_id = '${escapeSqlLiteral(state.projectId)}';`
@@ -527,16 +543,16 @@ export async function reconcileProjectsFromSessions(
     }
     const canonical = portableKey === state.portableKey;
     const localKey = `${state.projectId}\0${machineId}`;
-    if ((canonical || state.created) && localByProjectMachine.get(localKey) !== absolute) {
+    if ((canonical || state.created) && localByProjectMachine.get(localKey) !== localAbs) {
       statements.push(
         `INSERT INTO project_local_paths (project_id, machine_id, absolute_path, updated_at_ms)
-         VALUES ('${escapeSqlLiteral(state.projectId)}', '${escapeSqlLiteral(machineId)}', '${escapeSqlLiteral(absolute)}', ${now})
+         VALUES ('${escapeSqlLiteral(state.projectId)}', '${escapeSqlLiteral(machineId)}', '${escapeSqlLiteral(localAbs)}', ${now})
          ON CONFLICT(project_id, machine_id) DO UPDATE SET
            absolute_path = excluded.absolute_path,
            updated_at_ms = excluded.updated_at_ms;`
       );
-      localByProjectMachine.set(localKey, absolute);
-      if (!localByPath.has(absolute)) localByPath.set(absolute, state.projectId);
+      localByProjectMachine.set(localKey, localAbs);
+      if (!localByPath.has(localAbs)) localByPath.set(localAbs, state.projectId);
     }
     return state;
   };
@@ -587,9 +603,9 @@ export async function reconcileProjectsFromSessions(
       linkedSessions += stat.total;
     }
 
-    // Link any non-normalized path strings that share this portable key.
+    // Link any non-normalized path strings that share this normalized key.
     for (const raw of stat.rawPaths) {
-      if (normalizeProjectPath(raw) === absolute) continue;
+      if (raw === absolute) continue;
       const rawIds = currentIdsByPath.get(raw);
       const rawLinked = rawIds !== undefined && rawIds.size === 1 && rawIds.has(state.projectId);
       if (rawLinked) continue;

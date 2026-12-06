@@ -82,7 +82,7 @@ async function ttyByPid(pids: number[]): Promise<Map<number, string>> {
   let out: string;
   try {
     out = await new Promise<string>((resolve, reject) => {
-      execFile("ps", ["-o", "pid=,tty=", "-p", pids.join(",")], { encoding: "utf8" }, (err, stdout) => {
+      execFile("ps", ["-o", "pid=,tty=", "-p", pids.join(",")], { encoding: "utf8", timeout: 2000 }, (err, stdout) => {
         if (err) {
           reject(err);
         } else {
@@ -150,7 +150,7 @@ export function createRunningSessionLookup(
   ttyOf: (term: HcTerminal) => string | undefined = ttyOfTerminal
 ): RunningSessionLookup {
   const ttyCache = new Map<string, string | undefined>();
-  const recordCache = new Map<string, RunningTtyRecord | undefined>();
+  let recordCache = new Map<string, RunningTtyRecord | undefined>();
 
   const ttyFor = (term: HcTerminal): string | undefined => {
     const key = terminalCacheKey(term);
@@ -182,28 +182,36 @@ export function createRunningSessionLookup(
 
   const warm = async (terms: readonly HcTerminal[]): Promise<void> => {
     const live = terms.filter((term) => term.state === "live");
-    const pidSet = new Set<number>();
-    for (const term of live) {
-      if (typeof term.foreground?.pid === "number" && term.foreground.pid > 0) {
-        pidSet.add(term.foreground.pid);
-      }
-      if (typeof term.pid === "number" && term.pid > 0) {
-        pidSet.add(term.pid);
-      }
-    }
-    const pidTty = await ttyByPid([...pidSet]);
     const warmedTerms: Array<{ term: HcTerminal; tty: string | undefined }> = [];
-    for (const term of live) {
-      const key = terminalCacheKey(term);
-      const tty =
-        (term.foreground?.pid !== undefined ? pidTty.get(term.foreground.pid) : undefined) ??
-        (term.pid !== undefined ? pidTty.get(term.pid) : undefined);
-      ttyCache.set(key, tty);
-      warmedTerms.push({ term, tty });
+    if (ttyOf === ttyOfTerminal) {
+      const pidSet = new Set<number>();
+      for (const term of live) {
+        if (typeof term.foreground?.pid === "number" && term.foreground.pid > 0) {
+          pidSet.add(term.foreground.pid);
+        }
+        if (typeof term.pid === "number" && term.pid > 0) {
+          pidSet.add(term.pid);
+        }
+      }
+      const pidTty = await ttyByPid([...pidSet]);
+      for (const term of live) {
+        const key = terminalCacheKey(term);
+        const tty =
+          (term.foreground?.pid !== undefined ? pidTty.get(term.foreground.pid) : undefined) ??
+          (term.pid !== undefined ? pidTty.get(term.pid) : undefined);
+        ttyCache.set(key, tty);
+        warmedTerms.push({ term, tty });
+      }
+    } else {
+      for (const term of live) {
+        const tty = ttyFor(term);
+        warmedTerms.push({ term, tty });
+      }
     }
-    recordCache.clear();
+    const nextRecordCache = new Map<string, RunningTtyRecord | undefined>();
+    const seenKeys = new Set<string>();
     await Promise.all(
-      warmedTerms.flatMap(({ term, tty }) => {
+      warmedTerms.flatMap(({ tty }) => {
         if (!tty) {
           return [];
         }
@@ -212,13 +220,15 @@ export function createRunningSessionLookup(
             return [];
           }
           const cacheKey = `${provider}\u0000${tty}`;
-          if (recordCache.has(cacheKey)) {
+          if (seenKeys.has(cacheKey)) {
             return [];
           }
-          return [readRunningTtyRecordAsync(home, tty).then((value) => recordCache.set(cacheKey, value))];
+          seenKeys.add(cacheKey);
+          return [readRunningTtyRecordAsync(home, tty).then((value) => nextRecordCache.set(cacheKey, value))];
         });
       })
     );
+    recordCache = nextRecordCache;
   };
 
   return {

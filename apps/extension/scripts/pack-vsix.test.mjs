@@ -33,12 +33,14 @@ try {
   const bundledEntry = fs.readFileSync(path.join(extRoot, "out", "extension.js"), "utf8");
   assert.equal(/require\("\.\//.test(bundledEntry), false, "out/extension.js must be the esbuild bundle, not raw tsc output");
 
-  assert.ok(
-    !fs.existsSync(path.join(extRoot, "node_modules", "@agent-resume")),
-    "VSIX must not ship @agent-resume workspace packages (inlined into the bundle)"
-  );
+  for (const inlined of ["@agent-resume", "@agentclientprotocol/sdk", "zod"]) {
+    assert.ok(
+      !fs.existsSync(path.join(extRoot, "node_modules", ...inlined.split("/"))),
+      `VSIX must not ship inlined package ${inlined}`
+    );
+  }
 
-  for (const dependency of ["@agentclientprotocol/sdk", "dompurify", "marked", "zod"]) {
+  for (const dependency of ["dompurify", "marked"]) {
     const dependencyPath = path.join(extRoot, "node_modules", ...dependency.split("/"));
     assert.ok(fs.existsSync(dependencyPath), `VSIX must contain runtime dependency ${dependency}`);
   }
@@ -71,10 +73,10 @@ try {
     }
   }
   countFiles(nmRoot);
-  assert.ok(nodeModulesCount > 100, `expected >100 files in node_modules, got ${nodeModulesCount}`);
+  assert.ok(nodeModulesCount > 10, `expected >10 files in node_modules (marked+dompurify), got ${nodeModulesCount}`);
 
   const stat = fs.statSync(vsixPath);
-  assert.ok(stat.size > 2_000_000, `expected VSIX >2MB, got ${stat.size}`);
+  assert.ok(stat.size > 1_000_000, `expected VSIX >1MB, got ${stat.size}`);
 } finally {
   await rm(tempRoot, { recursive: true, force: true });
   fs.rmSync(vsixPath, { force: true });

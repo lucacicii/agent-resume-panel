@@ -11,6 +11,7 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const argv = process.argv.slice(2);
 const keep = argv.includes("--keep");
@@ -20,12 +21,16 @@ const targetCoreIndex = argv.includes("--target-core")
 
 let core;
 try {
-  core = await import(targetCoreIndex || new URL("../packages/core/dist/index.js", import.meta.url).href);
+  const coreSpecifier = targetCoreIndex
+    ? pathToFileURL(path.resolve(targetCoreIndex)).href
+    : new URL("../packages/core/dist/index.js", import.meta.url).href;
+  core = await import(coreSpecifier);
 } catch {
   console.error("core dist not found. Run `pnpm run compile` first (or pass a valid --target-core).");
   process.exit(1);
 }
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "arp-perf-bench-"));
+try {
 
 // ---------------------------------------------------------------- fixtures
 
@@ -363,9 +368,12 @@ const totals = {
   searchIncremental: search3.updatedDocs
 };
 console.log("\nfixtures: " + JSON.stringify(totals));
-
-if (!keep) {
-  await fs.rm(root, { recursive: true, force: true });
-} else {
-  console.log(`fixtures kept at ${root}`);
+} finally {
+  core.closeSearchReadConnections?.(indexDbPath);
+  core.resetSearchIndexSchemaCache?.(indexDbPath);
+  if (!keep) {
+    await fs.rm(root, { recursive: true, force: true });
+  } else {
+    console.log(`fixtures kept at ${root}`);
+  }
 }

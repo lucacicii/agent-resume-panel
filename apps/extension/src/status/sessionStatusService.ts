@@ -51,18 +51,23 @@ export class SessionStatusService implements vscode.Disposable {
     );
   }
 
+  invalidateCaches(): void {
+    this.activeEntriesCache = undefined;
+    this.summaryCache = undefined;
+    this.projectStateCache = undefined;
+  }
+
   private scheduleEmit(): void {
     if (this.disposed) {
       return;
     }
+    this.invalidateCaches();
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
     }
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = undefined;
-      this.activeEntriesCache = undefined;
-      this.summaryCache = undefined;
-      this.projectStateCache = undefined;
+      this.invalidateCaches();
       if (!this.disposed) {
         this.onDidChangeEmitter.fire();
       }

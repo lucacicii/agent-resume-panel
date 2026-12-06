@@ -558,20 +558,21 @@ test("short-term (<3 char) search keeps body-only hits and cross meta+body multi
     const singleShort = await queryUnifiedSearch({
       query: "db",
       indexDbPath: indexDb,
-      limit: 5
+      sessionsPage: { offset: 0, limit: 5 }
     });
     assert.equal(singleShort.sessions.total, 27, "all 25 meta + 1 body-only + 1 mixed sessions must match 'db'");
+    assert.equal(singleShort.sessions.items.length, 5, "sessionsPage.limit=5 must cap page size while keeping full total");
     const allDb = await queryUnifiedSearch({
       query: "db",
       indexDbPath: indexDb,
-      limit: 50
+      sessionsPage: { offset: 0, limit: 50 }
     });
     assert.ok(allDb.sessions.items.some((item) => item.id === "body-only"), "body-only short-term hit must be reachable");
 
     const mixedShort = await queryUnifiedSearch({
       query: "db io",
       indexDbPath: indexDb,
-      limit: 5
+      sessionsPage: { offset: 0, limit: 5 }
     });
     assert.ok(
       mixedShort.sessions.items.some((item) => item.id === "mixed-meta-body"),

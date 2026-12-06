@@ -173,6 +173,8 @@ Module._load = function patchedLoad(request, parent, isMain) {
 // through apps/extension/node_modules like in the real Extension Host)
 // ---------------------------------------------------------------------------
 
+vscodeStub.default = vscodeStub; // ESM-style default import parity
+
 const requireOut = createRequire(path.join(OUT, "_bench-resolver.js"));
 const { SessionStatusService } = requireOut(path.join(OUT, "status", "sessionStatusService.js"));
 const { HerdrSessionTracker } = requireOut(path.join(OUT, "herdr", "herdrSessionTracker.js"));
@@ -185,8 +187,6 @@ const projectMenu = requireOut(path.join(OUT, "menu", "projectContextMenu.js"));
 const { getSidebarPanelUiStrings } = requireOut(path.join(OUT, "webview", "uiStrings.js"));
 const { buildWebviewAgentIconMap } = requireOut(path.join(OUT, "icons", "agentIcons.js"));
 const { SidebarWebviewProvider } = requireOut(path.join(OUT, "sidebar", "sidebarWebviewProvider.js"));
-
-vscodeStub.default = vscodeStub; // ESM-style default import parity
 
 // ---------------------------------------------------------------------------
 // Timing helpers
@@ -331,7 +331,7 @@ function runStatusServiceScenario(tmpRoot) {
     service.summaryCache = undefined;
     const summary = service.getSummary();
     assert.ok(summary && typeof summary === "object", "getSummary returned nothing");
-    assert.ok((summary.activeCount ?? summary.active ?? 0) >= 0, "summary missing counts");
+    assert.ok(typeof summary.totalActive === "number" && summary.totalActive > 0, `expected totalActive > 0, got ${summary.totalActive}`);
   });
 
   return { service, tracker };
@@ -464,6 +464,7 @@ async function runMenuContextScenario() {
   await projectMenu.applyProjectMenuContext(projectMain);
   const repeatApply = setContextCalls.length;
   // A real change writes only the differing keys.
+  setContextCalls.length = 0;
   await sessionMenu.applySessionMenuContext(sessionMenu.ALL_SESSION_MENU_ACTIONS.slice(0, 4));
   const changedApply = setContextCalls.length;
 
@@ -723,19 +724,21 @@ async function runStatusPatchRegressionScenario() {
     },
     statusService: {
       getSummary: () => ({
-        activeCount: 1,
-        workingCount: 1,
-        idleCount: 0,
-        blockedCount: 0,
-        errorCount: 0,
-        attentionCount: 0,
-        attentionSessionIds: []
+        needsInput: 0,
+        error: 0,
+        working: 1,
+        done: 0,
+        idle: 0,
+        totalActive: 1,
+        attentionCount: 0
       }),
       getProjectHighestState: () => undefined
     }
   };
   provider.initialStateSent = true;
   provider.lastActiveStatusJson = JSON.stringify(provider.deps.statusService.getSummary());
+  provider.dirtyTabs = new Set();
+  provider.tabDirtyGen = { sessions: 0, gtd: 0, notes: 0 };
   provider.sessionCache = new Map([["claude:s-live-1", sessionObj]]);
   provider.projectCache = new Map();
   provider.cachedSessionsTab = {
@@ -781,11 +784,34 @@ async function runStatusPatchRegressionScenario() {
     assert.equal(postedMessages[0].sessions[0].runtimeStatus.state, "done");
   });
 
-  // 3) Clearing description to undefined -> falls back to full postState instead of leaking stale value
+  // 3) Clearing description to undefined -> falls back to full postState AND marks sessions+gtd dirty
+  provider.dirtyTabs = new Set();
   currentDescription = undefined;
   await provider.postStatusPatch();
-  check("statusPatch: clearing description falls back to full state", () => {
+  check("statusPatch: clearing description falls back to full state and marks tabs dirty", () => {
     assert.equal(fullStateCount, 1, "clearing a nullable field must trigger full postState");
+    assert.ok(provider.dirtyTabs.has("sessions"), "fallback must mark sessions tab dirty");
+    assert.ok(provider.dirtyTabs.has("gtd"), "fallback must mark gtd tab dirty");
+  });
+
+  // 4) toggleProject / toggleGtdStatus / collapseAll must mark their tabs dirty
+  provider.dirtyTabs = new Set();
+  provider.deps.context = { workspaceState: { update: async () => undefined } };
+  provider.expandedProjects = new Set();
+  provider.collapsedCurrentParents = new Set();
+  provider.expandedGtdStatuses = new Set();
+  await provider.handleMessage({ type: "toggleProject", projectKey: "p1", expanded: true });
+  const dirtyAfterProject = provider.dirtyTabs.has("sessions");
+  provider.dirtyTabs = new Set();
+  await provider.handleMessage({ type: "toggleGtdStatus", status: "next", expanded: true });
+  const dirtyAfterGtd = provider.dirtyTabs.has("gtd");
+  provider.dirtyTabs = new Set();
+  await provider.handleMessage({ type: "collapseAll" });
+  const dirtyAfterCollapse = provider.dirtyTabs.has("sessions") && provider.dirtyTabs.has("gtd");
+  check("sidebar: toggleProject/toggleGtdStatus/collapseAll mark tabs dirty", () => {
+    assert.ok(dirtyAfterProject, "toggleProject must mark sessions tab dirty");
+    assert.ok(dirtyAfterGtd, "toggleGtdStatus must mark gtd tab dirty");
+    assert.ok(dirtyAfterCollapse, "collapseAll must mark sessions and gtd tabs dirty");
   });
 }
 

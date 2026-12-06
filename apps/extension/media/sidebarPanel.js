@@ -45,7 +45,6 @@
   let staticRevToken = 0;
   let lastStaticJson = "";
   let pendingHiddenRender = false;
-  const renderedSigs = new WeakMap();
 
   function rowSig(...parts) {
     return `${staticRevToken}|${parts.join("\u0001")}`;
@@ -77,7 +76,11 @@
    */
   function reusableRow(key, sig) {
     const old = existingRowByKey.get(key);
-    return old && old.dataset && old.dataset.sig === sig ? old : null;
+    if (old && old.dataset && old.dataset.sig === sig) {
+      existingRowByKey.delete(key);
+      return old;
+    }
+    return null;
   }
 
   /**
@@ -112,7 +115,12 @@
     for (const node of treeRows) {
       const key = node.dataset && node.dataset.key;
       const old = key ? existingByKey.get(key) : undefined;
-      desired.push(old && old.dataset && old.dataset.sig === node.dataset.sig ? old : node);
+      if (old && old.dataset && old.dataset.sig === node.dataset.sig) {
+        existingByKey.delete(key);
+        desired.push(old);
+      } else {
+        desired.push(node);
+      }
     }
     for (let i = 0; i < desired.length; i++) {
       if (treeRootEl.children.item(i) !== desired[i]) {
@@ -128,82 +136,75 @@
     treeRows = [];
   }
 
-  /** Rebuild a small region only when its input signature changed. */
-  function renderScoped(el, sig, build) {
-    if (renderedSigs.get(el) === sig) {
-      return;
-    }
-    renderedSigs.set(el, sig);
-    el.innerHTML = "";
-    build();
-  }
-
   function applyStatusPatch(patch) {
-    if (!appState || !Array.isArray(patch.sessions)) {
+    if (!appState || !patch) {
       return;
     }
+    const sessionsTab = appState.sessionsTab || {};
     const byId = new Map();
-    for (const entry of patch.sessions) {
-      if (entry && entry.provider && entry.id) {
-        byId.set(`${entry.provider}\u0000${entry.id}`, entry);
-      }
-    }
-    if (!byId.size) {
-      return;
-    }
-    const mergeSession = (session) => {
-      const match = session && byId.get(`${session.provider}\u0000${session.id}`);
-      if (match) {
-        for (const field of [
-          "runtimeStatus",
-          "label",
-          "description",
-          "tooltip",
-          "gtdStatusLabel",
-          "hasNote",
-          "panelArchived",
-          "canHandoff"
-        ]) {
-          if (match[field] !== undefined) {
-            session[field] = match[field];
-          }
+    if (Array.isArray(patch.sessions)) {
+      for (const entry of patch.sessions) {
+        if (entry && entry.provider && entry.id) {
+          byId.set(`${entry.provider}\u0000${entry.id}`, entry);
         }
       }
-    };
-    const walkProject = (project) => {
-      if (!project) {
-        return;
-      }
-      for (const session of project.sessions || []) {
+    }
+    if (byId.size > 0) {
+      const mergeSession = (session) => {
+        const match = session && byId.get(`${session.provider}\u0000${session.id}`);
+        if (match) {
+          for (const field of [
+            "runtimeStatus",
+            "label",
+            "description",
+            "tooltip",
+            "gtdStatusLabel",
+            "hasNote",
+            "panelArchived",
+            "canHandoff"
+          ]) {
+            if (match[field] !== undefined) {
+              session[field] = match[field];
+            }
+          }
+        }
+      };
+      const walkProject = (project) => {
+        if (!project) {
+          return;
+        }
+        for (const session of project.sessions || []) {
+          mergeSession(session);
+        }
+        for (const child of project.childProjects || []) {
+          walkProject(child);
+        }
+      };
+      for (const session of sessionsTab.recent?.items || []) {
         mergeSession(session);
       }
-      for (const child of project.childProjects || []) {
-        walkProject(child);
+      for (const project of sessionsTab.currentProjects || []) {
+        walkProject(project);
       }
-    };
-    const sessionsTab = appState.sessionsTab || {};
-    for (const session of sessionsTab.recent?.items || []) {
-      mergeSession(session);
-    }
-    for (const project of sessionsTab.currentProjects || []) {
-      walkProject(project);
-    }
-    for (const project of sessionsTab.favorites || []) {
-      walkProject(project);
-    }
-    walkProject(sessionsTab.projects);
-    const archived = sessionsTab.archived || {};
-    for (const project of archived.projects || []) {
-      walkProject(project);
-    }
-    for (const session of archived.sessions || []) {
-      mergeSession(session);
-    }
-    const gtdTab = appState.gtdTab || {};
-    for (const bucket of gtdTab.buckets || []) {
-      for (const entry of bucket.items || []) {
-        if (entry && entry.kind === "session" && entry.session) {
-          mergeSession(entry.session);
+      for (const project of sessionsTab.favorites || []) {
+        walkProject(project);
+      }
+      for (const project of sessionsTab.projects?.items || []) {
+        walkProject(project);
+      }
+      const archived = sessionsTab.archived || {};
+      for (const project of archived.projects || []) {
+        walkProject(project);
+      }
+      for (const session of archived.sessions || []) {
+        mergeSession(session);
+      }
+      const gtdTab = appState.gtdTab || {};
+      for (const bucket of gtdTab.buckets || []) {
+        for (const entry of bucket.items || []) {
+          if (entry && entry.kind === "session" && entry.session) {
+            mergeSession(entry.session);
+          }
         }
       }
     }
@@ -212,7 +213,7 @@
         ? { summary: patch.activeStatus.summary ?? patch.activeStatus }
         : undefined;
     }
-    if (Array.isArray(patch.projects)) {
+    if (Array.isArray(patch.projects) && patch.projects.length > 0) {
       const activeByProject = new Map();
       for (const entry of patch.projects) {
         if (entry && entry.key) {
@@ -236,7 +237,12 @@
       for (const project of sessionsTab.favorites || []) {
         mergeProjectState(project);
       }
-      mergeProjectState(sessionsTab.projects);
+      for (const project of sessionsTab.projects?.items || []) {
+        mergeProjectState(project);
+      }
+      for (const project of sessionsTab.archived?.projects || []) {
+        mergeProjectState(project);
+      }
     }
   }
 
@@ -1382,6 +1388,7 @@
       session.tooltip || "",
       session.gtdStatusLabel || "",
       session.runtimeStatus ? session.runtimeStatus.state || "" : "",
+      session.runtimeStatus && session.runtimeStatus.inactiveKind ? session.runtimeStatus.inactiveKind : "",
       session.runtimeStatus && session.runtimeStatus.detail ? session.runtimeStatus.detail : "",
       session.runtimeStatus && session.runtimeStatus.progress ? session.runtimeStatus.progress : "",
       session.panelArchived ? 1 : 0,
@@ -1500,12 +1507,14 @@
       level,
       options.showCurrentBadge ? 1 : 0,
       project.key,
+      project.projectPath || "",
       project.displayName || "",
       project.sessionCount ?? 0,
       project.favorited ? 1 : 0,
       project.hasNote ? 1 : 0,
       project.activeState || "",
       project.tooltip || "",
+      project.sortMode || "",
       project.archived ? 1 : 0,
       project.expanded ? 1 : 0,
       project.remaining ?? 0,
@@ -1759,7 +1768,8 @@
     for (const msg of warnings || []) {
       const key = `warn:${index}`;
       const sig = rowSig(msg);
-      if (!reusableRow(key, sig)) {
+      const reused = reusableRow(key, sig);
+      if (!reused) {
         const el = document.createElement("div");
         el.className = "warning-banner";
         el.textContent = msg;
@@ -1767,14 +1777,14 @@
         el.dataset.sig = sig;
         pushTreeRow(el);
       } else {
-        pushTreeRow(reusableRow(key, sig));
+        pushTreeRow(reused);
       }
       index++;
     }
   }
 
-  function renderEmptyState(title, hint) {
-    const key = "empty";
+  function renderEmptyState(title, hint, keyScope = "global") {
+    const key = `empty:${keyScope}`;
     const sig = rowSig(title, hint || "");
     const reused = reusableRow(key, sig);
     if (reused) {
@@ -1869,7 +1879,7 @@
         pushTreeRow(row);
         if (expanded) {
           if (data.recent.emptyMessage && data.recent.items.length === 0) {
-            renderEmptyState(data.recent.emptyMessage, uiStrings.noSessionsHint);
+            renderEmptyState(data.recent.emptyMessage, uiStrings.noSessionsHint, "recent");
           } else {
             for (const s of data.recent.items) {
               pushTreeRow(renderSessionRow(s, 1, "recent"));
@@ -1957,7 +1967,8 @@
           if (archived.projects.length === 0 && archived.sessions.length === 0) {
             renderEmptyState(
               archived.emptyMessage || uiStrings.noArchivedItems || "No archived items",
-              uiStrings.noArchivedItemsHint
+              uiStrings.noArchivedItemsHint,
+              "archived"
             );
           } else {
             for (const proj of archived.projects) {

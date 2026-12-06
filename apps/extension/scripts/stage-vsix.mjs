@@ -73,13 +73,15 @@ pnpm-workspace.yaml
 }
 
 function buildStagingPackageJson(extensionPkg) {
-  // The esbuild bundle inlines @agent-resume/core and @agent-resume/acp-host,
-  // so neither workspace package (nor their transitive deps) ships in the VSIX.
+  // The esbuild bundle inlines @agent-resume/core, @agent-resume/acp-host,
+  // @agentclientprotocol/sdk, and zod, so none of them ship in VSIX node_modules.
   // marked/dompurify stay real dependencies: webviews load them from
   // node_modules files at runtime.
   const deps = { ...extensionPkg.dependencies };
   delete deps["@agent-resume/core"];
   delete deps["@agent-resume/acp-host"];
+  delete deps["@agentclientprotocol/sdk"];
+  delete deps["zod"];
 
   return {
     name: extensionPkg.name,

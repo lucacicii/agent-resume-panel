@@ -54,6 +54,7 @@ interface SearchProjectPayload {
 
 interface WebviewMessage {
   type?: string;
+  requestId?: number;
   provider?: AgentProvider;
   id?: string;
   relMdPath?: string;
@@ -594,6 +595,7 @@ async function handleQueryPageMessage(
 
   webview.postMessage({
     type: "pageResult",
+    ...(typeof message.requestId === "number" ? { requestId: message.requestId } : {}),
     column: column ?? "all",
     append: Boolean(columns && (message.offset ?? 0) > 0),
     sessions: res.sessions,

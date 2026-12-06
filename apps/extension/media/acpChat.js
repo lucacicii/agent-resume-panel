@@ -55,6 +55,8 @@
   let historySentinel = null;
   let historyObserver = null;
   let historyLoadingOlder = false;
+  let historyLoadTimer = null;
+  let historyGen = 0;
 
   if (typeof marked !== "undefined") {
     marked.setOptions({ breaks: true, gfm: true });
@@ -684,6 +686,7 @@
 
     const textEl = card.querySelector(".text");
     clearStreamDom(textEl);
+    textEl.classList.remove("plain-stream");
     const text = message.text || "";
     card.dataset.rawText = text;
     card.dataset.hasAnswerText = text.trim() ? "1" : "";
@@ -1120,10 +1123,21 @@
 
     let row = findMessageRow(message.id);
     if (!row) {
+      if (historyOlder.length) {
+        historyOlder = historyOlder.filter((entry) => entry.id !== message.id);
+      }
       row = appendMessage(message);
     }
     if (!row) {
       return null;
+    }
+    if (streamView && streamView.id === message.id) {
+      streamText = message.text || "";
+      streamThinking = message.thinking || "";
+      streamView.mdHtml = "";
+      streamView.mdUpTo = 0;
+      streamView.lastMdAt = 0;
+      streamView.mdDirty = false;
     }
 
     const card = getTurnCard(row);
@@ -1229,7 +1243,8 @@
     textEl.classList.remove("plain-stream");
     textEl.classList.add("markdown-body");
     let mdBody = textEl._mdBody;
-    if (!mdBody) {
+    const createdMdDom = !mdBody;
+    if (createdMdDom) {
       textEl.textContent = "";
       mdBody = document.createElement("div");
       mdBody.className = "stream-md";
@@ -1240,7 +1255,7 @@
       textEl._mdBody = mdBody;
       textEl._mdTail = tailEl;
     }
-    if (streamView.mdDirty) {
+    if (createdMdDom || streamView.mdDirty) {
       mdBody.innerHTML = streamView.mdHtml;
       streamView.mdDirty = false;
     }
@@ -1262,6 +1277,9 @@
 
     if (!streamView || streamView.id !== delta.id) {
       resetStreamView();
+      if (delta.text === undefined && delta.deltaText && card.dataset.rawText) {
+        streamText = card.dataset.rawText;
+      }
       streamView = { id: delta.id, mdHtml: "", mdUpTo: 0, lastMdAt: 0, mdDirty: false };
     }
     if (delta.text !== undefined) {
@@ -1505,6 +1523,7 @@
     updateSendStopButton();
     if (!merged.isRunning) {
       flushPendingDelta();
+      resetStreamView();
       clearStreamingRow();
     }
   }
@@ -1762,6 +1781,11 @@
   lightboxEl?.addEventListener("click", closeLightbox);
 
   function teardownHistoryLoader() {
+    historyGen += 1;
+    if (historyLoadTimer != null) {
+      clearTimeout(historyLoadTimer);
+      historyLoadTimer = null;
+    }
     if (historyObserver) {
       historyObserver.disconnect();
       historyObserver = null;
@@ -1781,13 +1805,18 @@
       return;
     }
     historyLoadingOlder = true;
+    const gen = historyGen;
     const chunk = historyOlder.slice(Math.max(0, historyOlder.length - HISTORY_CHUNK));
     historyOlder = historyOlder.slice(0, Math.max(0, historyOlder.length - HISTORY_CHUNK));
 
-    setTimeout(() => {
+    historyLoadTimer = setTimeout(() => {
+      historyLoadTimer = null;
+      if (gen !== historyGen) {
+        return;
+      }
       const fragment = document.createDocumentFragment();
       for (const entry of chunk) {
-        if (entry.role === "tool") {
+        if (entry.role === "tool" || rowById.has(entry.id)) {
           continue;
         }
         fragment.appendChild(buildMessageRow(entry));

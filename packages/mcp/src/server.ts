@@ -42,6 +42,7 @@ import {
   readNoteFile,
   readSessionTranscriptSlice,
   reconcileNotesIndex,
+  resetSearchIndexSchemaCache,
   resolveIndexedProjectId,
   setNotesGtdStatus,
   setSessionsGtdStatus,
@@ -524,6 +525,48 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
   let activeFreshSync: Promise<void> | undefined;
 
   async function ensureFreshSearchIndex(forceRefresh = false): Promise<string | undefined> {
+    const startSync = (
+      runNeedCatalog: boolean,
+      runNeedSearch: boolean,
+      resetSchema: boolean
+    ): Promise<void> =>
+      (async () => {
+        let catalogSynced = false;
+        // Refresh catalog from native agent homes when configured (skip if VS Code recently wrote catalog.db)
+        if (paths.catalogSyncOptions && runNeedCatalog) {
+          try {
+            await ensureExtensionCatalogSchema(paths.catalogDbPath);
+            await syncAgentSessions({
+              ...paths.catalogSyncOptions,
+              dbPath: paths.catalogDbPath,
+              panelHome: paths.panelHome,
+              stalePolicy: "off"
+            });
+            lastCatalogSyncMs = Date.now();
+            catalogSynced = true;
+          } catch {
+            // Keep serving existing catalog data if a provider directory is unavailable
+          }
+        }
+
+        if (runNeedSearch || catalogSynced) {
+          if (resetSchema) {
+            resetSearchIndexSchemaCache(paths.searchIndexDbPath);
+          }
+          await ensureExtensionCatalogSchema(paths.catalogDbPath);
+          await syncSearchIndex({
+            catalogDbPath: paths.catalogDbPath,
+            indexDbPath: paths.searchIndexDbPath,
+            panelHome: paths.panelHome,
+            antigravityHome: paths.antigravityHome,
+            opencodeHome: paths.opencodeHome,
+            almaHome: paths.almaHome
+          });
+          lastSearchSyncMs = Date.now();
+          lastSyncedAtIso = new Date(lastSearchSyncMs).toISOString();
+        }
+      })();
+
     const now = Date.now();
     const catalogMtime = await fileMtimeMsSafe(paths.catalogDbPath);
     const hasSearchIndex = catalogMtime !== 0 && (await fileExists(paths.searchIndexDbPath));
@@ -543,61 +586,37 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       return lastSyncedAtIso;
     }
 
-    const run = async () => {
-      let catalogSynced = false;
-      // Refresh catalog from native agent homes when configured (skip if VS Code recently wrote catalog.db)
-      if (paths.catalogSyncOptions && needCatalog) {
-        try {
-          await ensureExtensionCatalogSchema(paths.catalogDbPath);
-          await syncAgentSessions({
-            ...paths.catalogSyncOptions,
-            dbPath: paths.catalogDbPath,
-            panelHome: paths.panelHome,
-            stalePolicy: "off"
-          });
-          lastCatalogSyncMs = Date.now();
-          catalogSynced = true;
-        } catch {
-          // Keep serving existing catalog data if a provider directory is unavailable
-        }
-      }
-
-      if (needSearch || catalogSynced) {
-        await ensureExtensionCatalogSchema(paths.catalogDbPath);
-        await syncSearchIndex({
-          catalogDbPath: paths.catalogDbPath,
-          indexDbPath: paths.searchIndexDbPath,
-          panelHome: paths.panelHome,
-          antigravityHome: paths.antigravityHome,
-          opencodeHome: paths.opencodeHome,
-          almaHome: paths.almaHome
-        });
-        lastSearchSyncMs = Date.now();
-        lastSyncedAtIso = new Date(lastSearchSyncMs).toISOString();
-      }
-    };
-
-    // Cold start (no successful sync yet) or explicit refresh: wait inline so the
-    // caller gets real data. Warm cache with an expired TTL: kick the sync off in
-    // the background and serve the current index immediately — callers already
-    // accept <=30s staleness, and blocking every tool call on a full rescan was
-    // the dominant latency source.
-    if (forceRefresh || lastSyncedAtIso === undefined) {
+    // Cold start (no successful sync yet), missing search index file, or explicit
+    // forceRefresh: wait inline so the caller gets real data. When forceRefresh
+    // arrives while a non-forced background sync is already in flight, wait for
+    // the background sync to finish and then run a fresh forced sync so the
+    // caller's explicit refresh is never bypassed.
+    if (forceRefresh || lastSyncedAtIso === undefined || !hasSearchIndex) {
       if (activeFreshSync) {
         await activeFreshSync;
-        return lastSyncedAtIso;
+        if (!forceRefresh && lastSyncedAtIso !== undefined && (await fileExists(paths.searchIndexDbPath))) {
+          return lastSyncedAtIso;
+        }
       }
-      activeFreshSync = run().finally(() => {
-        activeFreshSync = undefined;
+      const missingNow = !(await fileExists(paths.searchIndexDbPath));
+      const task = startSync(
+        forceRefresh ? Boolean(paths.catalogSyncOptions) : needCatalog,
+        forceRefresh ? (await fileMtimeMsSafe(paths.catalogDbPath)) !== 0 : needSearch || missingNow,
+        missingNow
+      ).finally(() => {
+        if (activeFreshSync === task) {
+          activeFreshSync = undefined;
+        }
       });
-      await activeFreshSync;
+      activeFreshSync = task;
+      await task;
       return lastSyncedAtIso;
     }
 
     if (!activeFreshSync) {
       // Background path has no caller awaiting it: catch rejections so a transient
       // DB/IO error can never become an unhandledRejection that crashes MCP.
-      activeFreshSync = run()
+      const task = startSync(needCatalog, needSearch, false)
         .catch((error) => {
           console.error(
             "[agent-resume-mcp] background index sync failed:",
@@ -605,8 +624,11 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           );
         })
         .finally(() => {
-          activeFreshSync = undefined;
+          if (activeFreshSync === task) {
+            activeFreshSync = undefined;
+          }
         });
+      activeFreshSync = task;
     }
     return lastSyncedAtIso;
   }

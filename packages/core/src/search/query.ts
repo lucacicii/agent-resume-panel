@@ -349,7 +349,6 @@ async function querySingleColumn(
     trigramTerms,
     cjkBigramTerms,
     shortLikeTerms,
-    shortLikeMode: "all",
     operator: "AND",
     limit: 500
   });
@@ -411,7 +410,6 @@ async function querySingleColumn(
           trigramTerms: [],
           cjkBigramTerms: [],
           shortLikeTerms,
-          shortLikeMode: "all",
           operator: "OR",
           limit: 300
         })
@@ -525,8 +523,12 @@ async function querySingleColumn(
     }
   }
 
+  // Drop any fuzzy-only rows whose underlying doc was deleted between the fuzzy
+  // pool scan and hydration so malformed partial rows are never emitted.
+  const hydratedPage = pageSlice.filter((entry) => !entry.fuzzyOnly);
+
   // Fetch body text ONLY for visible page slice hits that need body snippets
-  const bodyIds = pageSlice
+  const bodyIds = hydratedPage
     .filter((entry) => entry.needsBodySnippet)
     .map((entry) => entry.row.id);
 
@@ -543,7 +545,7 @@ async function querySingleColumn(
     }
   }
 
-  const items = pageSlice.map((entry) => {
+  const items = hydratedPage.map((entry) => {
     let snippets: string[] | undefined;
     let snippet: string | undefined;
     if (entry.needsBodySnippet) {
@@ -571,9 +573,6 @@ async function runCandidateSql(
     trigramTerms: string[];
     cjkBigramTerms: string[];
     shortLikeTerms: string[];
-    /** Which columns short-term LIKE predicates scan. "all" is the classic behavior. */
-    shortLikeMode?: "all" | "meta" | "body";
-    excludeIds?: number[];
     operator: "AND" | "OR";
     limit: number;
   }
@@ -612,44 +611,24 @@ async function runCandidateSql(
   }
 
   if (spec.shortLikeTerms.length > 0) {
-    const mode = spec.shortLikeMode ?? "all";
     const termPredicates: string[] = [];
     for (const term of spec.shortLikeTerms) {
       const like = `%${escapeLike(term)}%`;
-      if (mode === "body") {
-        termPredicates.push(`(d.body LIKE ? ESCAPE '\\' COLLATE NOCASE)`);
-        params.push(like);
-      } else if (mode === "meta") {
-        termPredicates.push(
-          `(d.title LIKE ? ESCAPE '\\' COLLATE NOCASE
-            OR d.summary LIKE ? ESCAPE '\\' COLLATE NOCASE
-            OR d.project_path LIKE ? ESCAPE '\\' COLLATE NOCASE
-            OR d.branch LIKE ? ESCAPE '\\' COLLATE NOCASE
-            OR d.filename LIKE ? ESCAPE '\\' COLLATE NOCASE)`
-        );
-        params.push(like, like, like, like, like);
-      } else {
-        termPredicates.push(
-          `(d.title LIKE ? ESCAPE '\\' COLLATE NOCASE
-            OR d.summary LIKE ? ESCAPE '\\' COLLATE NOCASE
-            OR d.project_path LIKE ? ESCAPE '\\' COLLATE NOCASE
-            OR d.branch LIKE ? ESCAPE '\\' COLLATE NOCASE
-            OR d.filename LIKE ? ESCAPE '\\' COLLATE NOCASE
-            OR d.body LIKE ? ESCAPE '\\' COLLATE NOCASE)`
-        );
-        params.push(like, like, like, like, like, like);
-      }
+      termPredicates.push(
+        `(d.title LIKE ? ESCAPE '\\' COLLATE NOCASE
+          OR d.summary LIKE ? ESCAPE '\\' COLLATE NOCASE
+          OR d.project_path LIKE ? ESCAPE '\\' COLLATE NOCASE
+          OR d.branch LIKE ? ESCAPE '\\' COLLATE NOCASE
+          OR d.filename LIKE ? ESCAPE '\\' COLLATE NOCASE
+          OR d.body LIKE ? ESCAPE '\\' COLLATE NOCASE)`
+      );
+      params.push(like, like, like, like, like, like);
     }
     if (spec.operator === "OR") {
       clauses.push(`(${termPredicates.join(" OR ")})`);
     } else {
       clauses.push(...termPredicates);
     }
-  }
-
-  if (spec.excludeIds && spec.excludeIds.length > 0) {
-    clauses.push(`d.id NOT IN (${spec.excludeIds.map(() => "?").join(", ")})`);
-    params.push(...spec.excludeIds);
   }
 
   params.push(spec.limit);

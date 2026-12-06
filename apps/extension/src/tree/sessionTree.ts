@@ -693,6 +693,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     return [];
   }
   refresh(): void {
+    this.queryDedupCache.clear();
+    this.invalidateSessionsCache();
     this.onDidChangeTreeDataEmitter.fire();
   }
 
@@ -828,6 +830,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       });
       this.cachedRecentSessions = page.sessions;
       this.cachedRecentTotal = page.total;
+      this.invalidateSessionsCache();
       if (page.sessions.length === 0) {
         const emptyMsg = this.emptyFilterMessage();
         if (emptyMsg) {
@@ -1044,6 +1047,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       } else {
         this.cachedProjectSessions.set(key, page.sessions);
       }
+      this.invalidateSessionsCache();
       const children: TreeNode[] = [
         ...(element.childProjects ?? []),
         ...page.sessions.map((session) => ({

@@ -534,33 +534,32 @@
     }
   }
 
-  // In-flight query keys (FIFO). Responses that answer a superseded query are dropped
-  // instead of flashing outdated results while the user keeps typing.
-  let pendingPageQueries = [];
-  const MAX_PENDING_PAGE_QUERIES = 12;
+  // Monotonic per-slot request IDs echoed back by the host in `pageResult`.
+  // Out-of-order responses from earlier queries are dropped without disturbing
+  // newer in-flight queries (replacing the broken FIFO queue).
+  let nextPageRequestId = 0;
+  let latestRequestIdBySlot = { all: 0, session: 0, acp: 0, note: 0 };
+  let initRev = 0;
 
-  function pageQueryKey(column, offset) {
-    return JSON.stringify([column || "all", offset, query, selectedProjectPath || "", selectedGtdFilter || ""]);
-  }
-
-  function trackPageQuery(column, offset) {
-    pendingPageQueries.push({ column: column || "all", key: pageQueryKey(column, offset) });
-    if (pendingPageQueries.length > MAX_PENDING_PAGE_QUERIES) {
-      pendingPageQueries.shift();
+  function allocateRequestId(slot) {
+    nextPageRequestId += 1;
+    if (slot === "all") {
+      latestRequestIdBySlot.all = nextPageRequestId;
+      latestRequestIdBySlot.session = nextPageRequestId;
+      latestRequestIdBySlot.acp = nextPageRequestId;
+      latestRequestIdBySlot.note = nextPageRequestId;
+    } else {
+      latestRequestIdBySlot[slot] = nextPageRequestId;
     }
-  }
-
-  function popPageQuery(column) {
-    const want = column || "all";
-    const idx = pendingPageQueries.findIndex((entry) => entry.column === want);
-    return idx >= 0 ? pendingPageQueries.splice(idx, 1)[0].key : null;
+    return nextPageRequestId;
   }
 
   function requestAllColumns() {
     loadingColumns = { session: true, acp: true, note: true };
-    trackPageQuery(undefined, 0);
+    const requestId = allocateRequestId("all");
     vscode.postMessage({
       type: "queryPage",
+      requestId,
       column: "all",
       sessionsOffset: 0,
       acpOffset: 0,
@@ -581,9 +580,10 @@
         : column === "acp"
           ? state.acp.items.length
           : state.notes.items.length;
-    trackPageQuery(column, currentLen);
+    const requestId = allocateRequestId(column);
     vscode.postMessage({
       type: "queryPage",
+      requestId,
       column,
       offset: currentLen,
       limit: PAGE_SIZE,
@@ -641,13 +641,13 @@
         ? uiStrings.emptyNoMatchProject || "No matches in this project."
         : uiStrings.emptyNoMatchSearch || "No matches found.";
       empty.dataset.rowKey = `${column}:__empty`;
-      empty.dataset.rowSig = `${selectedProjectPath ? 1 : 0}|${query}`;
+      empty.dataset.rowSig = `${initRev}|${selectedProjectPath ? 1 : 0}|${query}`;
       desired.push(empty);
     } else {
       for (const item of items) {
         const card = builder(item);
-        card.dataset.rowKey = `${column}:${item.id ?? item.noteId ?? item.title ?? ""}`;
-        card.dataset.rowSig = JSON.stringify([item, query, selectedProjectPath || "", previewLoadingKey || ""]);
+        card.dataset.rowKey = `${column}:${item.provider ?? ""}:${item.id ?? item.noteId ?? item.title ?? ""}`;
+        card.dataset.rowSig = JSON.stringify([initRev, item, query, selectedProjectPath || "", previewLoadingKey || ""]);
         desired.push(card);
       }
     }
@@ -665,7 +665,7 @@
       moreBtn.addEventListener("click", () => requestMoreColumn(column));
       moreWrap.appendChild(moreBtn);
       moreWrap.dataset.rowKey = `${column}:__more`;
-      moreWrap.dataset.rowSig = `${remaining}|${moreBtn.disabled ? 1 : 0}`;
+      moreWrap.dataset.rowSig = `${initRev}|${remaining}|${moreBtn.disabled ? 1 : 0}`;
       desired.push(moreWrap);
     }
 
@@ -1260,6 +1260,9 @@
     const message = event.data;
 
     if (message.type === "init") {
+      initRev += 1;
+      // Invalidate any in-flight pageResult from before this init snapshot.
+      allocateRequestId("all");
       uiStrings = message.uiStrings || {};
       previewUiStrings = message.previewUiStrings || {};
       providerIcons = message.providerIcons || {};
@@ -1295,6 +1298,12 @@
     if (message.type === "pageResult") {
       const col = message.column;
       const isSingleColumn = col === "session" || col === "acp" || col === "note";
+      const slot = isSingleColumn ? col : "all";
+      if (typeof message.requestId === "number" && message.requestId !== latestRequestIdBySlot[slot]) {
+        // Answer belongs to a superseded/out-of-order query — drop it while keeping
+        // loadingColumns intact for the newer in-flight request.
+        return;
+      }
       const prevItems = isSingleColumn
         ? col === "session"
           ? state.sessions.items
@@ -1302,17 +1311,6 @@
             ? state.acp.items
             : state.notes.items
         : [];
-      const responseOffset = message.append ? prevItems.length : 0;
-      const responseKey = popPageQuery(isSingleColumn ? col : undefined);
-      if (responseKey !== null && responseKey !== pageQueryKey(isSingleColumn ? col : undefined, responseOffset)) {
-        // Answer belongs to a superseded query — drop it and keep waiting for the current one.
-        if (isSingleColumn) {
-          loadingColumns[col] = false;
-        } else {
-          loadingColumns = { session: false, acp: false, note: false };
-        }
-        return;
-      }
       if (isSingleColumn) {
         loadingColumns[col] = false;
         const incoming =

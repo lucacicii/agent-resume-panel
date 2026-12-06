@@ -157,12 +157,14 @@ async function loadJsonlTurnsCached(
     return cached.turns;
   }
   const turns = await extractJsonlFilesTurns(filePaths, provider);
-  if (cached) {
-    turnsCacheChars -= cached.chars;
+  const existing = turnsCache.get(key);
+  if (existing) {
+    turnsCacheChars -= existing.chars;
+    turnsCache.delete(key);
   }
   const chars = turns.reduce((total, turn) => total + turn.text.length, 0);
   turnsCacheChars += chars;
-  touchTurnsCache(key, { sig, turns, chars });
+  turnsCache.set(key, { sig, turns, chars });
   evictTurnsCache();
   return turns;
 }
@@ -467,7 +469,10 @@ async function loadSessionTurnsForSlice(
   const singleFile =
     options.provider === "chat"
       ? (refs?.threadPath as string | undefined) ?? acpThreadPath(options.panelHome, options.sessionId)
-      : refs?.kind === "jsonl" && Array.isArray(refs.paths) && refs.paths.length === 1
+      : options.provider !== "agy" &&
+          refs?.kind === "jsonl" &&
+          Array.isArray(refs.paths) &&
+          refs.paths.length === 1
         ? refs.paths[0]
         : undefined;
   if (!singleFile) {
