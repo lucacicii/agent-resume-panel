@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import { catalogDbPath } from "../panelHome";
-import { escapeSqlLiteral, runSqlite, runSqliteJson } from "../sqlite";
+import { escapeSqlLiteral, runSqlite, runSqliteJson, runSqliteTransaction } from "../sqlite";
 
 export interface AcpCatalogRecordInput {
   id: string;
@@ -45,19 +45,13 @@ function numberOrNull(value: number | undefined | null): string {
   return String(Math.floor(value));
 }
 
-/**
- * Upsert one ACP chat into catalog.sessions as provider=chat.
- * Does not overwrite user_title, hidden, session_summary, project_id, or a
- * user-moved project_path (project_path != native_project_path is kept).
- */
-export async function upsertAcpSessionInCatalog(
-  dbPath: string,
+/** Build the parameter-less upsert statement for one ACP chat record. */
+function acpUpsertStatement(
   panelHome: string,
   record: AcpCatalogRecordInput,
-  syncTimeMs = Date.now()
-): Promise<void> {
+  syncTimeMs: number
+): string {
   const id = record.id.trim();
-  if (!id) return;
   const title = (record.title || id).trim() || id;
   const projectPath = (record.projectPath || "").trim() || panelHome;
   const acpProvider = (record.acpProvider || "").trim() || "claude";
@@ -66,9 +60,7 @@ export async function upsertAcpSessionInCatalog(
   const messageCount = record.messageCount;
   const refs = buildAcpTranscriptRefs(panelHome, id);
 
-  await runSqlite(
-    dbPath,
-    `INSERT INTO sessions (
+  return `INSERT INTO sessions (
       provider, agent_session_id, title, project_path, native_project_path, updated_at_ms, archived, message_count, model, branch,
       source, acp_provider, hidden, last_synced_at_ms, transcript_kind, transcript_refs
     ) VALUES (
@@ -91,8 +83,21 @@ export async function upsertAcpSessionInCatalog(
       acp_provider=excluded.acp_provider,
       last_synced_at_ms=excluded.last_synced_at_ms,
       transcript_kind=excluded.transcript_kind,
-      transcript_refs=excluded.transcript_refs;`
-  );
+      transcript_refs=excluded.transcript_refs`;
+}
+
+/** Upsert one ACP chat into catalog.sessions as provider=chat.
+ * Does not overwrite user_title, hidden, session_summary, project_id, or a
+ * user-moved project_path (project_path != native_project_path is kept).
+ */
+export async function upsertAcpSessionInCatalog(
+  dbPath: string,
+  panelHome: string,
+  record: AcpCatalogRecordInput,
+  syncTimeMs = Date.now()
+): Promise<void> {
+  if (!record.id.trim()) return;
+  await runSqliteTransaction(dbPath, [acpUpsertStatement(panelHome, record, syncTimeMs)]);
 }
 
 /** Hard-delete catalog row when ACP JSONL session is deleted. */
@@ -121,30 +126,33 @@ export async function syncAcpRecordsIntoCatalog(
   records: AcpCatalogRecordInput[],
   syncTimeMs = Date.now()
 ): Promise<number> {
-  let count = 0;
+  const statements: string[] = [];
   for (const record of records) {
-    await upsertAcpSessionInCatalog(dbPath, panelHome, record, syncTimeMs);
-    count += 1;
+    if (!record.id.trim()) continue;
+    statements.push(acpUpsertStatement(panelHome, record, syncTimeMs));
   }
   // Refresh sync_state for chat (best-effort; legacy databases may have extended columns).
+  const syncStateStatements: string[] = [];
+  syncStateStatements.push(`INSERT INTO sync_state(provider, last_sync_at_ms) VALUES('chat', ${syncTimeMs})
+     ON CONFLICT(provider) DO UPDATE SET last_sync_at_ms=excluded.last_sync_at_ms`);
+  syncStateStatements.push(`UPDATE sync_state SET status='ok', session_count=${statements.length}, warning=NULL WHERE provider='chat'`);
   try {
-    await runSqlite(
-      dbPath,
-      `INSERT INTO sync_state(provider, last_sync_at_ms) VALUES('chat', ${syncTimeMs})
-       ON CONFLICT(provider) DO UPDATE SET last_sync_at_ms=excluded.last_sync_at_ms;`
-    );
-  } catch {
-    /* older schema */
+    await runSqliteTransaction(dbPath, [...statements, ...syncStateStatements]);
+  } catch (error) {
+    // sync_state columns status/session_count may be absent on older schemas —
+    // retry with the mandatory statements only.
+    try {
+      await runSqliteTransaction(dbPath, statements);
+    } catch {
+      throw error;
+    }
+    try {
+      await runSqliteTransaction(dbPath, [syncStateStatements[0]]);
+    } catch {
+      /* older schema */
+    }
   }
-  try {
-    await runSqlite(
-      dbPath,
-      `UPDATE sync_state SET status='ok', session_count=${count}, warning=NULL WHERE provider='chat';`
-    );
-  } catch {
-    /* optional extended columns */
-  }
-  return count;
+  return statements.length;
 }
 
 export function catalogDbForPanelHome(panelHome: string): string {

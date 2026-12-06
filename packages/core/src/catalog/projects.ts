@@ -7,7 +7,7 @@ import {
   toPortableKey
 } from "../pathUtils";
 import { getMachineId } from "../machineId";
-import { escapeSqlLiteral, runSqlite, runSqliteJson } from "../sqlite";
+import { escapeSqlLiteral, runSqlite, runSqliteJson, runSqliteTransaction } from "../sqlite";
 
 export interface ProjectRow {
   projectId: string;
@@ -418,114 +418,220 @@ export async function reconcileProjectsFromSessions(
   const machineId = options?.machineId || (await getMachineId());
   const now = Date.now();
 
-  const sessionPaths = await runSqliteJson<{
-    project_path: string;
+  // Load the whole project graph once and resolve everything in memory; all
+  // writes are emitted as statements and committed in a single transaction.
+  // The previous per-path ensureProjectForPath + UPDATE flow cost 4-8
+  // sequential DB round trips per project on every sync.
+  const [projectRows, localRows, sessionPaths, notePaths, linkRows, unlinked] = await Promise.all([
+    runSqliteJson<ProjectSqlRow>(
+      dbPath,
+      `SELECT project_id, portable_key, alias, hidden, pinned, last_seen_at_ms, updated_at_ms, archived_at_ms, absorbed_keys
+       FROM projects;`
+    ),
+    runSqliteJson<LocalPathSqlRow>(
+      dbPath,
+      `SELECT project_id, machine_id, absolute_path, updated_at_ms FROM project_local_paths;`
+    ),
+    runSqliteJson<{ project_path: string; hidden: number; cnt: number }>(
+      dbPath,
+      `SELECT project_path, hidden, COUNT(*) AS cnt
+       FROM sessions
+       WHERE project_path IS NOT NULL AND TRIM(project_path) != ''
+       GROUP BY project_path, hidden;`
+    ),
+    runSqliteJson<{ project_path: string }>(
+      dbPath,
+      `SELECT DISTINCT project_path FROM notes
+       WHERE project_path IS NOT NULL AND TRIM(project_path) != ''
+         AND scope = 'project';`
+    ).catch(() => [] as Array<{ project_path: string }>),
+    runSqliteJson<{ project_path: string; project_id: string }>(
+      dbPath,
+      `SELECT DISTINCT project_path, project_id FROM sessions
+       WHERE project_id IS NOT NULL AND TRIM(project_id) != '';`
+    ),
+    runSqliteJson<{ provider: string; agent_session_id: string; project_path: string; hidden: number }>(
+      dbPath,
+      `SELECT provider, agent_session_id, project_path, hidden FROM sessions
+       WHERE project_id IS NULL OR TRIM(project_id) = '';`
+    )
+  ]);
+
+  interface ProjectState {
+    projectId: string;
+    portableKey: string;
     hidden: number;
-    cnt: number;
-  }>(
-    dbPath,
-    `SELECT project_path, hidden, COUNT(*) AS cnt
-     FROM sessions
-     WHERE project_path IS NOT NULL AND TRIM(project_path) != ''
-     GROUP BY project_path, hidden;`
-  );
+    lastSeenAtMs: number | null;
+    created: boolean;
+  }
+  const byId = new Map<string, ProjectState>();
+  const byPortable = new Map<string, ProjectState>();
+  const absorbedBy = new Map<string, string>();
+  const localByPath = new Map<string, string>();
+  const localByProjectMachine = new Map<string, string>();
+  for (const row of projectRows) {
+    const state: ProjectState = {
+      projectId: row.project_id,
+      portableKey: row.portable_key,
+      hidden: Number(row.hidden) === 1 ? 1 : 0,
+      lastSeenAtMs: row.last_seen_at_ms == null ? null : Number(row.last_seen_at_ms),
+      created: false
+    };
+    byId.set(row.project_id, state);
+    if (!byPortable.has(row.portable_key)) byPortable.set(row.portable_key, state);
+    for (const key of parseAbsorbedKeys(row.absorbed_keys)) {
+      if (!absorbedBy.has(key)) absorbedBy.set(key, row.project_id);
+    }
+  }
+  for (const row of localRows) {
+    if (!localByPath.has(row.absolute_path)) localByPath.set(row.absolute_path, row.project_id);
+    localByProjectMachine.set(`${row.project_id}\0${row.machine_id}`, row.absolute_path);
+  }
 
-  const notePaths = await runSqliteJson<{ project_path: string }>(
-    dbPath,
-    `SELECT DISTINCT project_path FROM notes
-     WHERE project_path IS NOT NULL AND TRIM(project_path) != ''
-       AND scope = 'project';`
-  ).catch(() => [] as Array<{ project_path: string }>);
+  const statements: string[] = [];
+  let linkedSessions = 0;
+  let createdCount = 0;
 
-  const pathStats = new Map<string, { visible: number; total: number }>();
+  const resolveOrCreate = (absolute: string): ProjectState => {
+    const portableKey = toPortableKey(absolute);
+    let state = byPortable.get(portableKey);
+    if (!state) {
+      const owner = localByPath.get(absolute);
+      if (owner) state = byId.get(owner);
+    }
+    if (!state) {
+      const absorber = absorbedBy.get(portableKey);
+      if (absorber) state = byId.get(absorber);
+    }
+    if (!state) {
+      state = {
+        projectId: newProjectId(),
+        portableKey,
+        hidden: 0,
+        lastSeenAtMs: now,
+        created: true
+      };
+      byId.set(state.projectId, state);
+      byPortable.set(portableKey, state);
+      createdCount++;
+      statements.push(
+        `INSERT INTO projects (project_id, portable_key, alias, hidden, pinned, last_seen_at_ms, updated_at_ms)
+         VALUES ('${escapeSqlLiteral(state.projectId)}', '${escapeSqlLiteral(portableKey)}', '', 0, 0, ${now}, ${now});`
+      );
+    } else if (state.created || (state.lastSeenAtMs ?? 0) < now - 60_000) {
+      // Touch last_seen at most once a minute per project instead of on every sync.
+      statements.push(
+        `UPDATE projects SET last_seen_at_ms = ${now} WHERE project_id = '${escapeSqlLiteral(state.projectId)}';`
+      );
+      state.lastSeenAtMs = now;
+    }
+    const canonical = portableKey === state.portableKey;
+    const localKey = `${state.projectId}\0${machineId}`;
+    if ((canonical || state.created) && localByProjectMachine.get(localKey) !== absolute) {
+      statements.push(
+        `INSERT INTO project_local_paths (project_id, machine_id, absolute_path, updated_at_ms)
+         VALUES ('${escapeSqlLiteral(state.projectId)}', '${escapeSqlLiteral(machineId)}', '${escapeSqlLiteral(absolute)}', ${now})
+         ON CONFLICT(project_id, machine_id) DO UPDATE SET
+           absolute_path = excluded.absolute_path,
+           updated_at_ms = excluded.updated_at_ms;`
+      );
+      localByProjectMachine.set(localKey, absolute);
+      if (!localByPath.has(absolute)) localByPath.set(absolute, state.projectId);
+    }
+    return state;
+  };
+
+  const pathStats = new Map<string, { visible: number; total: number; rawPaths: Set<string> }>();
   for (const row of sessionPaths) {
     const absolute = normalizeProjectPath(row.project_path);
-    const stat = pathStats.get(absolute) || { visible: 0, total: 0 };
+    const stat = pathStats.get(absolute) || { visible: 0, total: 0, rawPaths: new Set<string>() };
     const count = Number(row.cnt) || 0;
     stat.total += count;
     if (!row.hidden) {
       stat.visible += count;
     }
+    stat.rawPaths.add(row.project_path);
     pathStats.set(absolute, stat);
   }
   for (const row of notePaths) {
     const absolute = normalizeProjectPath(row.project_path);
     if (!pathStats.has(absolute)) {
-      pathStats.set(absolute, { visible: 0, total: 0 });
+      pathStats.set(absolute, { visible: 0, total: 0, rawPaths: new Set([row.project_path]) });
+    } else {
+      pathStats.get(absolute)!.rawPaths.add(row.project_path);
     }
   }
 
-  let linkedSessions = 0;
+  const currentIdsByPath = new Map<string, Set<string>>();
+  for (const row of linkRows) {
+    let ids = currentIdsByPath.get(row.project_path);
+    if (!ids) {
+      ids = new Set<string>();
+      currentIdsByPath.set(row.project_path, ids);
+    }
+    ids.add(row.project_id);
+  }
+
   const visibleByProject = new Map<string, number>();
-
   for (const [absolute, stat] of pathStats) {
-    const projectId = await ensureProjectForPath(dbPath, absolute, { machineId, touchSeen: true });
-    visibleByProject.set(projectId, (visibleByProject.get(projectId) || 0) + stat.visible);
+    const state = resolveOrCreate(absolute);
+    visibleByProject.set(state.projectId, (visibleByProject.get(state.projectId) || 0) + stat.visible);
 
-    const result = await runSqliteJson<{ changes: number }>(
-      dbPath,
-      `UPDATE sessions SET project_id = '${escapeSqlLiteral(projectId)}'
-       WHERE project_path = '${escapeSqlLiteral(absolute)}';
-       SELECT changes() AS changes;`
-    );
-    linkedSessions += Number(result[0]?.changes) || 0;
-
-    // Link any non-normalized path strings that share this portable key
-    const rawMatches = sessionPaths.filter(
-      (row) => toPortableKey(row.project_path) === toPortableKey(absolute)
-    );
-    for (const raw of rawMatches) {
-      if (normalizeProjectPath(raw.project_path) === absolute) continue;
-      const extra = await runSqliteJson<{ changes: number }>(
-        dbPath,
-        `UPDATE sessions SET project_id = '${escapeSqlLiteral(projectId)}'
-         WHERE project_path = '${escapeSqlLiteral(raw.project_path)}';
-         SELECT changes() AS changes;`
+    const existingIds = currentIdsByPath.get(absolute);
+    const alreadyLinked = existingIds !== undefined && existingIds.size === 1 && existingIds.has(state.projectId);
+    if (!alreadyLinked) {
+      statements.push(
+        `UPDATE sessions SET project_id = '${escapeSqlLiteral(state.projectId)}'
+         WHERE project_path = '${escapeSqlLiteral(absolute)}';`
       );
-      linkedSessions += Number(extra[0]?.changes) || 0;
+      linkedSessions += stat.total;
+    }
+
+    // Link any non-normalized path strings that share this portable key.
+    for (const raw of stat.rawPaths) {
+      if (normalizeProjectPath(raw) === absolute) continue;
+      const rawIds = currentIdsByPath.get(raw);
+      const rawLinked = rawIds !== undefined && rawIds.size === 1 && rawIds.has(state.projectId);
+      if (rawLinked) continue;
+      statements.push(
+        `UPDATE sessions SET project_id = '${escapeSqlLiteral(state.projectId)}'
+         WHERE project_path = '${escapeSqlLiteral(raw)}';`
+      );
     }
   }
 
-  // Link any remaining sessions by portable key of their project_path
-  const unlinked = await runSqliteJson<{
-    provider: string;
-    agent_session_id: string;
-    project_path: string;
-    hidden: number;
-  }>(
-    dbPath,
-    `SELECT provider, agent_session_id, project_path, hidden FROM sessions
-     WHERE project_id IS NULL OR TRIM(project_id) = '';`
-  );
+  // Link any remaining sessions by portable key of their project_path.
   for (const row of unlinked) {
     if (!row.project_path?.trim()) continue;
-    const projectId = await ensureProjectForPath(dbPath, row.project_path, { machineId, touchSeen: true });
+    const state = resolveOrCreate(normalizeProjectPath(expandHome(row.project_path.trim())));
     if (!row.hidden) {
-      visibleByProject.set(projectId, (visibleByProject.get(projectId) || 0) + 1);
+      visibleByProject.set(state.projectId, (visibleByProject.get(state.projectId) || 0) + 1);
     }
-    await runSqlite(
-      dbPath,
-      `UPDATE sessions SET project_id = '${escapeSqlLiteral(projectId)}'
+    statements.push(
+      `UPDATE sessions SET project_id = '${escapeSqlLiteral(state.projectId)}'
        WHERE provider = '${escapeSqlLiteral(row.provider)}'
          AND agent_session_id = '${escapeSqlLiteral(row.agent_session_id)}';`
     );
     linkedSessions += 1;
   }
 
-  // Unarchive projects that receive new visible sessions (keep older archived sessions archived)
+  // Unarchive projects that receive new visible sessions (keep older archived sessions archived).
   for (const [projectId, visible] of visibleByProject) {
-    if (visible > 0) {
-      await runSqlite(
-        dbPath,
+    const state = byId.get(projectId);
+    if (visible > 0 && state && state.hidden === 1) {
+      statements.push(
         `UPDATE projects
          SET hidden = 0, archived_at_ms = NULL, last_seen_at_ms = ${now}, updated_at_ms = ${now}
          WHERE project_id = '${escapeSqlLiteral(projectId)}' AND hidden = 1;`
       );
+      state.hidden = 0;
     }
   }
 
-  const countRows = await runSqliteJson<{ c: number }>(dbPath, `SELECT COUNT(*) AS c FROM projects;`);
-  return { projectCount: Number(countRows[0]?.c) || 0, linkedSessions };
+  if (statements.length > 0) {
+    await runSqliteTransaction(dbPath, statements);
+  }
+  return { projectCount: byId.size, linkedSessions };
 }
 
 async function isDirectory(dirPath: string): Promise<boolean> {
@@ -552,23 +658,29 @@ async function resolveExistingLocalPath(
   const machineId = await getMachineId();
   const persist = options?.persist !== false;
   const now = Date.now();
+  // Persist only when the stored row actually changes — listProjects resolves
+  // every project on every call, and unconditional upserts turned each render
+  // into a WAL write cycle per project.
+  const persistIfChanged = async (absolutePath: string): Promise<void> => {
+    if (!persist) return;
+    if (locals.find((row) => row.machine_id === machineId)?.absolute_path === absolutePath) return;
+    await upsertLocalPath(dbPath, projectId, machineId, absolutePath, now);
+    locals = locals.filter((row) => row.machine_id !== machineId);
+    locals.push({ project_id: projectId, machine_id: machineId, absolute_path: absolutePath, updated_at_ms: now });
+  };
 
   const localRow = locals.find((row) => row.machine_id === machineId);
   if (localRow?.absolute_path) {
     const candidate = normalizeProjectPath(expandHome(localRow.absolute_path));
     if (await isDirectory(candidate)) {
-      if (persist && candidate !== localRow.absolute_path) {
-        await upsertLocalPath(dbPath, projectId, machineId, candidate, now);
-      }
+      await persistIfChanged(candidate);
       return { path: candidate, source: "local" };
     }
   }
 
   const fromPortable = expandPortableKey(portableKey);
   if (fromPortable && (await isDirectory(fromPortable))) {
-    if (persist) {
-      await upsertLocalPath(dbPath, projectId, machineId, fromPortable, now);
-    }
+    await persistIfChanged(fromPortable);
     return { path: fromPortable, source: "portable" };
   }
 
@@ -577,9 +689,7 @@ async function resolveExistingLocalPath(
   for (const row of locals) {
     const rehomed = expandHome(row.absolute_path);
     if (!rehomed || !(await isDirectory(rehomed))) continue;
-    if (persist) {
-      await upsertLocalPath(dbPath, projectId, machineId, rehomed, now);
-    }
+    await persistIfChanged(rehomed);
     return {
       path: rehomed,
       source: row.machine_id === machineId ? "local" : "rehome"
@@ -606,16 +716,12 @@ async function resolveExistingLocalPath(
   for (const row of orderedSessionPaths) {
     const rehomed = expandHome(row.project_path);
     if (rehomed && (await isDirectory(rehomed))) {
-      if (persist) {
-        await upsertLocalPath(dbPath, projectId, machineId, rehomed, now);
-      }
+      await persistIfChanged(rehomed);
       return { path: rehomed, source: "rehome" };
     }
     const portableFromSession = expandPortableKey(toPortableKey(row.project_path));
     if (portableFromSession && (await isDirectory(portableFromSession))) {
-      if (persist) {
-        await upsertLocalPath(dbPath, projectId, machineId, portableFromSession, now);
-      }
+      await persistIfChanged(portableFromSession);
       return { path: portableFromSession, source: "portable" };
     }
   }

@@ -524,51 +524,43 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
   let activeFreshSync: Promise<void> | undefined;
 
   async function ensureFreshSearchIndex(forceRefresh = false): Promise<string | undefined> {
-    if (activeFreshSync) {
-      await activeFreshSync;
+    const now = Date.now();
+    const catalogMtime = await fileMtimeMsSafe(paths.catalogDbPath);
+    const hasSearchIndex = catalogMtime !== 0 && (await fileExists(paths.searchIndexDbPath));
+    const needCatalog =
+      !!paths.catalogSyncOptions &&
+      (forceRefresh ||
+        catalogMtime === 0 ||
+        (now - lastCatalogSyncMs > CATALOG_SYNC_TTL_MS && now - catalogMtime > CATALOG_MTIME_AVOID_MS));
+    const needSearch =
+      catalogMtime !== 0 &&
+      (forceRefresh ||
+        !hasSearchIndex ||
+        now - lastSearchSyncMs > SEARCH_SYNC_TTL_MS ||
+        catalogMtime > lastSearchSyncMs);
+
+    if (!needCatalog && !needSearch) {
       return lastSyncedAtIso;
     }
 
     const run = async () => {
-      const now = Date.now();
-      let catalogMtime = await fileMtimeMsSafe(paths.catalogDbPath);
-
       // Refresh catalog from native agent homes when configured (skip if VS Code recently wrote catalog.db)
-      if (paths.catalogSyncOptions) {
-        const shouldSyncCatalog =
-          forceRefresh ||
-          catalogMtime === 0 ||
-          (now - lastCatalogSyncMs > CATALOG_SYNC_TTL_MS &&
-            now - catalogMtime > CATALOG_MTIME_AVOID_MS);
-        if (shouldSyncCatalog) {
-          try {
-            await ensureExtensionCatalogSchema(paths.catalogDbPath);
-            await syncAgentSessions({
-              ...paths.catalogSyncOptions,
-              dbPath: paths.catalogDbPath,
-              panelHome: paths.panelHome,
-              stalePolicy: "off"
-            });
-            lastCatalogSyncMs = Date.now();
-            catalogMtime = await fileMtimeMsSafe(paths.catalogDbPath);
-          } catch {
-            // Keep serving existing catalog data if a provider directory is unavailable
-          }
+      if (paths.catalogSyncOptions && needCatalog) {
+        try {
+          await ensureExtensionCatalogSchema(paths.catalogDbPath);
+          await syncAgentSessions({
+            ...paths.catalogSyncOptions,
+            dbPath: paths.catalogDbPath,
+            panelHome: paths.panelHome,
+            stalePolicy: "off"
+          });
+          lastCatalogSyncMs = Date.now();
+        } catch {
+          // Keep serving existing catalog data if a provider directory is unavailable
         }
       }
 
-      if (catalogMtime === 0) {
-        return;
-      }
-
-      const hasSearchIndex = await fileExists(paths.searchIndexDbPath);
-      const shouldSyncSearch =
-        forceRefresh ||
-        !hasSearchIndex ||
-        Date.now() - lastSearchSyncMs > SEARCH_SYNC_TTL_MS ||
-        catalogMtime > lastSearchSyncMs;
-
-      if (shouldSyncSearch) {
+      if (needSearch) {
         await ensureExtensionCatalogSchema(paths.catalogDbPath);
         await syncSearchIndex({
           catalogDbPath: paths.catalogDbPath,
@@ -583,10 +575,28 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       }
     };
 
-    activeFreshSync = run().finally(() => {
-      activeFreshSync = undefined;
-    });
-    await activeFreshSync;
+    // Cold start (no successful sync yet) or explicit refresh: wait inline so the
+    // caller gets real data. Warm cache with an expired TTL: kick the sync off in
+    // the background and serve the current index immediately — callers already
+    // accept <=30s staleness, and blocking every tool call on a full rescan was
+    // the dominant latency source.
+    if (forceRefresh || lastSyncedAtIso === undefined) {
+      if (activeFreshSync) {
+        await activeFreshSync;
+        return lastSyncedAtIso;
+      }
+      activeFreshSync = run().finally(() => {
+        activeFreshSync = undefined;
+      });
+      await activeFreshSync;
+      return lastSyncedAtIso;
+    }
+
+    if (!activeFreshSync) {
+      activeFreshSync = run().finally(() => {
+        activeFreshSync = undefined;
+      });
+    }
     return lastSyncedAtIso;
   }
 

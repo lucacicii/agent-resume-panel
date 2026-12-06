@@ -1,7 +1,7 @@
 import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { escapeSqlLiteral, runSqlite, runSqliteJson, runSqliteTransaction } from "../sqlite";
+import { escapeSqlLiteral, runSqlite, runSqliteJson, runSqliteJsonRaw, runSqliteTransaction } from "../sqlite";
 import type { SearchDocRowInput } from "./types";
 
 export const SEARCH_SCHEMA_VERSION = "2";
@@ -39,6 +39,33 @@ interface CachedReadConnection {
   ino: number;
   dev: number;
   timer?: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Prepared-statement cache for read connections, keyed by SQL text. Entries
+ * die with their connection (WeakMap), so idle-close and invalidation clean
+ * up automatically.
+ */
+const readStmtCache = new WeakMap<
+  InstanceType<NodeDatabaseSyncType>,
+  Map<string, { all(...params: unknown[]): unknown[] }>
+>();
+
+function prepareCachedRead(
+  db: InstanceType<NodeDatabaseSyncType>,
+  sql: string
+): { all(...params: unknown[]): unknown[] } {
+  let stmts = readStmtCache.get(db);
+  if (!stmts) {
+    stmts = new Map();
+    readStmtCache.set(db, stmts);
+  }
+  let stmt = stmts.get(sql);
+  if (!stmt) {
+    stmt = db.prepare(sql);
+    stmts.set(sql, stmt);
+  }
+  return stmt;
 }
 
 const ensuredIndexPaths = new Set<string>();
@@ -94,6 +121,9 @@ CREATE INDEX IF NOT EXISTS idx_search_docs_type_project_id ON search_docs(doc_ty
 CREATE INDEX IF NOT EXISTS idx_search_docs_type_gtd ON search_docs(doc_type, gtd_status);
 CREATE INDEX IF NOT EXISTS idx_search_docs_type_provider ON search_docs(doc_type, provider);
 CREATE INDEX IF NOT EXISTS idx_search_docs_type_archived ON search_docs(doc_type, archived);
+-- Covering index for the per-sync change-detection scan; without it SQLite
+-- walks the main table and reads every doc body (~50ms at 2k docs).
+CREATE INDEX IF NOT EXISTS idx_search_docs_sig ON search_docs(doc_key, source_sig);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS search_docs_fts USING fts5(
   title,
@@ -305,6 +335,59 @@ export async function runSearchRead<T>(
   return operation(null);
 }
 
+/** Persistent write connections (one per index file), invalidated by inode change. */
+interface CachedWriteConnection {
+  db: InstanceType<NodeDatabaseSyncType>;
+  ino: number;
+  dev: number;
+}
+
+const writeConnections = new Map<string, CachedWriteConnection>();
+
+function acquireWriteDb(resolved: string): InstanceType<NodeDatabaseSyncType> | null {
+  if (!NodeDatabaseSync) {
+    return null;
+  }
+  let st: fsSync.Stats | undefined;
+  try {
+    st = fsSync.statSync(resolved);
+  } catch {
+    // first open creates the file
+  }
+
+  const existing = writeConnections.get(resolved);
+  if (existing && st && existing.ino === st.ino && existing.dev === st.dev) {
+    return existing.db;
+  }
+  dropWriteConnection(resolved);
+
+  const db = new NodeDatabaseSync(resolved);
+  db.exec(
+    `PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16000;`
+  );
+  try {
+    st = fsSync.statSync(resolved);
+  } catch {
+    // file vanished concurrently; run uncached
+  }
+  if (st) {
+    writeConnections.set(resolved, { db, ino: st.ino, dev: st.dev });
+  }
+  return db;
+}
+
+function dropWriteConnection(resolved: string): void {
+  const existing = writeConnections.get(resolved);
+  if (existing) {
+    writeConnections.delete(resolved);
+    try {
+      existing.db.close();
+    } catch {
+      // ignore close error
+    }
+  }
+}
+
 export async function runSearchWrite<T>(
   indexDbPath: string,
   operation: (db: InstanceType<NodeDatabaseSyncType> | null) => T | Promise<T>
@@ -313,18 +396,21 @@ export async function runSearchWrite<T>(
   const previous = indexWriteQueues.get(resolved) || Promise.resolve();
   const task = previous.then(async () => {
     if (NodeDatabaseSync) {
-      let db: InstanceType<NodeDatabaseSyncType> | undefined;
-      try {
-        db = new NodeDatabaseSync(resolved);
-        db.exec(
-          `PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16000;`
-        );
-        return await operation(db);
-      } finally {
+      const db = acquireWriteDb(resolved);
+      if (db) {
         try {
-          db?.close();
-        } catch {
-          // ignore close error
+          return await operation(db);
+        } catch (err) {
+          if (!isSchemaOrStaleDbError(err)) {
+            throw err;
+          }
+          // Stale schema/connection: reopen once and retry.
+          dropWriteConnection(resolved);
+          const reopened = acquireWriteDb(resolved);
+          if (!reopened) {
+            throw err;
+          }
+          return await operation(reopened);
         }
       }
     }
@@ -347,11 +433,30 @@ export async function querySearchSql<T>(
 ): Promise<T[]> {
   return runSearchRead(indexDbPath, async (db) => {
     if (db) {
-      const rows = db.prepare(sql).all(...params);
+      const rows = prepareCachedRead(db, sql).all(...params);
       return rows.map((row) => Object.assign({}, row) as T);
     }
     const interpolated = interpolateSqlParams(sql, params);
     return runSqliteJson<T>(indexDbPath, interpolated);
+  });
+}
+
+/**
+ * Like querySearchSql but skips per-row cloning (node:sqlite returns fresh
+ * null-prototype row objects per call). For hot internal readers that only
+ * touch fields; callers must not rely on row prototypes.
+ */
+export async function querySearchSqlRaw<T>(
+  indexDbPath: string,
+  sql: string,
+  params: unknown[] = []
+): Promise<T[]> {
+  return runSearchRead(indexDbPath, async (db) => {
+    if (db) {
+      return prepareCachedRead(db, sql).all(...params) as T[];
+    }
+    const interpolated = interpolateSqlParams(sql, params);
+    return runSqliteJsonRaw<T>(indexDbPath, interpolated);
   });
 }
 

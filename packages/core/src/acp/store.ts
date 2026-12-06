@@ -24,6 +24,8 @@ export interface AcpThreadStoreMessage {
 const LOCK_TIMEOUT_MS = 5_000;
 const LOCK_RETRY_MS = 40;
 const STALE_LOCK_MS = 30_000;
+/** Compaction kicks in above max(unique sessions × 4, this many) JSONL lines. */
+const ACP_SESSIONS_COMPACT_MIN_LINES = 256;
 
 export function acpSessionsPath(panelHome: string): string {
   return path.join(panelHome, "acp", "sessions.jsonl");
@@ -65,14 +67,32 @@ export async function insertAcpSessionRecord<T extends AcpSessionStoreRecord>(
   record: T
 ): Promise<void> {
   await withAcpStoreLock(panelHome, async () => {
-    const records = await loadAcpSessionRecords<T>(panelHome);
-    const index = records.findIndex((entry) => entry.id === record.id);
-    if (index >= 0) {
-      records[index] = record;
-    } else {
-      records.push(record);
+    // loadAcpSessionRecords dedupes by id with last-wins, so appending an
+    // updated record is format-equivalent to a full rewrite. Compact only
+    // when redundant lines pile up.
+    const filePath = acpSessionsPath(panelHome);
+    const raw = await fs.readFile(filePath, "utf8").catch(() => "");
+    const lines = raw.split(/\r?\n/).filter((line) => line.trim().length > 0);
+    const byId = new Map<string, AcpSessionStoreRecord>();
+    for (const line of lines) {
+      try {
+        const row = JSON.parse(line) as AcpSessionStoreRecord;
+        if (row.id) {
+          byId.set(row.id, row);
+        }
+      } catch {
+        /* skip malformed line */
+      }
     }
-    await writeAcpSessionRecords(panelHome, records);
+
+    if (lines.length <= Math.max(byId.size * 4, ACP_SESSIONS_COMPACT_MIN_LINES)) {
+      await ensureAcpStoreDirs(panelHome);
+      await fs.appendFile(filePath, `${JSON.stringify(record)}\n`, "utf8");
+      return;
+    }
+
+    byId.set(record.id, record);
+    await writeAcpSessionRecords(panelHome, [...byId.values()]);
   });
 }
 
