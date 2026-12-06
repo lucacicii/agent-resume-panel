@@ -8,6 +8,16 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.33.0]
+
+#### 性能优化与构建瘦身
+
+- **Core / SQLite / 搜索全链路提速**：`sqlite.ts` 与 `search/db.ts` 复用同进程持久化 SQLite 连接与只读预编译语句缓存（带 inode/WAL 校验与跨进程 checkpoint 保护）；同步与对账（`sessionSync`、`projects`、`acpCatalog`、`notes/reconcile`）全面改用单事务批量写入；搜索索引新增 `idx_search_docs_sig` 覆盖索引并优化 FTS5 `CROSS JOIN` 执行计划；新增增量 JSONL 分块提取缓存（仅解析追加片段），热同步提速最高达 **75x+**。
+- **Extension Host 异步化与增量更新**：将 `HerdrSessionTracker` / `runningSession` 的目录和 TTY 扫描异步并行化；对 `SessionStatusService`、`projectFilter`、`matcher`、`detectMcpClients` 与 `notesTree` 新增防抖或 TTL 记忆化缓存；`applySessionMenuContext` / `applyProjectMenuContext` 改为差量 `setContext`（Webview-only 模式跳过 0 IPC）；Sidebar 新增标签页按需构建、`statusPatch` 局部状态补丁与文件监听器/配置变更合并防抖。
+- **Webview 渲染与流式传输优化**：`sidebarPanel.js` 实现基于 `data-key` + `data-sig` 的 DOM 节点就地复用与 `statusPatch` 局部更新；`acpChat.js` 改用同帧合并 `deltaText` 增量传输、700ms 节流 Markdown 解析与近 80 条窗口化历史懒加载；`sessionSearch.js` 引入单调 `requestId` 防止乱序渲染并复用结果卡片；`previewMarkdown.js` 基于 CSS Custom Highlight API 实现零 DOM 改动的预览页内查找与缓存切换。
+- **esbuild 单包打包与 Manifest / VSIX 瘦身**：扩展主入口通过 `esbuild` 打包为单一 `out/extension.js` 并内联工作区依赖与 `zod`/`@agentclientprotocol/sdk`；清理 7 个废弃语种的残留菜单贡献（`package.json` 体积显著压缩）并移除 VSIX 中冗余包，打包产物体积降至 **2.44 MB（91 个文件）**。
+- **MCP 服务背景预热**：`packages/mcp` 暖缓存命中 TTL 过期时改为后台异步刷新并立即返回当前索引，同时保障显式 `refresh: true` 与索引缺失场景同步等待重建。
+
 ### [2.32.1]
 
 #### 改进
@@ -815,6 +825,16 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.33.0]
+
+#### Performance & Packaging Optimization
+
+- **Core / SQLite / Search Engine Speedups**: Added persistent `node:sqlite` connection pooling and prepared-statement caching with `(ino, dev, mtimeNs, ctimeNs, size)` and WAL-intact multi-process guards; batched catalog sync, project reconciliation, ACP catalog sync, and notes reconciliation into single SQLite transactions; added covering index `idx_search_docs_sig` and `CROSS JOIN` FTS5 query plans; added incremental JSONL artifact extraction caching so warm search indexing runs **75x+ faster**.
+- **Extension Host Async & Memoization**: Parallelized async `HerdrSessionTracker` / `runningSession` TTY & directory warming; added memoized/TTL caches across `SessionStatusService`, `projectFilter`, `matcher`, `detectMcpClients`, and `notesTree`; diffed `setContext` menu updates (0 IPC in webview-only mode); added per-tab dirty caching, `statusPatch` delta updates, single-flight refresh coalescing, and debounced watcher/config handling.
+- **Webview Reconciliation, Delta Streaming & Virtualized History**: Added key-based DOM reconciliation (`data-key` / `data-sig`) and `statusPatch` merging in `sidebarPanel.js`; added same-frame `deltaText` coalescing, 700ms throttled Markdown parsing, and 80-message windowed history with lazy chunk loading in `acpChat.js`; added monotonic `requestId` stale-response dropping and card reuse in `sessionSearch.js`; switched find-in-preview to the CSS Custom Highlight API with `(message, mode)` render caching in `previewMarkdown.js` / `sessionPreview.js`.
+- **esbuild Single-Bundle Entry & Manifest / VSIX Slimming**: Bundled `out/extension.js` via `esbuild` (inlining `@agent-resume/core`, `@agent-resume/acp-host`, `@agentclientprotocol/sdk`, and `zod`), pruned dead menu entries from 7 removed locales, and excluded inlined packages from VSIX staging—reducing the packaged VSIX to **2.44 MB (91 files)**.
+- **Non-Blocking MCP Warm-Cache Sync**: `packages/mcp` now refreshes expired TTL caches in the background while serving warm results immediately, while waiting inline for cold starts, missing index files, and explicit `refresh: true` requests.
 
 ### [2.32.1]
 
