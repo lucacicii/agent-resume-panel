@@ -15,6 +15,20 @@ export function herdrSessionLabel(provider: string, id: string): string {
   return `${provider}:id:${id}`;
 }
 
+/**
+ * `realpathSync` is a syscall; matcher/status/filter paths call normalizeDirPath hundreds of
+ * times per render over the same handful of directories. Cache results (and resolution
+ * failures, resolved to their absolute form) with a short TTL so a directory that appears
+ * mid-session is still picked up within 30s.
+ */
+const REALPATH_CACHE_TTL_MS = 30_000;
+const REALPATH_CACHE_MAX = 1024;
+const realpathCache = new Map<string, { value: string; at: number }>();
+
+export function clearNormalizeDirPathCache(): void {
+  realpathCache.clear();
+}
+
 export function normalizeDirPath(dir?: string): string {
   if (!dir) {
     return "";
@@ -23,11 +37,33 @@ export function normalizeDirPath(dir?: string): string {
   if (!trimmed) {
     return "";
   }
-  try {
-    return fs.realpathSync(trimmed);
-  } catch {
-    return path.resolve(trimmed);
+  const now = Date.now();
+  const cached = realpathCache.get(trimmed);
+  if (cached && now - cached.at < REALPATH_CACHE_TTL_MS) {
+    return cached.value;
   }
+  let value: string;
+  try {
+    value = fs.realpathSync(trimmed);
+  } catch {
+    value = path.resolve(trimmed);
+  }
+  if (realpathCache.size >= REALPATH_CACHE_MAX && !realpathCache.has(trimmed)) {
+    const staleBefore = now - REALPATH_CACHE_TTL_MS;
+    for (const [key, entry] of realpathCache) {
+      if (entry.at < staleBefore) {
+        realpathCache.delete(key);
+      }
+    }
+    if (realpathCache.size >= REALPATH_CACHE_MAX) {
+      const oldest = realpathCache.keys().next().value;
+      if (oldest !== undefined) {
+        realpathCache.delete(oldest);
+      }
+    }
+  }
+  realpathCache.set(trimmed, { value, at: now });
+  return value;
 }
 
 export function cleanTerminalTitle(title: string): string {

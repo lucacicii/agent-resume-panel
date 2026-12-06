@@ -204,6 +204,17 @@ export async function applySettingsPatch(
     }
 
     const normalized = normalizeValue(field, value);
+    // Only write keys whose value actually differs: each config.update is an IPC round-trip
+    // that re-fires onDidChangeConfiguration and re-serializes settings.json.
+    const current = config.get<unknown>(key, field.default);
+    const unchanged =
+      normalized === current ||
+      (Array.isArray(normalized) &&
+        Array.isArray(current) &&
+        JSON.stringify(normalized) === JSON.stringify(current));
+    if (unchanged) {
+      continue;
+    }
     await config.update(key, normalized, vscode.ConfigurationTarget.Global);
 
     if (key === "llm.baseUrl" && typeof normalized === "string") {

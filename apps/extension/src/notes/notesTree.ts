@@ -68,6 +68,7 @@ export class NotesTreeProvider implements vscode.TreeDataProvider<NotesTreeNode>
   private projectFilter?: ProjectFilterScope;
   private sessionsByKey = new Map<string, AgentSession>();
   private projectDisplayName: (projectPath: string) => string = (p) => p;
+  private filteredStateCache: FilteredNotesState | undefined;
 
   constructor(private readonly notesStore: NotesStore) {}
 
@@ -103,6 +104,7 @@ export class NotesTreeProvider implements vscode.TreeDataProvider<NotesTreeNode>
   }
 
   refresh(): void {
+    this.filteredStateCache = undefined;
     this.onDidChangeTreeDataEmitter.fire();
   }
 
@@ -290,7 +292,12 @@ export class NotesTreeProvider implements vscode.TreeDataProvider<NotesTreeNode>
   }
 
   getChildren(element?: NotesTreeNode): NotesTreeNode[] {
-    const state = this.buildFilteredState();
+    // Memoized per refresh(): every node traversal used to re-filter all notes/dirs and
+    // re-sort with a recursive mtime comparator.
+    if (!this.filteredStateCache) {
+      this.filteredStateCache = this.buildFilteredState();
+    }
+    const state = this.filteredStateCache;
 
     if (!element) {
       if (state.totalMatchedCount === 0) {
@@ -575,13 +582,22 @@ export class NotesTreeProvider implements vscode.TreeDataProvider<NotesTreeNode>
       }
     }
 
+    // Each subtree's latest mtime is computed once (memoized recursion) instead of
+    // re-walking the tree inside every sort comparison.
+    const subtreeMtimeCache = new Map<string, number>();
     const latestSubtreeMtime = (relDir: string, archived: boolean): number => {
+      const cacheKey = `${archived ? "a" : "n"}\u0000${relDir}`;
+      const cached = subtreeMtimeCache.get(cacheKey);
+      if (cached !== undefined) {
+        return cached;
+      }
       const notes = (archived ? archivedNotesByDir : activeNotesByDir).get(relDir) ?? [];
       const subdirs = (archived ? archivedSubDirsByParent : activeSubDirsByParent).get(relDir) ?? [];
       let max = notes[0]?.updatedAtMs ?? 0;
       for (const sub of subdirs) {
         max = Math.max(max, sub.updatedAtMs, latestSubtreeMtime(sub.relDir, archived));
       }
+      subtreeMtimeCache.set(cacheKey, max);
       return max;
     };
 

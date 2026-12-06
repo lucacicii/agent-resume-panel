@@ -39,12 +39,42 @@ function loadWorkspacePackage() {
   };
 }
 
+// Guard against fossil menu keys: a previous generation of this pipeline shipped
+// 10 locales; 7 of them (.de/.es/.fr/.it/.ko/.pt-br/.ru) are gone but their menu
+// arrays survived every regeneration as dead weight (~4.6MB, 16k entries, zero
+// references). Only base + current UI_LOCALES variants of the generated menu
+// families are ever valid — drop anything else on save.
+const GENERATED_MENU_FAMILIES = [
+  "agentResume.projectMore",
+  "agentResume.projectSort",
+  "agentResume.sessionMore",
+  "agentResume.sessionSort"
+];
+
+function pruneStaleMenuFamilies(menus) {
+  const pruned = {};
+  for (const [key, entries] of Object.entries(menus)) {
+    const family = GENERATED_MENU_FAMILIES.find(
+      (f) => key === f || key.startsWith(`${f}.`)
+    );
+    if (!family) {
+      pruned[key] = entries;
+      continue;
+    }
+    const locale = key === family ? undefined : key.slice(family.length + 1);
+    if (locale === undefined || UI_LOCALES.includes(locale)) {
+      pruned[key] = entries;
+    }
+  }
+  return pruned;
+}
+
 function saveWorkspacePackage(base, generated, pkg) {
   generated.commands = (pkg.contributes.commands ?? []).filter((entry) =>
     /^agentResume\.(zh-cn|ja)\./.test(entry.command)
   );
   generated.submenus = pkg.contributes.submenus ?? [];
-  generated.menus = pkg.contributes.menus ?? {};
+  generated.menus = pruneStaleMenuFamilies(pkg.contributes.menus ?? {});
   base.contributes = {
     configuration: pkg.contributes.configuration,
     viewsContainers: pkg.contributes.viewsContainers,

@@ -38,6 +38,11 @@ export class SessionStatusService implements vscode.Disposable {
   private readonly disposables: Array<{ dispose(): void }> = [];
   private debounceTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
+  // Memoized per change tick: getActiveEntries()/getSummary()/getProjectHighestState() are
+  // each called several times per render (status bar, tree, sidebar, project headers).
+  private activeEntriesCache: ActiveSessionEntry[] | undefined;
+  private summaryCache: StatusSummaryCounts | undefined;
+  private projectStateCache: Map<string, ActiveSessionRuntimeState> | undefined;
 
   constructor(private readonly options: SessionStatusServiceOptions) {
     this.disposables.push(
@@ -55,6 +60,9 @@ export class SessionStatusService implements vscode.Disposable {
     }
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = undefined;
+      this.activeEntriesCache = undefined;
+      this.summaryCache = undefined;
+      this.projectStateCache = undefined;
       if (!this.disposed) {
         this.onDidChangeEmitter.fire();
       }
@@ -73,9 +81,7 @@ export class SessionStatusService implements vscode.Disposable {
     if (!match) {
       return undefined;
     }
-    const terminal = match.address
-      ? tracker.getTerminals().find((t) => t.address === match.address)
-      : undefined;
+    const terminal = tracker.getTerminalByAddress(match.address);
     return herdrMatchToRuntimeStatus(match, terminal);
   }
 
@@ -105,6 +111,9 @@ export class SessionStatusService implements vscode.Disposable {
   }
 
   getActiveEntries(): ActiveSessionEntry[] {
+    if (this.activeEntriesCache) {
+      return this.activeEntriesCache;
+    }
     const entries: ActiveSessionEntry[] = [];
 
     // 1. Live ACP panels
@@ -146,11 +155,15 @@ export class SessionStatusService implements vscode.Disposable {
       return b.status.updatedAt - a.status.updatedAt;
     });
 
+    this.activeEntriesCache = entries;
     return entries;
   }
 
   getSummary(): StatusSummaryCounts {
-    return summarizeActiveEntries(this.getActiveEntries());
+    if (!this.summaryCache) {
+      this.summaryCache = summarizeActiveEntries(this.getActiveEntries());
+    }
+    return this.summaryCache;
   }
 
   getProjectHighestState(
@@ -165,11 +178,29 @@ export class SessionStatusService implements vscode.Disposable {
     if (targets.size === 0) {
       return undefined;
     }
+    // One normalized dir -> highest state index over the memoized entries, instead of
+    // normalizing every entry path once per project per render.
+    if (!this.projectStateCache) {
+      const index = new Map<string, ActiveSessionRuntimeState>();
+      for (const entry of this.getActiveEntries()) {
+        const normalized = normalizeDirPath(entry.projectPath);
+        if (!normalized) {
+          continue;
+        }
+        const prev = index.get(normalized);
+        index.set(
+          normalized,
+          prev ? (highestRuntimeState([prev, entry.status.state]) ?? prev) : entry.status.state
+        );
+      }
+      this.projectStateCache = index;
+    }
+    const index = this.projectStateCache;
     const states: ActiveSessionRuntimeState[] = [];
-    for (const entry of this.getActiveEntries()) {
-      const normalized = normalizeDirPath(entry.projectPath);
-      if (normalized && targets.has(normalized)) {
-        states.push(entry.status.state);
+    for (const target of targets) {
+      const state = index.get(target);
+      if (state) {
+        states.push(state);
       }
     }
     return highestRuntimeState(states);

@@ -71,10 +71,42 @@ export async function saveMainSessionActions(
   await config.update(CONFIG_KEY, normalizeMainSessionActions(actions), vscode.ConfigurationTarget.Global);
 }
 
+type MenuContextValue = string | boolean | undefined;
+
 const MAIN_MENU_SLOT_START = 1;
 const MAIN_MENU_SLOT_COUNT = ALL_SESSION_MENU_ACTIONS.length;
 const MORE_MENU_SLOT_START = 0;
 const MORE_MENU_SLOT_COUNT = ALL_SESSION_MENU_ACTIONS.length;
+
+/** Last values actually written to VS Code context state, for diffing. */
+const appliedSessionMenuContext = new Map<string, MenuContextValue>();
+
+/**
+ * Menu `when` clauses only gate the legacy tree views. In webview-only mode the writes are
+ * pure startup cost (each setContext re-evaluates every menu entry), so skip them entirely;
+ * switching the mode re-applies via the configuration listener.
+ */
+function menuContextsEnabled(): boolean {
+  return (
+    vscode.workspace.getConfiguration("agentResume").get<string>("sidebarViewMode", "webview") !==
+    "webview"
+  );
+}
+
+async function applyContextValues(
+  applied: Map<string, MenuContextValue>,
+  updates: Map<string, MenuContextValue>
+): Promise<void> {
+  const pending: Array<Thenable<unknown>> = [];
+  for (const [key, value] of updates) {
+    if (applied.has(key) && applied.get(key) === value) {
+      continue;
+    }
+    applied.set(key, value);
+    pending.push(vscode.commands.executeCommand("setContext", key, value));
+  }
+  await Promise.all(pending);
+}
 
 export function loadSessionItemOrder(config: vscode.WorkspaceConfiguration): SessionMenuAction[] {
   const stored = config.get<string[]>(ORDER_CONFIG_KEY, []);
@@ -93,38 +125,34 @@ export async function applySessionMenuContext(
   mainActions: SessionMenuAction[],
   itemOrder: SessionMenuAction[] = ALL_SESSION_MENU_ACTIONS
 ): Promise<void> {
+  if (!menuContextsEnabled()) {
+    return;
+  }
   const normalized = normalizeMainSessionActions(mainActions);
   const mainSet = new Set(normalized);
   const orderedItems = normalizeSessionItemOrder(itemOrder);
   const moreActions = orderedItems.filter((action) => !mainSet.has(action));
 
+  // Final slot values directly (no clear-to-undefined pre-pass), diffed against the last
+  // applied state, written in parallel instead of 2×N+2×N serial IPC round-trips.
+  const updates = new Map<string, MenuContextValue>();
   for (const action of ALL_SESSION_MENU_ACTIONS) {
-    await vscode.commands.executeCommand("setContext", contextKey(action), mainSet.has(action));
+    updates.set(contextKey(action), mainSet.has(action));
+  }
+  for (let slot = 0; slot < MAIN_MENU_SLOT_COUNT; slot++) {
+    updates.set(
+      mainSlotKey(MAIN_MENU_SLOT_START + slot),
+      slot < normalized.length ? normalized[slot] : undefined
+    );
+  }
+  for (let slot = 0; slot < MORE_MENU_SLOT_COUNT; slot++) {
+    updates.set(
+      moreSlotKey(MORE_MENU_SLOT_START + slot),
+      slot < moreActions.length ? moreActions[slot] : undefined
+    );
   }
 
-  for (let slot = MAIN_MENU_SLOT_START; slot < MAIN_MENU_SLOT_START + MAIN_MENU_SLOT_COUNT; slot++) {
-    await vscode.commands.executeCommand("setContext", mainSlotKey(slot), undefined);
-  }
-
-  for (let index = 0; index < normalized.length; index++) {
-    const slot = MAIN_MENU_SLOT_START + index;
-    if (slot >= MAIN_MENU_SLOT_START + MAIN_MENU_SLOT_COUNT) {
-      break;
-    }
-    await vscode.commands.executeCommand("setContext", mainSlotKey(slot), normalized[index]);
-  }
-
-  for (let slot = MORE_MENU_SLOT_START; slot < MORE_MENU_SLOT_START + MORE_MENU_SLOT_COUNT; slot++) {
-    await vscode.commands.executeCommand("setContext", moreSlotKey(slot), undefined);
-  }
-
-  for (let index = 0; index < moreActions.length; index++) {
-    const slot = MORE_MENU_SLOT_START + index;
-    if (slot >= MORE_MENU_SLOT_START + MORE_MENU_SLOT_COUNT) {
-      break;
-    }
-    await vscode.commands.executeCommand("setContext", moreSlotKey(slot), moreActions[index]);
-  }
+  await applyContextValues(appliedSessionMenuContext, updates);
 }
 
 export function buildSessionMenuEditorState(

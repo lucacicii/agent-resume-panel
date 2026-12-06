@@ -29,12 +29,43 @@ function normalizePortableForCompare(portableKey: string): string {
   return CASE_INSENSITIVE_PLATFORM ? stripped.toLowerCase() : stripped;
 }
 
+/**
+ * matchesProjectScope runs on every candidate path of every render; `realpathSync` is a
+ * syscall per call. Cache results (and misses) with a short TTL — workspace layout changes
+ * are picked up within 30s.
+ */
+const REALPATH_CACHE_TTL_MS = 30_000;
+const REALPATH_CACHE_MAX = 2048;
+const filterRealpathCache = new Map<string, { value?: string; at: number }>();
+
 function tryRealpath(dir: string): string | undefined {
-  try {
-    return fs.realpathSync(dir);
-  } catch {
-    return undefined;
+  const now = Date.now();
+  const cached = filterRealpathCache.get(dir);
+  if (cached && now - cached.at < REALPATH_CACHE_TTL_MS) {
+    return cached.value;
   }
+  let value: string | undefined;
+  try {
+    value = fs.realpathSync(dir);
+  } catch {
+    value = undefined;
+  }
+  if (filterRealpathCache.size >= REALPATH_CACHE_MAX && !filterRealpathCache.has(dir)) {
+    const staleBefore = now - REALPATH_CACHE_TTL_MS;
+    for (const [key, entry] of filterRealpathCache) {
+      if (entry.at < staleBefore) {
+        filterRealpathCache.delete(key);
+      }
+    }
+    if (filterRealpathCache.size >= REALPATH_CACHE_MAX) {
+      const oldest = filterRealpathCache.keys().next().value;
+      if (oldest !== undefined) {
+        filterRealpathCache.delete(oldest);
+      }
+    }
+  }
+  filterRealpathCache.set(dir, { value, at: now });
+  return value;
 }
 
 export function buildProjectFilterScope(workspaceRoots: readonly string[]): ProjectFilterScope {
@@ -120,6 +151,25 @@ function portableMatchesRoot(candidatePortable: string, rootPortable: string): b
   return normCandidate.startsWith(prefix);
 }
 
+function candidateMatchesRoots(candidate: string, scope: ProjectFilterScope): boolean {
+  for (const root of scope.expandedRoots) {
+    if (pathMatchesRoot(candidate, root)) {
+      return true;
+    }
+  }
+  try {
+    const portable = toPortableKey(candidate);
+    for (const portableRoot of scope.portableRoots) {
+      if (portableMatchesRoot(portable, portableRoot)) {
+        return true;
+      }
+    }
+  } catch {
+    // Ignore portable key conversion errors.
+  }
+  return false;
+}
+
 export function matchesProjectScope(
   targetPath: string | undefined,
   scope: ProjectFilterScope
@@ -129,29 +179,15 @@ export function matchesProjectScope(
     return false;
   }
 
+  // Fast path: the plain resolved path usually matches already; only pay the realpath
+  // syscall (via the TTL cache) when it does not (symlinked workspaces).
   const resolved = stripTrailingSeparator(path.resolve(trimmed));
-  const candidates = [resolved];
+  if (candidateMatchesRoots(resolved, scope)) {
+    return true;
+  }
   const real = tryRealpath(resolved);
   if (real) {
-    candidates.push(stripTrailingSeparator(real));
-  }
-
-  for (const candidate of candidates) {
-    for (const root of scope.expandedRoots) {
-      if (pathMatchesRoot(candidate, root)) {
-        return true;
-      }
-    }
-    try {
-      const portable = toPortableKey(candidate);
-      for (const portableRoot of scope.portableRoots) {
-        if (portableMatchesRoot(portable, portableRoot)) {
-          return true;
-        }
-      }
-    } catch {
-      // Ignore portable key conversion errors.
-    }
+    return candidateMatchesRoots(stripTrailingSeparator(real), scope);
   }
 
   return false;

@@ -16,10 +16,7 @@ import {
   isUiLocale
 } from "@agent-resume/core/extension";
 import { readAgentResumeSetting } from "../llm/config";
-
-function getExtensionRoot(): string {
-  return path.join(__dirname, "..", "..");
-}
+import { getExtensionRoot } from "../util/extensionRoot";
 
 function ensureCatalogsLoaded(): void {
   setLocalesDir(path.join(getExtensionRoot(), "locales"));

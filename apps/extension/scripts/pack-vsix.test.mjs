@@ -24,21 +24,19 @@ const tempRoot = await mkdtemp(path.join(tmpdir(), "agent-resume-vsix-test-"));
 try {
   execFileSync("unzip", ["-q", vsixPath, "-d", tempRoot], { stdio: "pipe" });
   const extRoot = path.join(tempRoot, "extension");
-  const coreEntry = path.join(extRoot, "node_modules", "@agent-resume", "core", "dist", "extension.js");
-  assert.ok(fs.existsSync(coreEntry), `VSIX must contain ${coreEntry}`);
 
-  const mcpBundle = path.join(extRoot, "out", "mcp-server.cjs");
-  assert.ok(fs.existsSync(mcpBundle), `VSIX must contain ${mcpBundle}`);
+  // The extension main entry ships as the single esbuild bundle; mcp-server.cjs
+  // and arp-acp.cjs are separate prebuilt bundles. Nothing else from out/ ships.
+  const stagedOut = fs.readdirSync(path.join(extRoot, "out")).sort();
+  assert.deepEqual(stagedOut, ["arp-acp.cjs", "extension.js", "mcp-server.cjs"], "out/ must ship exactly the three bundles");
 
-  const acpHostBundle = path.join(extRoot, "out", "arp-acp.cjs");
-  assert.ok(fs.existsSync(acpHostBundle), `VSIX must contain ${acpHostBundle}`);
+  const bundledEntry = fs.readFileSync(path.join(extRoot, "out", "extension.js"), "utf8");
+  assert.equal(/require\("\.\//.test(bundledEntry), false, "out/extension.js must be the esbuild bundle, not raw tsc output");
 
-  const acpHostEntry = path.join(extRoot, "node_modules", "@agent-resume", "acp-host", "dist", "index.js");
-  assert.ok(fs.existsSync(acpHostEntry), `VSIX must contain ${acpHostEntry}`);
-
-  const corePkgPath = path.join(extRoot, "node_modules", "@agent-resume", "core", "package.json");
-  const corePkg = JSON.parse(fs.readFileSync(corePkgPath, "utf8"));
-  assert.ok(corePkg.exports?.["./extension"], "vendored @agent-resume/core must expose ./extension in exports");
+  assert.ok(
+    !fs.existsSync(path.join(extRoot, "node_modules", "@agent-resume")),
+    "VSIX must not ship @agent-resume workspace packages (inlined into the bundle)"
+  );
 
   for (const dependency of ["@agentclientprotocol/sdk", "dompurify", "marked", "zod"]) {
     const dependencyPath = path.join(extRoot, "node_modules", ...dependency.split("/"));
@@ -76,7 +74,7 @@ try {
   assert.ok(nodeModulesCount > 100, `expected >100 files in node_modules, got ${nodeModulesCount}`);
 
   const stat = fs.statSync(vsixPath);
-  assert.ok(stat.size > 3_000_000, `expected VSIX >3MB, got ${stat.size}`);
+  assert.ok(stat.size > 2_000_000, `expected VSIX >2MB, got ${stat.size}`);
 } finally {
   await rm(tempRoot, { recursive: true, force: true });
   fs.rmSync(vsixPath, { force: true });
