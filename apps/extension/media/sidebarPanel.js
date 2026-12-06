@@ -1839,8 +1839,11 @@
           }
           if (proj.remaining > 0) {
             pushTreeRow(
-              renderShowMoreRow(level + 1, proj.remaining, () =>
-                vscode.postMessage({ type: "showMore", target: "projectSessions", projectKey: proj.key })
+              renderShowMoreRow(
+                level + 1,
+                proj.remaining,
+                () => vscode.postMessage({ type: "showMore", target: "projectSessions", projectKey: proj.key }),
+                `proj:${childScope}`
               )
             );
           }
@@ -1873,8 +1876,11 @@
             }
             if (data.recent.remaining > 0) {
               pushTreeRow(
-                renderShowMoreRow(1, data.recent.remaining, () =>
-                  vscode.postMessage({ type: "showMore", target: "recent" })
+                renderShowMoreRow(
+                  1,
+                  data.recent.remaining,
+                  () => vscode.postMessage({ type: "showMore", target: "recent" }),
+                  "recent"
                 )
               );
             }
@@ -1916,8 +1922,11 @@
               }
               if (proj.remaining > 0) {
                 pushTreeRow(
-                  renderShowMoreRow(2, proj.remaining, () =>
-                    vscode.postMessage({ type: "showMore", target: "projectSessions", projectKey: proj.key })
+                  renderShowMoreRow(
+                    2,
+                    proj.remaining,
+                    () => vscode.postMessage({ type: "showMore", target: "projectSessions", projectKey: proj.key }),
+                    `top:${proj.key}`
                   )
                 );
               }
@@ -1925,8 +1934,11 @@
           }
           if (data.projects.remaining > 0) {
             pushTreeRow(
-              renderShowMoreRow(1, data.projects.remaining, () =>
-                vscode.postMessage({ type: "showMore", target: "projects" })
+              renderShowMoreRow(
+                1,
+                data.projects.remaining,
+                () => vscode.postMessage({ type: "showMore", target: "projects" }),
+                "projects"
               )
             );
           }
@@ -1957,8 +1969,11 @@
                 }
                 if (proj.remaining > 0) {
                   pushTreeRow(
-                    renderShowMoreRow(2, proj.remaining, () =>
-                      vscode.postMessage({ type: "showMore", target: "projectSessions", projectKey: proj.key })
+                    renderShowMoreRow(
+                      2,
+                      proj.remaining,
+                      () => vscode.postMessage({ type: "showMore", target: "projectSessions", projectKey: proj.key }),
+                      `arch:${proj.key}`
                     )
                   );
                 }
@@ -1969,8 +1984,11 @@
             }
             if (archived.remaining > 0) {
               pushTreeRow(
-                renderShowMoreRow(1, archived.remaining, () =>
-                  vscode.postMessage({ type: "showMore", target: "archived" })
+                renderShowMoreRow(
+                  1,
+                  archived.remaining,
+                  () => vscode.postMessage({ type: "showMore", target: "archived" }),
+                  "archived"
                 )
               );
             }
@@ -2081,8 +2099,11 @@
         }
         if (bucket.remaining > 0) {
           pushTreeRow(
-            renderShowMoreRow(1, bucket.remaining, () =>
-              vscode.postMessage({ type: "showMore", target: "gtdStatus", status: bucket.status })
+            renderShowMoreRow(
+              1,
+              bucket.remaining,
+              () => vscode.postMessage({ type: "showMore", target: "gtdStatus", status: bucket.status }),
+              `gtd:${bucket.status}`
             )
           );
         }
@@ -2963,6 +2984,7 @@
       appState.currentProjectFilter || null,
       appState.activeStatus ? appState.activeStatus.summary || null : null,
       appState.mcpPromo || null,
+      appState.capabilities || null,
       (appState.notesTab && appState.notesTab.filterText) || ""
     ])}`;
   }

@@ -2,6 +2,24 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isNodeError } from "../jsonl";
 
+const DIR_WALK_CONCURRENCY = 16;
+
+async function runBounded<T>(items: readonly T[], worker: (item: T) => Promise<void>): Promise<void> {
+  if (items.length === 0) {
+    return;
+  }
+  let nextIndex = 0;
+  const count = Math.min(DIR_WALK_CONCURRENCY, items.length);
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (nextIndex < items.length) {
+        const idx = nextIndex++;
+        await worker(items[idx]);
+      }
+    })
+  );
+}
+
 async function readDirEntries(dir: string): Promise<import("node:fs").Dirent[] | undefined> {
   try {
     return await fs.readdir(dir, { withFileTypes: true });
@@ -30,8 +48,8 @@ export async function listJsonlFiles(root: string): Promise<string[]> {
         output.push(fullPath);
       }
     }
-    // Recurse in parallel instead of one directory at a time.
-    await Promise.all(subdirs.map(visit));
+    // Recurse with bounded concurrency to stay fast without risking EMFILE on huge trees.
+    await runBounded(subdirs, visit);
   }
 
   await visit(root);
@@ -62,7 +80,7 @@ export async function findFilesByName(
         output.push(fullPath);
       }
     }
-    await Promise.all(subdirs.map((sub) => visit(sub, depth + 1)));
+    await runBounded(subdirs, (sub) => visit(sub, depth + 1));
   }
 
   await visit(root, 0);
@@ -93,7 +111,7 @@ export async function findFilesBySuffix(
         output.push(fullPath);
       }
     }
-    await Promise.all(subdirs.map((sub) => visit(sub, depth + 1)));
+    await runBounded(subdirs, (sub) => visit(sub, depth + 1));
   }
 
   await visit(root, 0);

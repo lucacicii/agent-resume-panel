@@ -890,6 +890,68 @@ function runSidebarBench() {
     assert.ok(d5.createElement > d3.createElement, "config change must rebuild more than a patch")
   );
   record("sidebar forced full rebuild: listeners re-attached", d5.listenerAdds, "handlers");
+
+  // Regression (#4): multiple Show More rows with IDENTICAL remaining keep distinct keys & handlers across re-renders
+  const twoProjects = [
+    {
+      key: "p1",
+      projectPath: "/w/p1",
+      displayName: "Proj 1",
+      sessionCount: 6,
+      favorited: false,
+      hasNote: false,
+      tooltip: "p1",
+      sortMode: "updatedDesc",
+      expanded: true,
+      sessions: [mkSession(0)],
+      remaining: 5
+    },
+    {
+      key: "p2",
+      projectPath: "/w/p2",
+      displayName: "Proj 2",
+      sessionCount: 6,
+      favorited: false,
+      hasNote: false,
+      tooltip: "p2",
+      sortMode: "updatedDesc",
+      expanded: true,
+      sessions: [mkSession(1)],
+      remaining: 5
+    }
+  ];
+  const multiShowMoreState = mkState([mkSession(2)], {
+    sessionsTab: {
+      warnings: [],
+      sectionOrder: ["recentRoot", "projectsRoot"],
+      recent: { items: [mkSession(2)], remaining: 5 },
+      currentProjects: [],
+      favorites: [],
+      projects: { items: twoProjects, remaining: 5 },
+      archived: { projects: [], sessions: [], remaining: 0, totalCount: 0 }
+    }
+  });
+  send(multiShowMoreState);
+  // Second render triggers reconciliation reuse path where duplicate keys used to collide.
+  send(multiShowMoreState);
+  const showMoreRows = tree.children.filter((c) => c.className && c.className.includes("show-more-row"));
+  const showMoreKeys = new Set(showMoreRows.map((r) => r.dataset && r.dataset.key));
+  posted.length = 0;
+  for (const r of showMoreRows) r.click();
+  const clickedTargets = posted.filter((m) => m && m.type === "showMore").map((m) => `${m.target}:${m.projectKey || ""}`);
+  record("sidebar multiple show-more rows (same remaining): distinct nodes", showMoreRows.length, "rows", () => {
+    assert.equal(showMoreRows.length, 4, `expected 4 show-more rows (recent + 2 projects + projects list), got ${showMoreRows.length}`);
+    assert.equal(showMoreKeys.size, 4, `expected 4 unique data-keys, got ${[...showMoreKeys].join(",")}`);
+    assert.deepEqual(clickedTargets, ["recent:", "projectSessions:p1", "projectSessions:p2", "projects:"]);
+  });
+
+  // Regression (#28): capabilities change must bust computeChromeSig so toolbar/banners update
+  const chromeBefore = snap();
+  send({ ...multiShowMoreState, capabilities: { herdrAvailable: true, codexIdePanelEnabled: true } });
+  const chromeDelta = delta(chromeBefore, snap());
+  record("sidebar capabilities change: chrome re-rendered", chromeDelta.innerHTMLSets + chromeDelta.createElement, "ops", () => {
+    assert.ok(chromeDelta.innerHTMLSets + chromeDelta.createElement > 0, "capabilities change must re-render chrome");
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1070,6 +1132,22 @@ function runAcpChatBench() {
     "ratio",
     () => assert.ok(dHistory.markedParseCalls < dLegacyHistory.markedParseCalls / 3, "windowed history must parse far less up front")
   );
+
+  // Regression (#12): same-frame deltaText coalescing + explicit full `text` overwrite (no duplication)
+  dispatch({ type: "assistantDelta", id: "m-coal", deltaText: "Hello ", streaming: true });
+  dispatch({ type: "assistantDelta", id: "m-coal", deltaText: "world!", streaming: true });
+  flushFrames(1);
+  const coalRow = messagesInner.children.find((el) => el.dataset && el.dataset.id === "m-coal");
+  const coalCard = coalRow ? coalRow.querySelector(".turn-card") : null;
+  const coalText1 = coalCard ? coalCard.dataset.rawText : "";
+  dispatch({ type: "assistantDelta", id: "m-coal", text: "Rewritten answer", streaming: true });
+  flushFrames(1);
+  const coalText2 = coalCard ? coalCard.dataset.rawText : "";
+  record("acpChat same-frame delta coalescing + text overwrite", `${coalText1} -> ${coalText2}`, "text", () => {
+    assert.equal(coalText1, "Hello world!", "two deltas in one rAF must coalesce instead of dropping the first");
+    assert.equal(coalText2, "Rewritten answer", "explicit full text overwrite must replace rather than append");
+  });
+
   return tDrainPromise;
 }
 

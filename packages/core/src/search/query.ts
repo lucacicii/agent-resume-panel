@@ -343,29 +343,16 @@ async function querySingleColumn(
   const needCount = offset + limit;
 
   // Pass 1: Strict AND using FTS5 trigram BM25 + CJK 2-gram FTS + short-term LIKE.
-  // Short terms LIKE-scan metadata columns first (cheap, no body pages touched);
-  // only when that is too sparse to fill the page do we run the body-inclusive
-  // scan for rows the metadata pass cannot see.
-  let strictRows = await runCandidateSql(indexDbPath, baseClauses, baseParams, {
+  // Keep full metadata+body recall for short terms so body-only hits and mixed
+  // meta+body multi-term hits are never silently dropped.
+  const strictRows = await runCandidateSql(indexDbPath, baseClauses, baseParams, {
     trigramTerms,
     cjkBigramTerms,
     shortLikeTerms,
-    shortLikeMode: shortLikeTerms.length > 0 ? "meta" : "all",
+    shortLikeMode: "all",
     operator: "AND",
     limit: 500
   });
-  if (shortLikeTerms.length > 0 && strictRows.length < Math.max(needCount, 20)) {
-    const metaOnlyRows = await runCandidateSql(indexDbPath, baseClauses, baseParams, {
-      trigramTerms,
-      cjkBigramTerms,
-      shortLikeTerms,
-      shortLikeMode: "body",
-      excludeIds: strictRows.map((row) => row.id),
-      operator: "AND",
-      limit: 500
-    });
-    strictRows = [...strictRows, ...metaOnlyRows];
-  }
 
   const scoredCandidates = new Map<
     number,
@@ -419,28 +406,16 @@ async function querySingleColumn(
       );
     }
     if (shortLikeTerms.length > 0 && trigramTerms.length === 0 && cjkBigramTerms.length === 0) {
-      const metaBatch = await runCandidateSql(indexDbPath, baseClauses, baseParams, {
-        trigramTerms: [],
-        cjkBigramTerms: [],
-        shortLikeTerms,
-        shortLikeMode: "meta",
-        operator: "OR",
-        limit: 300
-      });
-      relaxedBatches.push(metaBatch);
-      if (metaBatch.length < 300) {
-        relaxedBatches.push(
-          await runCandidateSql(indexDbPath, baseClauses, baseParams, {
-            trigramTerms: [],
-            cjkBigramTerms: [],
-            shortLikeTerms,
-            shortLikeMode: "body",
-            excludeIds: metaBatch.map((row) => row.id),
-            operator: "OR",
-            limit: 300
-          })
-        );
-      }
+      relaxedBatches.push(
+        await runCandidateSql(indexDbPath, baseClauses, baseParams, {
+          trigramTerms: [],
+          cjkBigramTerms: [],
+          shortLikeTerms,
+          shortLikeMode: "all",
+          operator: "OR",
+          limit: 300
+        })
+      );
     }
 
     for (const batch of relaxedBatches) {

@@ -59,16 +59,17 @@ export async function getAcpRecord(panelHome: string, id: string): Promise<AcpSe
 let lastSelfWriteMs = 0;
 
 /**
- * Timestamp of the last store write made by this process. The acp/*.jsonl file watcher
- * cannot distinguish our own writes from external ones; callers use this to suppress
- * refresh cascades for the writes we ourselves just made.
+ * Milliseconds remaining in the local self-write suppression window (0 when expired).
+ * The acp/*.jsonl file watcher uses this to defer re-reads until our own writes settle
+ * instead of silently dropping concurrent external changes.
  */
-export function lastAcpStoreSelfWriteAt(): number {
-  return lastSelfWriteMs;
+export function acpStoreSelfWriteRemainingMs(withinMs = 1500): number {
+  const remaining = withinMs - (Date.now() - lastSelfWriteMs);
+  return remaining > 0 ? remaining : 0;
 }
 
 export function isRecentAcpStoreSelfWrite(withinMs = 1500): boolean {
-  return Date.now() - lastSelfWriteMs < withinMs;
+  return acpStoreSelfWriteRemainingMs(withinMs) > 0;
 }
 
 function markSelfWrite(): void {

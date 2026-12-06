@@ -59,27 +59,137 @@ const dbQueues = new Map<string, Promise<void>>();
 /**
  * Persistent connections. Opening a DatabaseSync re-reads sqlite_master (schema parse)
  * and re-runs PRAGMAs, which costs ~0.1-1ms per call; sync flows issue hundreds of
- * statements per second, so connections stay open and are validated by (ino, dev).
- * A failed stat (file deleted) or a changed inode (file replaced) drops the cache;
- * any operation error also drops the connection so a half-open transaction can never
- * poison later statements (the old per-call open/close got this for free via close()).
+ * statements per second, so connections stay open and are validated by
+ * (ino, dev, mtimeNs, ctimeNs, size). A failed stat (file deleted), changed inode
+ * (file replaced), or changed mtime/ctime/size (in-place backup restore via cp)
+ * drops the cache; any operation error also drops the connection so a half-open
+ * transaction can never poison later statements.
  */
-interface CachedConnection {
+const CONN_IDLE_CLOSE_MS = 1_500;
+
+interface FileIdentity {
+  ino: bigint;
+  dev: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  size: bigint;
+}
+interface CachedConnection extends FileIdentity {
   db: NodeDatabase;
-  ino: number;
-  dev: number;
+  timer?: ReturnType<typeof setTimeout>;
 }
 const rwConnections = new Map<string, CachedConnection>();
 const roConnections = new Map<string, CachedConnection>();
 
+function statFileIdentity(resolved: string): FileIdentity | undefined {
+  try {
+    const st = fsSync.statSync(resolved, { bigint: true });
+    return {
+      ino: st.ino,
+      dev: st.dev,
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
+      size: st.size
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function sameFileIdentity(a: FileIdentity, b: FileIdentity): boolean {
+  return (
+    a.ino === b.ino &&
+    a.dev === b.dev &&
+    a.mtimeNs === b.mtimeNs &&
+    a.ctimeNs === b.ctimeNs &&
+    a.size === b.size
+  );
+}
+
+function scheduleConnectionIdleClose(
+  map: Map<string, CachedConnection>,
+  resolved: string,
+  entry: CachedConnection
+): void {
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+  }
+  entry.timer = setTimeout(() => {
+    if (map.get(resolved) === entry) {
+      dropConnection(map, resolved);
+    }
+  }, CONN_IDLE_CLOSE_MS);
+  entry.timer.unref?.();
+}
+
+function refreshCachedIdentity(map: Map<string, CachedConnection>, resolved: string, db: NodeDatabase): void {
+  const cached = map.get(resolved);
+  if (!cached || cached.db !== db) return;
+  const next = statFileIdentity(resolved);
+  if (next && next.ino === cached.ino && next.dev === cached.dev) {
+    cached.mtimeNs = next.mtimeNs;
+    cached.ctimeNs = next.ctimeNs;
+    cached.size = next.size;
+  }
+  scheduleConnectionIdleClose(map, resolved, cached);
+}
+
 function dropConnection(map: Map<string, CachedConnection>, resolved: string): void {
   const cached = map.get(resolved);
   if (!cached) return;
+  if (cached.timer) {
+    clearTimeout(cached.timer);
+    cached.timer = undefined;
+  }
   map.delete(resolved);
   try {
     cached.db.close();
   } catch {
     // ignore close errors on already-broken connections
+  }
+}
+
+/**
+ * Safely retire a cached RW handle after an external in-place overwrite of the
+ * same inode (e.g. `cp backup/catalog.db catalog.db`). SQLite checkpoints any
+ * uncheckpointed frames from the old WAL fd onto the main db inode during
+ * close(), which would clobber the restored file; if close() mutates the file,
+ * restore the pre-close snapshot and remove stale WAL/SHM sidecars.
+ */
+function dropStaleReplacedConnection(
+  map: Map<string, CachedConnection>,
+  resolved: string,
+  readonly: boolean,
+  currentSt: FileIdentity | undefined
+): void {
+  const cached = map.get(resolved);
+  if (!cached) return;
+  const inPlaceOverwrite =
+    !readonly &&
+    Boolean(currentSt) &&
+    cached.ino === currentSt!.ino &&
+    cached.dev === currentSt!.dev;
+  if (!inPlaceOverwrite) {
+    dropConnection(map, resolved);
+    return;
+  }
+  let snapshot: Buffer | undefined;
+  try {
+    snapshot = fsSync.readFileSync(resolved);
+  } catch {
+    snapshot = undefined;
+  }
+  dropConnection(map, resolved);
+  if (!snapshot) return;
+  const afterClose = statFileIdentity(resolved);
+  if (!afterClose || !sameFileIdentity(currentSt!, afterClose)) {
+    try {
+      fsSync.writeFileSync(resolved, snapshot);
+      fsSync.rmSync(`${resolved}-wal`, { force: true });
+      fsSync.rmSync(`${resolved}-shm`, { force: true });
+    } catch {
+      // best effort
+    }
   }
 }
 
@@ -100,34 +210,30 @@ function openNewConnection(resolved: string, readonly: boolean): NodeDatabase | 
 function acquireConnection(resolved: string, readonly: boolean): NodeDatabase | null {
   if (!NodeDatabaseSync) return null;
   const map = readonly ? roConnections : rwConnections;
-  let st: fsSync.Stats | undefined;
-  try {
-    st = fsSync.statSync(resolved);
-  } catch {
+  const st = statFileIdentity(resolved);
+  if (!st) {
     // File missing: drop any cached handle pointing at the old inode. A writable
     // open recreates the file below (matches the previous per-call behavior).
     dropConnection(map, resolved);
   }
 
   const cached = map.get(resolved);
-  if (cached && st && cached.ino === st.ino && cached.dev === st.dev) {
+  if (cached && st && sameFileIdentity(cached, st)) {
+    scheduleConnectionIdleClose(map, resolved, cached);
     return cached.db;
   }
   if (cached) {
-    dropConnection(map, resolved);
+    dropStaleReplacedConnection(map, resolved, readonly, st);
   }
 
   const db = openNewConnection(resolved, readonly);
   if (!db) return null;
-  let identity = st;
-  if (!identity) {
-    try {
-      identity = fsSync.statSync(resolved);
-    } catch {
-      identity = undefined;
-    }
+  const identity = statFileIdentity(resolved) ?? st;
+  if (identity) {
+    const entry: CachedConnection = { db, ...identity };
+    scheduleConnectionIdleClose(map, resolved, entry);
+    map.set(resolved, entry);
   }
-  map.set(resolved, { db, ino: identity?.ino ?? 0, dev: identity?.dev ?? 0 });
   return db;
 }
 
@@ -156,7 +262,14 @@ function withInProcessDb<T>(
     const db = acquireConnection(resolved, readonly);
     if (!db) return undefined;
     try {
-      return operation(db);
+      const value = operation(db);
+      if (!readonly) {
+        // Keep cached stat metadata aligned after our own writes/checkpoints so
+        // self-checkpoints don't trigger redundant reopens while external in-place
+        // restores still invalidate the handle immediately.
+        refreshCachedIdentity(rwConnections, resolved, db);
+      }
+      return value;
     } catch (error) {
       // Discard the connection: an aborted transaction or broken state must not
       // leak into later operations (replaced the old open/close-per-call cleanup).
@@ -181,7 +294,7 @@ function executeSqlOnDb(db: NodeDatabase, sql: string): void {
  * inside string literals, quoted identifiers, and SQL comments. The naive split corrupted statements whose values
  * contained semicolons (session titles, search terms).
  */
-export function splitSqlStatements(sql: string): string[] {
+function splitSqlStatements(sql: string): string[] {
   const out: string[] = [];
   let current = "";
   let quote: string | null = null;

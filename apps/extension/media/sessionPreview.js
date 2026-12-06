@@ -290,7 +290,7 @@
     renderMessages();
   }
 
-  const previewRenderCache = new WeakMap(); // message entry -> { mode, textLen, html }
+  const previewRenderCache = new WeakMap(); // message entry -> { mode, rawText, html }
   const PREVIEW_RENDER_WINDOW = 80;
   const PREVIEW_RENDER_CHUNK = 100;
   let previewIdleTimer = null;
@@ -322,7 +322,7 @@
       markdownHelper?.renderMarkdown &&
       cached &&
       cached.mode === "markdown" &&
-      cached.textLen === rawText.length
+      cached.rawText === rawText
     ) {
       // (message, mode) cache: reuse the sanitized HTML instead of re-running
       // marked+DOMPurify on every render/mode toggle.
@@ -331,7 +331,7 @@
     } else {
       applyFormattedText(text, rawText);
       if (renderMode === "markdown" && text.classList.contains("markdown-body")) {
-        previewRenderCache.set(entry, { mode: "markdown", textLen: rawText.length, html: text.innerHTML });
+        previewRenderCache.set(entry, { mode: "markdown", rawText, html: text.innerHTML });
       }
     }
 
@@ -363,11 +363,12 @@
         chunkFragment.appendChild(renderMessageBlock(currentMessages[cursor]));
       }
       previewMessages.appendChild(chunkFragment);
-      if (previewFind?.isOpen()) {
-        previewFind.refresh(false);
-      }
       if (cursor < currentMessages.length) {
         previewIdleTimer = setTimeout(pumpMore, 0);
+      } else if (previewFind?.isOpen()) {
+        // Refresh find highlights once after all idle chunks finish instead of
+        // re-traversing the entire growing DOM on every chunk (avoids O(n²) work).
+        previewFind.refresh(false);
       }
     };
     if (cursor < currentMessages.length) {

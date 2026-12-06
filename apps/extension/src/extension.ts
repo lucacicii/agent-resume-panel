@@ -11,7 +11,7 @@ import {
 import { AcpChatManager, refreshAcpChatPanels } from "./acp/acpChatManager";
 import { AcpChatTreeProvider } from "./acp/acpChatTree";
 import { createAcpChatSession, panelHomeFromConfig, pickAcpAgentProvider } from "./acp/newSession";
-import { getAcpRecord, isRecentAcpStoreSelfWrite, loadAcpRecords } from "./acp/store";
+import { acpStoreSelfWriteRemainingMs, getAcpRecord, loadAcpRecords } from "./acp/store";
 import { AcpAgentProvider, AcpSessionRecord } from "./acp/types";
 import {
   archiveProjectInCatalog,
@@ -322,9 +322,15 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     }
     acpStoreRefreshTimer = setTimeout(() => {
       acpStoreRefreshTimer = undefined;
-      // Skip cascades triggered by our own appendAcpMessage/updateAcpRecord writes; the
-      // open panels already hold this state from the live stream.
-      if (isRecentAcpStoreSelfWrite()) {
+      // Defer cascades triggered during our own appendAcpMessage/updateAcpRecord writes
+      // until the self-write window expires so concurrent external writes are never dropped.
+      const remainingMs = acpStoreSelfWriteRemainingMs();
+      if (remainingMs > 0) {
+        acpStoreRefreshTimer = setTimeout(() => {
+          acpStoreRefreshTimer = undefined;
+          void refreshAfterAcpChange();
+          void acpChatManager.refreshExternalStore();
+        }, remainingMs + 50);
         return;
       }
       void refreshAfterAcpChange();
@@ -359,9 +365,14 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     catalogDbRefreshTimer = setTimeout(() => {
       catalogDbRefreshTimer = undefined;
       void (async () => {
-        // Skip bursts caused by our own syncCatalog() WAL writes; the archive-signature
-        // check below is the second gate for real external changes.
-        if (Date.now() - lastCatalogSelfSyncAt < 1500) {
+        // Defer bursts caused by our own syncCatalog() WAL writes until the window
+        // expires rather than dropping concurrent external changes (e.g. MCP/other window).
+        const remainingMs = 1500 - (Date.now() - lastCatalogSelfSyncAt);
+        if (remainingMs > 0) {
+          catalogDbRefreshTimer = setTimeout(() => {
+            catalogDbRefreshTimer = undefined;
+            checkCatalogDbExternalChange();
+          }, remainingMs + 50);
           return;
         }
         const currentDbPath = loadCatalogSettings().dbPath;
@@ -405,16 +416,27 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       notesReloadQueued = notesReloadQueued || Boolean(notesReloadInFlight);
       return;
     }
-    notesReloadInFlight = notesStore.reload().then(() => {
-      notesReloadInFlight = undefined;
-      if (notesReloadQueued) {
-        notesReloadQueued = false;
-        runNotesReload();
-        return;
-      }
-      refreshNotesUi(tree);
-      scheduleUnifiedSearchIndexSync(() => notifySearchPanelIndexUpdated(), 800);
-    });
+    let succeeded = false;
+    notesReloadInFlight = notesStore
+      .reload()
+      .then(() => {
+        succeeded = true;
+      })
+      .catch((error) => {
+        console.error("[agent-resume] notes reload failed:", formatError(error));
+      })
+      .finally(() => {
+        notesReloadInFlight = undefined;
+        if (notesReloadQueued) {
+          notesReloadQueued = false;
+          runNotesReload();
+          return;
+        }
+        if (succeeded) {
+          refreshNotesUi(tree);
+          scheduleUnifiedSearchIndexSync(() => notifySearchPanelIndexUpdated(), 800);
+        }
+      });
   };
   const scheduleNotesFsReload = (): void => {
     if (notesFsChangeTimer) {
@@ -1295,14 +1317,23 @@ export function deactivate(): void {
 }
 
 let refreshInFlight: Promise<void> | undefined;
+let refreshPending = false;
+let refreshPendingToast = false;
 
 async function refresh(tree: SessionTreeProvider, showToast: boolean): Promise<void> {
-  // Single-flight: concurrent callers (settings save, watcher, ACP change, …) share one
-  // full catalog sync instead of each running their own.
+  // Single-flight with tail queueing: concurrent callers (settings save, watcher, ACP
+  // change, …) coalesce into one follow-up pass after the in-flight sync finishes so
+  // mid-sync setting/file changes are never dropped.
   if (refreshInFlight) {
+    refreshPending = true;
+    refreshPendingToast = refreshPendingToast || showToast;
     return refreshInFlight;
   }
   const run = (async (): Promise<void> => {
+  let currentShowToast = showToast;
+  do {
+  refreshPending = false;
+  refreshPendingToast = false;
   const config = vscode.workspace.getConfiguration("agentResume");
   const loadOptions = buildHistoryLoadOptions(config);
   const catalog = loadCatalogSettings(config);
@@ -1349,7 +1380,7 @@ async function refresh(tree: SessionTreeProvider, showToast: boolean): Promise<v
     onDidChangeSessionsEmitter?.fire();
     backgroundAutoRename?.scheduleScan(catalog.dbPath);
     scheduleUnifiedSearchIndexSync(() => notifySearchPanelIndexUpdated(), 1200);
-    if (showToast) {
+    if (currentShowToast) {
       const totalVisible = await queryVisibleSessionCount(catalog.dbPath);
       vscode.window.showInformationMessage(t("notification.syncedCliSessions", totalVisible));
     }
@@ -1361,6 +1392,8 @@ async function refresh(tree: SessionTreeProvider, showToast: boolean): Promise<v
     notesTree?.refresh();
     vscode.window.showErrorMessage(t("notification.refreshFailed", formatError(error)));
   }
+  currentShowToast = refreshPendingToast;
+  } while (refreshPending);
   })();
   refreshInFlight = run;
   try {
@@ -1373,22 +1406,32 @@ async function refresh(tree: SessionTreeProvider, showToast: boolean): Promise<v
 }
 
 let refreshAcpChatsInFlight: Promise<void> | undefined;
+let refreshAcpChatsPending = false;
+let refreshAcpChatsPendingToast = false;
 
 async function refreshAcpChats(acpTree: AcpChatTreeProvider, showToast: boolean): Promise<void> {
   if (refreshAcpChatsInFlight) {
+    refreshAcpChatsPending = true;
+    refreshAcpChatsPendingToast = refreshAcpChatsPendingToast || showToast;
     return refreshAcpChatsInFlight;
   }
   const run = (async (): Promise<void> => {
-    try {
-      const records = await loadAcpRecords(panelHomeFromConfig());
-      acpTree.setData(records);
-      if (showToast) {
-        vscode.window.showInformationMessage(t("notification.loadedAcpChats", records.length));
+    let currentShowToast = showToast;
+    do {
+      refreshAcpChatsPending = false;
+      refreshAcpChatsPendingToast = false;
+      try {
+        const records = await loadAcpRecords(panelHomeFromConfig());
+        acpTree.setData(records);
+        if (currentShowToast) {
+          vscode.window.showInformationMessage(t("notification.loadedAcpChats", records.length));
+        }
+      } catch (error) {
+        acpTree.setData([], [formatError(error)]);
+        vscode.window.showErrorMessage(t("notification.acpRefreshFailed", formatError(error)));
       }
-    } catch (error) {
-      acpTree.setData([], [formatError(error)]);
-      vscode.window.showErrorMessage(t("notification.acpRefreshFailed", formatError(error)));
-    }
+      currentShowToast = refreshAcpChatsPendingToast;
+    } while (refreshAcpChatsPending);
   })();
   refreshAcpChatsInFlight = run;
   try {

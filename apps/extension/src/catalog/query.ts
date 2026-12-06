@@ -123,7 +123,7 @@ export async function queryRecentSessionsPage(
      WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0${projectClause}${kindClause}
      ORDER BY s.updated_at_ms DESC, s.provider ASC, s.agent_session_id ASC
      LIMIT ${requestedLimit} OFFSET ${offset};`
-    ).catch(() => [])
+    )
   ]);
   const total = Number(countRows[0]?.total) || 0;
   const remaining = Math.max(0, total - offset);
@@ -292,7 +292,7 @@ export async function queryProjectSessionsPage(
      WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0 AND (${where})${kindClause}
      ORDER BY ${orderBy}
      LIMIT ${limit} OFFSET ${offset};`
-    ).catch(() => [])
+    )
   ]);
   const total = Number(countRows[0]?.total) || 0;
   if (offset >= total) {
@@ -444,7 +444,7 @@ export async function queryArchivedProjectSessionsPage(
      WHERE s.hidden = 1 AND (${where})${kindClause}
      ORDER BY ${orderBy}
      LIMIT ${limit} OFFSET ${offset};`
-    ).catch(() => [])
+    )
   ]);
   const total = Number(countRows[0]?.total) || 0;
   if (offset >= total) {
@@ -493,7 +493,7 @@ export async function queryStandaloneArchivedSessionsPage(
      WHERE s.hidden = 1 AND COALESCE(p.hidden, 0) = 0${projectClause}${kindClause}
      ORDER BY COALESCE(s.panel_archived_at_ms, s.updated_at_ms) DESC, s.updated_at_ms DESC, s.provider ASC, s.agent_session_id ASC
      LIMIT ${limit} OFFSET ${offset};`
-    ).catch(() => [])
+    )
   ]);
   const total = Number(countRows[0]?.total) || 0;
   if (offset >= total) {
@@ -575,7 +575,7 @@ export async function queryGtdSessionsPage(
      WHERE s.hidden = 0 AND COALESCE(p.hidden, 0) = 0 AND g.status = '${statusLit}'${projectClause}
      ORDER BY s.updated_at_ms DESC, s.provider ASC, s.agent_session_id ASC
      LIMIT ${limit} OFFSET ${offset};`
-    ).catch(() => [])
+    )
   ]);
   const total = Number(countRows[0]?.total) || 0;
   if (offset >= total) {
@@ -653,7 +653,7 @@ export async function queryFilteredSessionsPage(
      WHERE ${where}
      ORDER BY s.updated_at_ms DESC, s.provider ASC, s.agent_session_id ASC
      LIMIT ${limit} OFFSET ${offset};`
-    ).catch(() => [])
+    )
   ]);
   const total = Number(countRows[0]?.total) || 0;
   if (offset >= total) {

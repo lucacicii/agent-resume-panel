@@ -1460,16 +1460,20 @@ export class AcpChatPanel {
       }
       case "assistantDelta": {
         // Host sends the full accumulated text per delta; convert to suffixes so the
-        // webview never receives O(n²) bytes over the postMessage bridge.
+        // webview never receives O(n²) bytes over the postMessage bridge. When the
+        // prefix was rewritten (or cache evicted), send an explicit `text` overwrite
+        // instead of `deltaText` so the webview replaces rather than appends.
         const ev = event as Extract<AcpHostEvent, { type: "assistantDelta" }> & { deltaText?: string };
         const id = ev.id;
         let deltaText = ev.deltaText;
+        let fullText: string | undefined;
         if (typeof ev.text === "string") {
-          const prev = this.relayDeltaTextById.get(id) ?? "";
-          if (prev && ev.text.startsWith(prev)) {
+          const prev = this.relayDeltaTextById.get(id);
+          if (prev !== undefined && ev.text.startsWith(prev)) {
             deltaText = ev.text.slice(prev.length);
           } else {
-            deltaText = ev.text;
+            deltaText = undefined;
+            fullText = ev.text;
           }
           this.relayDeltaTextById.set(id, ev.text);
           if (this.relayDeltaTextById.size > 8) {
@@ -1482,8 +1486,8 @@ export class AcpChatPanel {
         this.post({
           type: "assistantDelta",
           id,
-          ...(deltaText ? { deltaText } : {}),
-          ...(ev.thinking ? { thinking: ev.thinking } : {}),
+          ...(fullText !== undefined ? { text: fullText } : deltaText ? { deltaText } : {}),
+          ...(ev.thinking !== undefined ? { thinking: ev.thinking } : {}),
           ...(ev.toolCalls ? { toolCalls: ev.toolCalls } : {}),
           streaming: ev.streaming
         });

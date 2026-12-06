@@ -204,14 +204,16 @@ export async function applySettingsPatch(
     }
 
     const normalized = normalizeValue(field, value);
-    // Only write keys whose value actually differs: each config.update is an IPC round-trip
-    // that re-fires onDidChangeConfiguration and re-serializes settings.json.
-    const current = config.get<unknown>(key, field.default);
+    // Compare against the Global value (not effective config.get(), which may be shadowed
+    // by a workspace override) before skipping a Global config.update IPC round-trip.
+    const inspected = config.inspect<unknown>(key);
+    const currentGlobal = inspected?.globalValue;
+    const compareTarget = currentGlobal !== undefined ? currentGlobal : field.default;
     const unchanged =
-      normalized === current ||
+      normalized === compareTarget ||
       (Array.isArray(normalized) &&
-        Array.isArray(current) &&
-        JSON.stringify(normalized) === JSON.stringify(current));
+        Array.isArray(compareTarget) &&
+        JSON.stringify(normalized) === JSON.stringify(compareTarget));
     if (unchanged) {
       continue;
     }

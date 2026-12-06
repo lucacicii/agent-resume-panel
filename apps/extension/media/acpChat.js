@@ -1266,6 +1266,11 @@
     }
     if (delta.text !== undefined) {
       streamText = delta.text;
+      // An explicit text overwrite invalidates any previously parsed markdown prefix.
+      streamView.mdHtml = "";
+      streamView.mdUpTo = 0;
+      streamView.lastMdAt = 0;
+      streamView.mdDirty = false;
     }
     if (delta.deltaText) {
       streamText += delta.deltaText;
@@ -1289,7 +1294,25 @@
   }
 
   function scheduleDelta(delta) {
-    pendingDelta = delta;
+    if (pendingDelta && pendingDelta.id === delta.id) {
+      const merged = { ...pendingDelta, ...delta };
+      if (delta.text !== undefined) {
+        delete merged.deltaText;
+      } else if (pendingDelta.deltaText || delta.deltaText) {
+        merged.deltaText = (pendingDelta.deltaText || "") + (delta.deltaText || "");
+      }
+      if (delta.thinking !== undefined) {
+        delete merged.deltaThinking;
+      } else if (pendingDelta.deltaThinking || delta.deltaThinking) {
+        merged.deltaThinking = (pendingDelta.deltaThinking || "") + (delta.deltaThinking || "");
+      }
+      pendingDelta = merged;
+    } else {
+      if (pendingDelta) {
+        flushPendingDelta();
+      }
+      pendingDelta = { ...delta };
+    }
     if (rafId != null) {
       return;
     }

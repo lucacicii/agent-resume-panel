@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const {
   extractJsonlTurnArtifacts,
@@ -12,6 +14,11 @@ const {
   getCachedJsonlTurnCount,
   extractJsonlTurnWindow
 } = await import("../dist/search/extract.js");
+const {
+  closeSqliteConnections,
+  runSqlite,
+  runSqliteJson
+} = await import("../dist/sqlite.js");
 
 async function makeTmpDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), "arp-extract-"));
@@ -222,4 +229,87 @@ test("getCachedJsonlTurnCount returns undefined before the cache is populated", 
   await fs.writeFile(file, claudeLine("user", "only turn", "2026-01-01T00:00:01Z") + "\n", "utf8");
   assert.equal(await getCachedJsonlTurnCount(file, "claude"), undefined);
   await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("persistent sqlite connection detects in-place backup restore (same inode) without losing rows", async () => {
+  const dir = await makeTmpDir();
+  const liveDb = path.join(dir, "catalog.db");
+  const backupDb = path.join(dir, "backup.db");
+  try {
+    // Seed liveDb with old rows using the persistent connection cache.
+    await runSqlite(liveDb, "CREATE TABLE items (id TEXT PRIMARY KEY); INSERT INTO items(id) VALUES ('old1'), ('old2');");
+    const before = await runSqliteJson(liveDb, "SELECT id FROM items ORDER BY id;");
+    assert.deepEqual(before.map((r) => r.id), ["old1", "old2"]);
+
+    // Prepare a separate backup DB (checkpointed single file) with a restored row.
+    await runSqlite(backupDb, "CREATE TABLE items (id TEXT PRIMARY KEY); INSERT INTO items(id) VALUES ('restored');");
+    await runSqlite(backupDb, "PRAGMA wal_checkpoint(TRUNCATE);");
+    closeSqliteConnections(backupDb);
+
+    // Overwrite liveDb IN PLACE (preserving liveDb's inode, just like `cp backup.db catalog.db`).
+    const backupBytes = await fs.readFile(backupDb);
+    const liveInoBefore = (await fs.stat(liveDb)).ino;
+    // Remove sidecar WAL/SHM files just like a manual restore over a checkpointed backup.
+    await fs.rm(`${liveDb}-wal`, { force: true });
+    await fs.rm(`${liveDb}-shm`, { force: true });
+    await fs.writeFile(liveDb, backupBytes);
+    const liveInoAfter = (await fs.stat(liveDb)).ino;
+    assert.equal(liveInoAfter, liveInoBefore, "in-place write keeps the same inode");
+
+    // Subsequent read must see the restored data, not stale page cache from the old handle.
+    const afterRestore = await runSqliteJson(liveDb, "SELECT id FROM items ORDER BY id;");
+    assert.deepEqual(afterRestore.map((r) => r.id), ["restored"]);
+
+    // Subsequent write must preserve restored rows rather than clobbering them.
+    await runSqlite(liveDb, "INSERT INTO items(id) VALUES ('after-restore');");
+    closeSqliteConnections(liveDb);
+    const freshRead = await runSqliteJson(liveDb, "SELECT id FROM items ORDER BY id;");
+    assert.deepEqual(freshRead.map((r) => r.id), ["after-restore", "restored"]);
+  } finally {
+    closeSqliteConnections(liveDb);
+    closeSqliteConnections(backupDb);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("incremental JSONL cache copies carry/boundary out of large read buffers (no ArrayBuffer pinning)", async () => {
+  const dir = await makeTmpDir();
+  try {
+    const extractUrl = pathToFileURL(path.resolve(path.dirname(new URL(import.meta.url).pathname), "../dist/search/extract.js")).href;
+    // Create 3 x ~6MB JSONL files (18MB total) with trailing partial lines.
+    const files = [];
+    for (let f = 0; f < 3; f++) {
+      const filePath = path.join(dir, `big-${f}.jsonl`);
+      const pad = "x".repeat(4000);
+      const chunks = [];
+      for (let i = 0; i < 1500; i++) {
+        chunks.push(claudeLine(i % 2 === 0 ? "user" : "assistant", `f${f}-${i}-${pad}`, "2026-01-01T00:00:00Z"));
+      }
+      // Leave an incomplete trailing line so `carry` is non-empty too.
+      await fs.writeFile(filePath, chunks.join("\n") + '\n{"type":"user","partial":', "utf8");
+      files.push(filePath);
+    }
+
+    const probe = `
+      const { extractJsonlTurnArtifacts } = await import(${JSON.stringify(extractUrl)});
+      const files = ${JSON.stringify(files)};
+      for (const f of files) {
+        await extractJsonlTurnArtifacts([f], "claude", 4096);
+      }
+      global.gc();
+      global.gc();
+      console.log(JSON.stringify({ arrayBuffers: process.memoryUsage().arrayBuffers }));
+    `;
+    const out = execFileSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", probe], {
+      encoding: "utf8"
+    });
+    const { arrayBuffers } = JSON.parse(out.trim().split("\n").pop());
+    // Without copying carry/boundary out of the read Buffer, arrayBuffers would stay >= 18MB.
+    assert.ok(
+      arrayBuffers < 4 * 1024 * 1024,
+      `expected detached small carry/boundary buffers (<4MB), got ${(arrayBuffers / 1024 / 1024).toFixed(2)}MB`
+    );
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

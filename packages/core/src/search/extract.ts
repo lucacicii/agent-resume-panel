@@ -618,7 +618,10 @@ function finalizeChunk(
 ): { lines: string[]; nextOffset: number; carry: Buffer } {
   const newline = chunk.lastIndexOf(0x0a);
   const complete = newline >= 0 ? chunk.subarray(0, newline) : Buffer.alloc(0);
-  let carry = newline >= 0 ? chunk.subarray(newline + 1) : chunk;
+  // Copy the trailing slice out of `chunk` so the cached entry never pins a
+  // multi-megabyte read Buffer's backing ArrayBuffer in the LRU cache.
+  const rawCarry = newline >= 0 ? chunk.subarray(newline + 1) : chunk;
+  let carry = rawCarry.length > 0 ? Buffer.from(rawCarry) : Buffer.alloc(0);
   let nextOffset = newline >= 0 ? baseOffset + newline + 1 : baseOffset;
   const lines = complete.toString("utf8").split(/\r?\n/);
   if (carry.length > 0) {
@@ -660,10 +663,11 @@ async function readAndApplyRange(
     const result = finalizeChunk(entry.offset, chunk);
     applyTurnLines(entry, entry.provider, result.lines);
     const consumed = result.nextOffset - entry.offset;
+    const boundarySlice = chunk.subarray(Math.max(0, consumed - BOUNDARY_BYTES), consumed);
     return {
       nextOffset: result.nextOffset,
       carry: result.carry,
-      boundary: chunk.subarray(Math.max(0, consumed - BOUNDARY_BYTES), consumed)
+      boundary: boundarySlice.length > 0 ? Buffer.from(boundarySlice) : Buffer.alloc(0)
     };
   } catch {
     return undefined;

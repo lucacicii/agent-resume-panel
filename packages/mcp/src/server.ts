@@ -544,6 +544,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     }
 
     const run = async () => {
+      let catalogSynced = false;
       // Refresh catalog from native agent homes when configured (skip if VS Code recently wrote catalog.db)
       if (paths.catalogSyncOptions && needCatalog) {
         try {
@@ -555,12 +556,13 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
             stalePolicy: "off"
           });
           lastCatalogSyncMs = Date.now();
+          catalogSynced = true;
         } catch {
           // Keep serving existing catalog data if a provider directory is unavailable
         }
       }
 
-      if (needSearch) {
+      if (needSearch || catalogSynced) {
         await ensureExtensionCatalogSchema(paths.catalogDbPath);
         await syncSearchIndex({
           catalogDbPath: paths.catalogDbPath,
@@ -593,9 +595,18 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     }
 
     if (!activeFreshSync) {
-      activeFreshSync = run().finally(() => {
-        activeFreshSync = undefined;
-      });
+      // Background path has no caller awaiting it: catch rejections so a transient
+      // DB/IO error can never become an unhandledRejection that crashes MCP.
+      activeFreshSync = run()
+        .catch((error) => {
+          console.error(
+            "[agent-resume-mcp] background index sync failed:",
+            error instanceof Error ? error.message : String(error)
+          );
+        })
+        .finally(() => {
+          activeFreshSync = undefined;
+        });
     }
     return lastSyncedAtIso;
   }

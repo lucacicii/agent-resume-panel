@@ -131,27 +131,9 @@ export async function syncAcpRecordsIntoCatalog(
     if (!record.id.trim()) continue;
     statements.push(acpUpsertStatement(panelHome, record, syncTimeMs));
   }
-  // Refresh sync_state for chat (best-effort; legacy databases may have extended columns).
-  const syncStateStatements: string[] = [];
-  syncStateStatements.push(`INSERT INTO sync_state(provider, last_sync_at_ms) VALUES('chat', ${syncTimeMs})
-     ON CONFLICT(provider) DO UPDATE SET last_sync_at_ms=excluded.last_sync_at_ms`);
-  syncStateStatements.push(`UPDATE sync_state SET status='ok', session_count=${statements.length}, warning=NULL WHERE provider='chat'`);
-  try {
-    await runSqliteTransaction(dbPath, [...statements, ...syncStateStatements]);
-  } catch (error) {
-    // sync_state columns status/session_count may be absent on older schemas —
-    // retry with the mandatory statements only.
-    try {
-      await runSqliteTransaction(dbPath, statements);
-    } catch {
-      throw error;
-    }
-    try {
-      await runSqliteTransaction(dbPath, [syncStateStatements[0]]);
-    } catch {
-      /* older schema */
-    }
-  }
+  const syncStateStatement = `INSERT INTO sync_state(provider, last_sync_at_ms) VALUES('chat', ${syncTimeMs})
+     ON CONFLICT(provider) DO UPDATE SET last_sync_at_ms=excluded.last_sync_at_ms`;
+  await runSqliteTransaction(dbPath, [...statements, syncStateStatement]);
   return statements.length;
 }
 

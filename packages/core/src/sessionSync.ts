@@ -635,11 +635,13 @@ async function loadGrok(home: string, showSubagents: boolean, snapshot?: Catalog
 async function loadOpenCode(options: AgentSessionSyncOptions, snapshot?: CatalogSyncSnapshot): Promise<ProviderLoadResult> {
   const dbPath = path.join(options.opencodeHome, "opencode.db");
   if (!await fileExists(dbPath)) return { provider: "opencode", sessions: [], warning: `OpenCode database not found at ${dbPath}.`, failed: true };
-  // Unchanged external DB: one stat replaces the full sqlite query; the session
-  // list is rebuilt from the catalog snapshot taken at sync start.
-  const sig = await fileStatSignature(dbPath);
+  // Unchanged external DB: stat db + optional -wal instead of running a full sqlite query;
+  // cache key includes catalog dbPath and filter options, and is only populated after a
+  // successful query so transient read failures can never poison future syncs.
+  const sig = await sqliteFileStatSignature(dbPath);
+  const cacheKey = `${options.dbPath}\0${dbPath}\0archived=${options.showArchivedOpenCode ? 1 : 0}`;
   if (sig && snapshot) {
-    const cached = externalDbSigCache.get(dbPath);
+    const cached = externalDbSigCache.get(cacheKey);
     if (cached?.sig === sig) {
       const ids = snapshot.idsByProvider.get("opencode");
       const sessions = [...(ids ?? [])]
@@ -650,11 +652,13 @@ async function loadOpenCode(options: AgentSessionSyncOptions, snapshot?: Catalog
         .sort(byUpdated);
       return { provider: "opencode", sessions };
     }
-    externalDbSigCache.set(dbPath, { sig });
   } else {
-    externalDbSigCache.delete(dbPath);
+    externalDbSigCache.delete(cacheKey);
   }
   const rows = await runSqliteJson<any>(dbPath, `SELECT id,directory,title,time_updated,time_archived,model FROM session ${options.showArchivedOpenCode ? "" : "WHERE time_archived IS NULL"} ORDER BY time_updated DESC`);
+  if (sig && snapshot) {
+    externalDbSigCache.set(cacheKey, { sig });
+  }
   return { provider: "opencode", sessions: rows.filter((row) => row.id).map((row) => session("opencode", row.id, clean(row.title) || row.id, row.directory || os.homedir(), Number(row.time_updated || 0), { archived: row.time_archived != null, model: parseOpenCodeModel(row.model), source: "sqlite", transcriptKind: "sqlite", transcriptRefs: JSON.stringify({ kind: "sqlite", dbPath, dialect: "opencode", sessionId: row.id }) })) };
 }
 
@@ -677,11 +681,12 @@ async function loadAlma(options: AgentSessionSyncOptions, snapshot?: CatalogSync
     return { provider: "alma", sessions: [], warning: `Alma database not found at ${dbPath}.`, failed: true };
   }
   const unfiltered = options.showIncognitoAlma && options.showSubagentAlma && options.showTempWorkspaceAlma;
-  // Unchanged external DB with no row filtering: one stat replaces the full
-  // query (message counts and models live in the snapshot rows).
-  const sig = await fileStatSignature(dbPath);
+  // Unchanged external DB with no row filtering: stat db + optional -wal instead of
+  // running a full query; cache is only populated after the query succeeds.
+  const sig = await sqliteFileStatSignature(dbPath);
+  const cacheKey = `${options.dbPath}\0${dbPath}\0unfiltered=1`;
   if (sig && snapshot && unfiltered) {
-    const cached = externalDbSigCache.get(dbPath);
+    const cached = externalDbSigCache.get(cacheKey);
     if (cached?.sig === sig) {
       const ids = snapshot.idsByProvider.get("alma");
       const sessions = [...(ids ?? [])]
@@ -691,9 +696,8 @@ async function loadAlma(options: AgentSessionSyncOptions, snapshot?: CatalogSync
         .sort(byUpdated);
       return { provider: "alma", sessions };
     }
-    externalDbSigCache.set(dbPath, { sig });
   } else {
-    externalDbSigCache.delete(dbPath);
+    externalDbSigCache.delete(cacheKey);
   }
   const clauses = [
     !options.showIncognitoAlma ? "coalesce(ct.is_incognito, 0) = 0" : "",
@@ -721,6 +725,9 @@ async function loadAlma(options: AgentSessionSyncOptions, snapshot?: CatalogSync
      GROUP BY ct.id
      ORDER BY ct.updated_at DESC`
   );
+  if (sig && snapshot && unfiltered) {
+    externalDbSigCache.set(cacheKey, { sig });
+  }
   return {
     provider: "alma",
     sessions: rows.filter((row) => row.id).map((row) => {
@@ -916,6 +923,12 @@ async function cachedTranscriptExists(transcriptRefsRaw: string | null): Promise
 }
 async function mtime(file: string): Promise<number> { try { return (await fs.stat(file)).mtimeMs; } catch { return 0; } }
 async function fileStatSignature(file: string): Promise<string | undefined> { try { const st = await fs.stat(file, { bigint: true }); return `${SOURCE_SIG_VERSION}|${file}:${st.mtimeNs}:${st.ctimeNs}:${st.size}`; } catch { return undefined; } }
+async function sqliteFileStatSignature(dbPath: string): Promise<string | undefined> {
+  const mainSig = await fileStatSignature(dbPath);
+  if (!mainSig) return undefined;
+  const walSig = await fileStatSignature(`${dbPath}-wal`);
+  return walSig ? `${mainSig}|wal=${walSig}` : mainSig;
+}
 async function newestMtime(files: string[]): Promise<number> { return Math.max(...await Promise.all(files.map(mtime))); }
 async function readTextFile(file: string): Promise<string> { return fs.readFile(file, "utf8"); }
 async function readJsonLines<T>(file: string): Promise<T[]> { const raw = await readTextFile(file); const out: T[] = []; for (const line of raw.split(/\r?\n/)) { if (!line.trim()) continue; try { out.push(JSON.parse(line) as T); } catch { /* partial trailing row */ } } return out; }

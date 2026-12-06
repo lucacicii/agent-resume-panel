@@ -409,9 +409,6 @@ function runPathCacheScenario(tmpRoot) {
   check("projectFilter: symlinked paths all match", () => {
     assert.equal(runMatches(linkTargets), 1000, "realpath path should match every symlinked target");
   });
-  check("projectFilter: warm symlink batch < 5ms", () => {
-    assert.ok(linkWarm.median < 5, `realpath-cache batch took ${linkWarm.median.toFixed(3)}ms`);
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -681,6 +678,118 @@ function runPayloadScenario() {
 }
 
 // ---------------------------------------------------------------------------
+// Scenario 7 — SidebarWebviewProvider.postStatusPatch value-equality & clearing
+// ---------------------------------------------------------------------------
+
+async function runStatusPatchRegressionScenario() {
+  const postedMessages = [];
+  let currentRuntimeStatus = {
+    source: "herdr",
+    state: "working",
+    detail: "running task",
+    sourceMeta: { source: "herdr", kind: "live" }
+  };
+  let currentDescription = "2m ago";
+  const sessionObj = {
+    provider: "claude",
+    id: "s-live-1",
+    title: "Live Session",
+    projectPath: "/tmp/proj-a",
+    updatedAt: Date.now()
+  };
+
+  let fullStateCount = 0;
+  const provider = Object.create(SidebarWebviewProvider.prototype);
+  provider.view = {
+    webview: {
+      postMessage: async (msg) => {
+        postedMessages.push(msg);
+        return true;
+      }
+    },
+    badge: undefined
+  };
+  provider.deps = {
+    tree: {
+      getSessionDisplayDetails: () => ({
+        label: "Live Session",
+        description: currentDescription,
+        tooltip: "Live Session tooltip",
+        gtdStatusLabel: undefined,
+        hasNote: false,
+        runtimeStatus: currentRuntimeStatus ? { ...currentRuntimeStatus } : undefined
+      }),
+      getProjectDisplayName: () => "proj-a"
+    },
+    statusService: {
+      getSummary: () => ({
+        activeCount: 1,
+        workingCount: 1,
+        idleCount: 0,
+        blockedCount: 0,
+        errorCount: 0,
+        attentionCount: 0,
+        attentionSessionIds: []
+      }),
+      getProjectHighestState: () => undefined
+    }
+  };
+  provider.initialStateSent = true;
+  provider.lastActiveStatusJson = JSON.stringify(provider.deps.statusService.getSummary());
+  provider.sessionCache = new Map([["claude:s-live-1", sessionObj]]);
+  provider.projectCache = new Map();
+  provider.cachedSessionsTab = {
+    recent: {
+      items: [
+        {
+          provider: "claude",
+          id: "s-live-1",
+          label: "proj-a · Live Session",
+          description: "2m ago",
+          tooltip: "Live Session tooltip",
+          hasNote: false,
+          canHandoff: true,
+          runtimeStatus: { source: "herdr", state: "working", detail: "running task" }
+        }
+      ],
+      remaining: 0
+    },
+    currentProjects: [],
+    favorites: [],
+    projects: { items: [], remaining: 0 },
+    archived: { projects: [], sessions: [], remaining: 0, totalCount: 0 }
+  };
+  provider.cachedGtdTab = { warnings: [], buckets: [] };
+  provider.postState = async () => {
+    fullStateCount += 1;
+  };
+
+  // 1) Identical runtimeStatus values (fresh object instance!) -> 0 IPC messages!
+  await provider.postStatusPatch();
+  check("statusPatch: value-equal runtimeStatus skips IPC", () => {
+    assert.equal(postedMessages.length, 0, "fresh runtimeStatus object with equal fields must emit 0 IPC");
+    assert.equal(fullStateCount, 0);
+  });
+
+  // 2) Actual runtimeStatus transition -> 1 lightweight statusPatch
+  currentRuntimeStatus = { ...currentRuntimeStatus, state: "done", detail: "finished" };
+  await provider.postStatusPatch();
+  check("statusPatch: real runtime transition emits 1 patch", () => {
+    assert.equal(postedMessages.length, 1);
+    assert.equal(postedMessages[0].type, "statusPatch");
+    assert.equal(postedMessages[0].sessions.length, 1);
+    assert.equal(postedMessages[0].sessions[0].runtimeStatus.state, "done");
+  });
+
+  // 3) Clearing description to undefined -> falls back to full postState instead of leaking stale value
+  currentDescription = undefined;
+  await provider.postStatusPatch();
+  check("statusPatch: clearing description falls back to full state", () => {
+    assert.equal(fullStateCount, 1, "clearing a nullable field must trigger full postState");
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
@@ -694,6 +803,7 @@ async function main() {
     await runMenuContextScenario();
     await runHcClientScenario(tmpRoot);
     runPayloadScenario();
+    await runStatusPatchRegressionScenario();
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

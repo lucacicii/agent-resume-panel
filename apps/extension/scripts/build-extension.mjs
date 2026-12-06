@@ -43,9 +43,8 @@ const bench = hasFlag("--bench");
 const runs = Number(flagValue("--runs") ?? 7);
 
 // --- load esbuild ----------------------------------------------------------
-// esbuild is not an apps/extension dependency yet; until it is added to
-// devDependencies (proven at ^0.28.2 in packages/mcp + packages/acp-host),
-// borrow the workspace copy.
+// esbuild is declared in apps/extension/package.json devDependencies (^0.28.2);
+// keep the workspace fallback only for standalone runs before install.
 async function loadEsbuild() {
   const mod = await import("esbuild").catch(() => undefined);
   if (mod) {
