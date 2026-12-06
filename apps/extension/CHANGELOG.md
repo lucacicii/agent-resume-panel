@@ -8,6 +8,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.33.1]
+
+#### 修复
+
+- **加固首次安装与重装时的侧边栏 Webview 握手与恢复**：在 `SidebarWebviewProvider.resolveWebviewView` 赋值 HTML 前优先注册消息与生命周期监听，并在收到 `ready` 时重置静态载荷状态以确保完整下发 `uiStrings`/`menuConfig`；新增服务端看门狗自动重试加载与重载窗口提示，以及前端 `ready` 退避重试、初始 `Loading…` 占位与超时后的 `Retry` / `Reload Window` 恢复操作，消除首次安装后偶现的侧边栏空白问题。
+
 ### [2.33.0]
 
 #### 性能优化与构建瘦身
@@ -825,6 +831,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.33.1]
+
+#### Fixed
+
+- **Harden Sidebar Webview Handshake & First-Install Recovery**: Register `onDidReceiveMessage` and lifecycle listeners before assigning HTML in `SidebarWebviewProvider.resolveWebviewView`, and reset static payload state on `ready` so `uiStrings` and `menuConfig` are always delivered even if an early `postState()` ran first; add a server-side ready watchdog with cache-busted HTML reload and reload prompt, plus webview `ready` backoff retries, an initial `Loading…` placeholder, and a `Retry` / `Reload Window` fallback UI to prevent blank sidebars after install or reinstall.
 
 ### [2.33.0]
 

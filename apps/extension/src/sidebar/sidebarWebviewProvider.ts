@@ -47,6 +47,7 @@ import {
 import { saveSectionOrder, SectionKind } from "../tree/sectionOrder";
 import { ProjectNode, SessionNode, SessionTreeProvider } from "../tree/sessionTree";
 import { relativeTime } from "../util/relativeTime";
+import { promptReloadWindow } from "../upgrade/contributionSync";
 import { getSidebarPanelUiStrings } from "../webview/uiStrings";
 
 export type SidebarTabId = "sessions" | "gtd" | "notes";
@@ -57,7 +58,7 @@ const EXPANDED_PROJECTS_KEY = "agentResume.sidebar.expandedProjects";
 const COLLAPSED_CURRENT_PARENTS_KEY = "agentResume.sidebar.collapsedCurrentParents";
 const EXPANDED_GTD_KEY = "agentResume.sidebar.expandedGtd";
 const MCP_PROMO_DISMISSED_KEY = "agentResume.sidebar.mcpPromoDismissed";
-const WEBVIEW_ASSET_VERSION = "17";
+const WEBVIEW_ASSET_VERSION = "18";
 
 const HANDOFF_SOURCE_PROVIDERS = new Set([
   "codex",
@@ -194,6 +195,11 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
   private expandedGtdStatuses: Set<GtdStatus>;
   private pendingPostTimer: ReturnType<typeof setTimeout> | undefined;
   private descriptionText: string | undefined;
+  private webviewReadyReceived = false;
+  private readyWatchdogTimer: ReturnType<typeof setTimeout> | undefined;
+  private readyReloadAttempts = 0;
+  private reloadPromptShown = false;
+  private viewDisposables: vscode.Disposable[] = [];
 
   private sessionCache = new Map<string, AgentSession>();
   private projectCache = new Map<string, ProjectNode>();
@@ -231,6 +237,48 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       clearTimeout(this.statusPatchTimer);
       this.statusPatchTimer = undefined;
     }
+    this.clearReadyWatchdog();
+    this.disposeViewListeners();
+  }
+
+  private clearReadyWatchdog(): void {
+    if (this.readyWatchdogTimer) {
+      clearTimeout(this.readyWatchdogTimer);
+      this.readyWatchdogTimer = undefined;
+    }
+  }
+
+  private disposeViewListeners(): void {
+    while (this.viewDisposables.length > 0) {
+      this.viewDisposables.pop()?.dispose();
+    }
+  }
+
+  private scheduleReadyWatchdog(webviewView: vscode.WebviewView): void {
+    this.clearReadyWatchdog();
+    if (this.webviewReadyReceived || this.view !== webviewView) {
+      return;
+    }
+    this.readyWatchdogTimer = setTimeout(() => {
+      this.readyWatchdogTimer = undefined;
+      if (this.view !== webviewView || this.webviewReadyReceived || !webviewView.visible) {
+        return;
+      }
+      if (this.readyReloadAttempts < 2) {
+        this.readyReloadAttempts += 1;
+        webviewView.webview.html = this.buildHtml(webviewView.webview, Date.now());
+        this.scheduleRefresh(80);
+        this.scheduleReadyWatchdog(webviewView);
+        return;
+      }
+      if (!this.reloadPromptShown) {
+        this.reloadPromptShown = true;
+        void promptReloadWindow(t("warning.webviewReloadRequired"));
+      }
+    }, 1800);
+    if (typeof this.readyWatchdogTimer.unref === "function") {
+      this.readyWatchdogTimer.unref();
+    }
   }
 
   setDescription(description: string | undefined): void {
@@ -249,7 +297,9 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     }
     this.pendingPostTimer = setTimeout(() => {
       this.pendingPostTimer = undefined;
-      void this.postState();
+      void this.postState().catch((error) => {
+        console.error("[agent-resume] sidebar postState failed:", error);
+      });
     }, delayMs);
   }
 
@@ -843,9 +893,13 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
   }
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
+    this.clearReadyWatchdog();
+    this.disposeViewListeners();
     this.view = webviewView;
     this.markAllTabsDirty();
     this.resetWebviewStaticState();
+    this.webviewReadyReceived = false;
+    this.readyReloadAttempts = 0;
     webviewView.description = this.descriptionText;
     webviewView.webview.options = {
       enableScripts: true,
@@ -854,32 +908,49 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         vscode.Uri.joinPath(this.deps.context.extensionUri, "resources", "agents")
       ]
     };
-    webviewView.webview.html = this.buildHtml(webviewView.webview);
 
-    webviewView.webview.onDidReceiveMessage((message: WebviewIncomingMessage) => {
-      void this.handleMessage(message);
-    });
-    webviewView.onDidChangeVisibility(() => {
-      if (webviewView.visible) {
-        this.scheduleRefresh(10);
-      }
-    });
-    webviewView.onDidDispose(() => {
-      if (this.view === webviewView) {
-        this.view = undefined;
-        if (this.pendingPostTimer) {
-          clearTimeout(this.pendingPostTimer);
-          this.pendingPostTimer = undefined;
+    // Register message/lifecycle listeners before assigning HTML so an early "ready"
+    // message from the webview cannot race ahead of subscription setup.
+    this.viewDisposables.push(
+      webviewView.webview.onDidReceiveMessage((message: WebviewIncomingMessage) => {
+        void this.handleMessage(message).catch((error) => {
+          console.error("[agent-resume] sidebar handleMessage failed:", error);
+        });
+      }),
+      webviewView.onDidChangeVisibility(() => {
+        if (webviewView.visible) {
+          this.scheduleRefresh(10);
+          if (!this.webviewReadyReceived) {
+            this.scheduleReadyWatchdog(webviewView);
+          }
         }
-        if (this.statusPatchTimer) {
-          clearTimeout(this.statusPatchTimer);
-          this.statusPatchTimer = undefined;
+      }),
+      webviewView.onDidDispose(() => {
+        if (this.view === webviewView) {
+          this.clearReadyWatchdog();
+          this.disposeViewListeners();
+          this.view = undefined;
+          this.webviewReadyReceived = false;
+          if (this.pendingPostTimer) {
+            clearTimeout(this.pendingPostTimer);
+            this.pendingPostTimer = undefined;
+          }
+          if (this.statusPatchTimer) {
+            clearTimeout(this.statusPatchTimer);
+            this.statusPatchTimer = undefined;
+          }
         }
-      }
-    });
+      })
+    );
+
+    webviewView.webview.html = this.buildHtml(webviewView.webview);
+    this.scheduleRefresh(60);
+    if (webviewView.visible) {
+      this.scheduleReadyWatchdog(webviewView);
+    }
   }
 
-  private buildHtml(webview: vscode.Webview): string {
+  private buildHtml(webview: vscode.Webview, cacheBust?: number): string {
     const extensionUri = this.deps.context.extensionUri;
     const htmlPath = path.join(extensionUri.fsPath, "media", "sidebarPanel.html");
     const styleUri = webview.asWebviewUri(
@@ -889,12 +960,13 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       vscode.Uri.joinPath(extensionUri, "media", `sidebarPanel.js`)
     );
     const nonce = createNonce();
+    const versionQuery = `v=${WEBVIEW_ASSET_VERSION}${cacheBust ? `&r=${cacheBust}` : ""}`;
     return fs
       .readFileSync(htmlPath, "utf8")
       .replaceAll("{{cspSource}}", webview.cspSource)
       .replaceAll("{{nonce}}", nonce)
-      .replaceAll("{{styleUri}}", `${styleUri.toString()}?v=${WEBVIEW_ASSET_VERSION}`)
-      .replaceAll("{{scriptUri}}", `${scriptUri.toString()}?v=${WEBVIEW_ASSET_VERSION}`);
+      .replaceAll("{{styleUri}}", `${styleUri.toString()}?${versionQuery}`)
+      .replaceAll("{{scriptUri}}", `${scriptUri.toString()}?${versionQuery}`);
   }
 
   private async handleMessage(message: WebviewIncomingMessage): Promise<void> {
@@ -904,7 +976,14 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
 
     switch (message.type) {
       case "ready":
+        this.webviewReadyReceived = true;
+        this.clearReadyWatchdog();
+        this.resetWebviewStaticState();
         await this.postState();
+        return;
+
+      case "reloadWindow":
+        await vscode.commands.executeCommand("workbench.action.reloadWindow");
         return;
 
       case "setTab":
