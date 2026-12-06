@@ -1341,7 +1341,7 @@ async function refresh(tree: SessionTreeProvider, showToast: boolean): Promise<v
     return refreshInFlight;
   }
   let run: Promise<void> | undefined;
-  run = (async (): Promise<void> => {
+  run = Promise.resolve().then(async (): Promise<void> => {
   try {
   let currentShowToast = showToast;
   do {
@@ -1418,7 +1418,7 @@ async function refresh(tree: SessionTreeProvider, showToast: boolean): Promise<v
       refreshInFlight = undefined;
     }
   }
-  })();
+  });
   refreshInFlight = run;
   await run;
 }
@@ -1434,7 +1434,7 @@ async function refreshAcpChats(acpTree: AcpChatTreeProvider, showToast: boolean)
     return refreshAcpChatsInFlight;
   }
   let run: Promise<void> | undefined;
-  run = (async (): Promise<void> => {
+  run = Promise.resolve().then(async (): Promise<void> => {
     try {
       let currentShowToast = showToast;
       do {
@@ -1457,7 +1457,7 @@ async function refreshAcpChats(acpTree: AcpChatTreeProvider, showToast: boolean)
         refreshAcpChatsInFlight = undefined;
       }
     }
-  })();
+  });
   refreshAcpChatsInFlight = run;
   await run;
 }

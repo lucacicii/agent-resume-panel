@@ -658,7 +658,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       return this.postStateInFlight;
     }
     let run: Promise<void> | undefined;
-    run = (async () => {
+    run = Promise.resolve().then(async () => {
       try {
         await this.runPostState(extra);
         while (this.postQueued) {
@@ -672,7 +672,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
           this.postStateInFlight = undefined;
         }
       }
-    })();
+    });
     this.postStateInFlight = run;
     await run;
   }

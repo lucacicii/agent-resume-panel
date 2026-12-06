@@ -525,15 +525,16 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
   let activeFreshSync: Promise<void> | undefined;
 
   async function ensureFreshSearchIndex(forceRefresh = false): Promise<string | undefined> {
-    const startSync = (
-      runNeedCatalog: boolean,
-      runNeedSearch: boolean,
-      resetSchema: boolean
-    ): Promise<void> =>
-      (async () => {
+    const startSync = (mode: {
+      force: boolean;
+      needCatalog: boolean;
+      needSearch: boolean;
+    }): Promise<void> =>
+      Promise.resolve().then(async () => {
         let catalogSynced = false;
+        const doCatalog = mode.force ? Boolean(paths.catalogSyncOptions) : mode.needCatalog;
         // Refresh catalog from native agent homes when configured (skip if VS Code recently wrote catalog.db)
-        if (paths.catalogSyncOptions && runNeedCatalog) {
+        if (paths.catalogSyncOptions && doCatalog) {
           try {
             await ensureExtensionCatalogSchema(paths.catalogDbPath);
             await syncAgentSessions({
@@ -549,8 +550,11 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           }
         }
 
-        if (runNeedSearch || catalogSynced) {
-          if (resetSchema) {
+        const missingIndexNow = !(await fileExists(paths.searchIndexDbPath));
+        const hasCatalogNow = catalogSynced || (await fileMtimeMsSafe(paths.catalogDbPath)) !== 0;
+        const doSearch = hasCatalogNow && (mode.force || mode.needSearch || catalogSynced || missingIndexNow);
+        if (doSearch) {
+          if (missingIndexNow) {
             resetSearchIndexSchemaCache(paths.searchIndexDbPath);
           }
           await ensureExtensionCatalogSchema(paths.catalogDbPath);
@@ -565,7 +569,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           lastSearchSyncMs = Date.now();
           lastSyncedAtIso = new Date(lastSearchSyncMs).toISOString();
         }
-      })();
+      });
 
     const now = Date.now();
     const catalogMtime = await fileMtimeMsSafe(paths.catalogDbPath);
@@ -587,23 +591,23 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     }
 
     // Cold start (no successful sync yet), missing search index file, or explicit
-    // forceRefresh: wait inline so the caller gets real data. When forceRefresh
-    // arrives while a non-forced background sync is already in flight, wait for
-    // the background sync to finish and then run a fresh forced sync so the
-    // caller's explicit refresh is never bypassed.
+    // forceRefresh: wait inline so the caller gets real data. No `await` occurs
+    // between checking `!activeFreshSync` and assigning `activeFreshSync = task`,
+    // preserving strict single-flight coalescing across concurrent requests.
     if (forceRefresh || lastSyncedAtIso === undefined || !hasSearchIndex) {
       if (activeFreshSync) {
         await activeFreshSync;
         if (!forceRefresh && lastSyncedAtIso !== undefined && (await fileExists(paths.searchIndexDbPath))) {
           return lastSyncedAtIso;
         }
+        const followUp: Promise<void> | undefined = activeFreshSync;
+        if (followUp) {
+          await followUp;
+          return lastSyncedAtIso;
+        }
       }
-      const missingNow = !(await fileExists(paths.searchIndexDbPath));
-      const task = startSync(
-        forceRefresh ? Boolean(paths.catalogSyncOptions) : needCatalog,
-        forceRefresh ? (await fileMtimeMsSafe(paths.catalogDbPath)) !== 0 : needSearch || missingNow,
-        missingNow
-      ).finally(() => {
+      let task: Promise<void> | undefined;
+      task = startSync({ force: forceRefresh, needCatalog, needSearch }).finally(() => {
         if (activeFreshSync === task) {
           activeFreshSync = undefined;
         }
@@ -616,7 +620,8 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     if (!activeFreshSync) {
       // Background path has no caller awaiting it: catch rejections so a transient
       // DB/IO error can never become an unhandledRejection that crashes MCP.
-      const task = startSync(needCatalog, needSearch, false)
+      let task: Promise<void> | undefined;
+      task = startSync({ force: false, needCatalog, needSearch })
         .catch((error) => {
           console.error(
             "[agent-resume-mcp] background index sync failed:",
