@@ -1,6 +1,11 @@
 import { TextDecoder } from "node:util";
 import * as vscode from "vscode";
 import type { HcAttachStream } from "../herdr/hcClient";
+import {
+  maybeRecommendHerdrBridge,
+  promptInstallHerdrCore,
+  promptStartHerdrDaemon
+} from "../herdr/herdrPrompts";
 import type { HerdrSessionTracker } from "../herdr/herdrSessionTracker";
 import type { HcTerminal } from "../herdr/types";
 import { herdrSessionLabel } from "../herdr/matcher";
@@ -21,6 +26,7 @@ interface PersistedHerdrTerminal {
 }
 
 let activeTracker: HerdrSessionTracker | undefined;
+let extensionContext: vscode.ExtensionContext | undefined;
 let workspaceState: vscode.Memento | undefined;
 let isDisposing = false;
 const attachedTerminals = new Map<string, vscode.Terminal>();
@@ -28,6 +34,14 @@ const attachedTerminalMeta = new Map<string, string>();
 
 export function setHerdrSessionTracker(tracker: HerdrSessionTracker | undefined): void {
   activeTracker = tracker;
+}
+
+export function setHerdrExtensionContext(context: vscode.ExtensionContext | undefined): void {
+  extensionContext = context;
+}
+
+export function notifyHerdrUsed(tracker: HerdrSessionTracker | undefined = activeTracker): void {
+  void maybeRecommendHerdrBridge(extensionContext, tracker);
 }
 
 export function setHerdrTerminalWorkspaceState(state: vscode.Memento | undefined): void {
@@ -84,12 +98,50 @@ export function shouldStartNewSessionInHerdr(_projectPath?: string): boolean {
   return mode !== "never";
 }
 
+export async function ensureNewSessionInHerdr(_projectPath?: string): Promise<boolean> {
+  if (!activeTracker) {
+    return false;
+  }
+  const config = vscode.workspace.getConfiguration("agentResume");
+  if (!config.get<boolean>("herdrEnabled", true)) {
+    return false;
+  }
+  const mode = config.get<string>("herdrNewSessionMode", "auto");
+  if (mode === "never") {
+    return false;
+  }
+  const ready = await activeTracker.ensureDaemonReady({ forceStart: mode === "always" });
+  if (ready.available) {
+    return true;
+  }
+  if (mode === "always") {
+    if (!ready.hcInstalled) {
+      void promptInstallHerdrCore(activeTracker);
+    } else {
+      void promptStartHerdrDaemon(activeTracker);
+    }
+  }
+  return false;
+}
+
 export function shouldUseHerdrForHandoff(): boolean {
   if (!activeTracker || !activeTracker.isDaemonAvailable()) {
     return false;
   }
   const config = vscode.workspace.getConfiguration("agentResume");
   return config.get<boolean>("herdrEnabled", true) && config.get<boolean>("herdrHandoff", true);
+}
+
+export async function ensureHerdrForHandoff(): Promise<boolean> {
+  if (!activeTracker) {
+    return false;
+  }
+  const config = vscode.workspace.getConfiguration("agentResume");
+  if (!config.get<boolean>("herdrEnabled", true) || !config.get<boolean>("herdrHandoff", true)) {
+    return false;
+  }
+  const ready = await activeTracker.ensureDaemonReady();
+  return ready.available;
 }
 
 function terminalLocation(): vscode.TerminalOptions["location"] {
@@ -232,7 +284,7 @@ export async function restoreBuiltInHerdrTerminals(): Promise<void> {
 
 export async function openHerdrResume(
   session: AgentSession,
-  _context?: vscode.ExtensionContext
+  context?: vscode.ExtensionContext
 ): Promise<boolean> {
   if (session.provider === "cursor-ide" || session.provider === "chat" || session.provider === "alma") {
     vscode.window.showWarningMessage(t("warning.herdrUnsupportedSession"));
@@ -240,9 +292,20 @@ export async function openHerdrResume(
   }
 
   const tracker = activeTracker;
-  if (!tracker || !tracker.isDaemonAvailable()) {
-    vscode.window.showWarningMessage(t("warning.herdrDaemonOffline"));
+  if (!tracker) {
+    void promptStartHerdrDaemon(undefined);
     return false;
+  }
+  if (!tracker.isDaemonAvailable()) {
+    const ready = await tracker.ensureDaemonReady({ forceStart: true });
+    if (!ready.available) {
+      if (!ready.hcInstalled) {
+        void promptInstallHerdrCore(tracker);
+      } else {
+        void promptStartHerdrDaemon(tracker);
+      }
+      return false;
+    }
   }
 
   const match = tracker.resolve(session);
@@ -292,6 +355,7 @@ export async function openHerdrResume(
   }
 
   await openHerdrTerminalByAddress(tracker, address, spaceId, session.title);
+  void maybeRecommendHerdrBridge(context ?? extensionContext, tracker);
   return true;
 }
 
@@ -589,6 +653,7 @@ export async function launchCommandInHerdr(options: {
         .catch(() => undefined);
       await tracker.refresh();
     }
+    void maybeRecommendHerdrBridge(extensionContext, tracker);
     return true;
   }
 
@@ -639,10 +704,12 @@ export async function launchCommandInHerdr(options: {
       await tracker.herdrApp.selectSpace(resolvedSpaceId).catch(() => undefined);
     }
     await tracker.herdrApp.activateHerdrApp();
+    void maybeRecommendHerdrBridge(extensionContext, tracker);
     return true;
   }
 
   openBuiltInHerdrPseudoterminal(tracker, created.address, options.name || created.address);
+  void maybeRecommendHerdrBridge(extensionContext, tracker);
   return true;
 }
 

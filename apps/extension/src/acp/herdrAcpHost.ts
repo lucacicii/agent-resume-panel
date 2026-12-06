@@ -8,7 +8,7 @@ import {
   type AcpSessionRecord
 } from "@agent-resume/acp-host";
 import { deriveSpaceNameFromFolder } from "../herdr/naming";
-import { getHerdrSessionTracker } from "../terminal/herdrTerminal";
+import { getHerdrSessionTracker, notifyHerdrUsed } from "../terminal/herdrTerminal";
 import { acpHerdrHostMode } from "./config";
 
 export interface LiveHerdrAcpEndpoint {
@@ -86,8 +86,14 @@ export async function ensureHerdrAcpHost(params: {
   }
 
   const tracker = getHerdrSessionTracker();
-  if (!tracker || !tracker.isDaemonAvailable()) {
+  if (!tracker) {
     return undefined;
+  }
+  if (!tracker.isDaemonAvailable()) {
+    const ready = await tracker.ensureDaemonReady();
+    if (!ready.available) {
+      return undefined;
+    }
   }
 
   const bundlePath = vscode.Uri.joinPath(params.extensionUri, "out", "arp-acp.cjs").fsPath;
@@ -161,6 +167,7 @@ export async function ensureHerdrAcpHost(params: {
   while (Date.now() < deadline) {
     if (await probeAcpHostSocket(socketPath, 300)) {
       void tracker.refresh();
+      notifyHerdrUsed(tracker);
       return { socketPath, terminalAddress: createdAddress };
     }
     await new Promise((resolve) => setTimeout(resolve, 150));

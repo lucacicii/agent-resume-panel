@@ -40,6 +40,11 @@ import { agentIconPath } from "./icons/agentIcons";
 import { openCodexAppProject } from "./terminal/codexApp";
 import { openInGhostty, openProjectInGhostty } from "./terminal/ghosttyTerminal";
 import { HerdrSessionTracker } from "./herdr/herdrSessionTracker";
+import {
+  installHerdrCoreInTerminal,
+  maybeRecommendHerdrBridge,
+  promptInstallHerdrCore
+} from "./herdr/herdrPrompts";
 import { createRunningSessionLookup, defaultRunningSessionHomes } from "./herdr/runningSession";
 import { AcpStatusTracker, setActiveAcpStatusTracker } from "./status/acpStatusTracker";
 import { SessionStatusService } from "./status/sessionStatusService";
@@ -55,6 +60,7 @@ import {
   revealHerdrTerminal,
   revealHerdrTerminalByAddress,
   sendTextToActiveHerdrTerminal,
+  setHerdrExtensionContext,
   setHerdrSessionTracker,
   setHerdrTerminalWorkspaceState,
   unlinkHerdrTerminal,
@@ -472,9 +478,11 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     createRunningSessionLookup({
       ...defaultRunningSessionHomes(),
       omp: expandHome(initialConfig.get<string>("ompHome", "~/.omp/agent"))
-    })
+    }),
+    initialConfig.get<boolean>("herdrAutoStartDaemon", true)
   );
   setHerdrSessionTracker(herdrTracker);
+  setHerdrExtensionContext(context);
   setHerdrTerminalWorkspaceState(context.workspaceState);
   const sessionStatusService = new SessionStatusService({
     herdrTracker,
@@ -816,6 +824,32 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     ...menuCommand("agentResume.revealInHerdrTerminal", (nodeOrSession?: unknown) =>
       runHerdrSessionAction(tree, nodeOrSession, revealHerdrTerminal)
     ),
+    vscode.commands.registerCommand("agentResume.startHerdrDaemon", async () => {
+      if (!herdrTracker.isHerdrCliInstalled()) {
+        await promptInstallHerdrCore(herdrTracker);
+        return;
+      }
+      const alreadyRunning = herdrTracker.isDaemonAvailable();
+      const ready = await herdrTracker.ensureDaemonReady({ forceStart: true });
+      applyHerdrAvailability();
+      if (ready.available) {
+        void vscode.window.showInformationMessage(
+          alreadyRunning && !ready.started
+            ? t("notification.herdrDaemonAlreadyRunning")
+            : t("notification.herdrDaemonStarted")
+        );
+        void maybeRecommendHerdrBridge(context, herdrTracker);
+        return;
+      }
+      void vscode.window.showWarningMessage(
+        ready.error
+          ? t("warning.herdrDaemonStartFailed", ready.error)
+          : t("warning.herdrDaemonOffline")
+      );
+    }),
+    vscode.commands.registerCommand("agentResume.installHerdrCore", () => {
+      installHerdrCoreInTerminal(herdrTracker);
+    }),
     ...menuCommand("agentResume.openInCodexApp", (nodeOrSession?: unknown) =>
       openSessionInCodexApp(tree, nodeOrSession)
     ),
@@ -1098,10 +1132,12 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       }
       if (
         event.affectsConfiguration("agentResume.herdrSocketPath") ||
-        event.affectsConfiguration("agentResume.herdrEnabled")
+        event.affectsConfiguration("agentResume.herdrEnabled") ||
+        event.affectsConfiguration("agentResume.herdrAutoStartDaemon")
       ) {
         const cfg = vscode.workspace.getConfiguration("agentResume");
         const enabled = cfg.get<boolean>("herdrEnabled", true);
+        herdrTracker.setAutoStartDaemon(cfg.get<boolean>("herdrAutoStartDaemon", true));
         herdrTracker.setEnabled(enabled);
         if (enabled) {
           herdrTracker.setSocketPath(cfg.get<string>("herdrSocketPath", ""));

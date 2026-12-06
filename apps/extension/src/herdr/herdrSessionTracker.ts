@@ -2,6 +2,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import type { AgentSession } from "../history/types";
 import { HcClient, type HcEventStream } from "./hcClient";
+import { ensureHerdrDaemonRunning, findHcBinary } from "./hcDaemon";
 import { HerdrAppClient } from "./herdrApp";
 import {
   detectTerminalProvider,
@@ -73,14 +74,20 @@ export class HerdrSessionTracker implements vscode.Disposable {
   /** Per-snapshot match results; cleared whenever the terminal snapshot changes. */
   private readonly resolveCache = new Map<string, HerdrSessionMatch | undefined>();
   private readonly unlinkedCache = new Map<string, HerdrSessionMatch | undefined>();
+  private ensureReadyPromise:
+    | Promise<{ available: boolean; started: boolean; hcInstalled: boolean; error?: string }>
+    | undefined;
+  private autoStartDaemon: boolean;
   private disposed = false;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     socketPath = "",
-    private readonly running: RunningSessionLookup = createRunningSessionLookup({})
+    private readonly running: RunningSessionLookup = createRunningSessionLookup({}),
+    autoStartDaemon = true
   ) {
     this.client = new HcClient(socketPath);
+    this.autoStartDaemon = autoStartDaemon;
     this.loadRecordedSessions();
   }
 
@@ -107,6 +114,14 @@ export class HerdrSessionTracker implements vscode.Disposable {
 
   isDaemonAvailable(): boolean {
     return this.daemonAvailable;
+  }
+
+  isHerdrCliInstalled(): boolean {
+    return Boolean(findHcBinary());
+  }
+
+  setAutoStartDaemon(enabled: boolean): void {
+    this.autoStartDaemon = enabled;
   }
 
   getTerminals(): HcTerminal[] {
@@ -175,12 +190,88 @@ export class HerdrSessionTracker implements vscode.Disposable {
       return;
     }
     if (await this.tryAttachBridge()) {
-      return;
+      if (this.daemonAvailable || !this.autoStartDaemon) {
+        return;
+      }
+    }
+    if (this.autoStartDaemon && !this.bridgeApi) {
+      await ensureHerdrDaemonRunning(this.client);
     }
     await this.refresh();
-    if (!this.disposed && this.enabled) {
+    if (!this.disposed && this.enabled && !this.bridgeApi) {
       this.startEventLoop();
     }
+  }
+
+  async reattachBridge(): Promise<boolean> {
+    if (this.disposed || !this.enabled || this.bridgeApi) {
+      return Boolean(this.bridgeApi);
+    }
+    const attached = await this.tryAttachBridge();
+    if (attached) {
+      this.stopEventLoop();
+    }
+    return attached;
+  }
+
+  async ensureDaemonReady(
+    options: { forceStart?: boolean } = {}
+  ): Promise<{ available: boolean; started: boolean; hcInstalled: boolean; error?: string }> {
+    const hcInstalled = this.isHerdrCliInstalled();
+    if (!this.enabled || this.disposed) {
+      return { available: false, started: false, hcInstalled };
+    }
+    if (this.daemonAvailable) {
+      return { available: true, started: false, hcInstalled };
+    }
+    if (this.ensureReadyPromise) {
+      return this.ensureReadyPromise;
+    }
+
+    const run = async (): Promise<{
+      available: boolean;
+      started: boolean;
+      hcInstalled: boolean;
+      error?: string;
+    }> => {
+      if (this.bridgeApi) {
+        await this.syncFromBridge();
+        if (this.daemonAvailable) {
+          return { available: true, started: false, hcInstalled: this.isHerdrCliInstalled() };
+        }
+      }
+
+      const shouldStart = Boolean(options.forceStart || this.autoStartDaemon);
+      let started = false;
+      let error: string | undefined;
+      let installedNow = this.isHerdrCliInstalled();
+
+      if (shouldStart) {
+        const res = await ensureHerdrDaemonRunning(this.client);
+        started = res.started;
+        installedNow = res.hcInstalled;
+        error = res.error;
+      }
+
+      await this.refresh();
+      if (!this.disposed && this.enabled && !this.bridgeApi && !this.eventStream) {
+        this.startEventLoop();
+      }
+      return {
+        available: this.daemonAvailable,
+        started,
+        hcInstalled: installedNow,
+        error
+      };
+    };
+
+    const promise = run().finally(() => {
+      if (this.ensureReadyPromise === promise) {
+        this.ensureReadyPromise = undefined;
+      }
+    });
+    this.ensureReadyPromise = promise;
+    return promise;
   }
 
   private async tryAttachBridge(): Promise<boolean> {

@@ -414,6 +414,13 @@ export function getSettingSections(): SettingSection[] {
           default: true
         },
         {
+          key: "herdrAutoStartDaemon",
+          label: t("settings.fieldHerdrAutoStartDaemonLabel"),
+          description: t("settings.fieldHerdrAutoStartDaemonDescription"),
+          type: "boolean",
+          default: true
+        },
+        {
           key: "autoResumeHerdrSessions",
           label: t("settings.fieldAutoResumeHerdrSessionsLabel"),
           description: t("settings.fieldAutoResumeHerdrSessionsDescription"),
