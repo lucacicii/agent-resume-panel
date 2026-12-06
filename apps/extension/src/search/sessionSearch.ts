@@ -16,6 +16,7 @@ import {
 import { t } from "../i18n";
 import { getSessionPreviewUiStrings, getSessionSearchUiStrings } from "../webview/uiStrings";
 import { truncateText } from "../util/dialogText";
+import { getExtensionRoot } from "../util/extensionRoot";
 import { AgentProvider, AgentSession, compactPath } from "../history";
 import { loadRenameHomes } from "../history/rename/homes";
 import { renameSessionWithCatalog } from "../catalog/rename";
@@ -53,6 +54,7 @@ interface SearchProjectPayload {
 
 interface WebviewMessage {
   type?: string;
+  requestId?: number;
   provider?: AgentProvider;
   id?: string;
   relMdPath?: string;
@@ -593,6 +595,7 @@ async function handleQueryPageMessage(
 
   webview.postMessage({
     type: "pageResult",
+    ...(typeof message.requestId === "number" ? { requestId: message.requestId } : {}),
     column: column ?? "all",
     append: Boolean(columns && (message.offset ?? 0) > 0),
     sessions: res.sessions,
@@ -652,7 +655,7 @@ function getLocalResourceRoots(): vscode.Uri[] {
 }
 
 function getExtensionUri(): vscode.Uri {
-  return vscode.Uri.file(path.join(__dirname, "..", ".."));
+  return vscode.Uri.file(getExtensionRoot());
 }
 
 function readMediaFile(filePath: string): string {

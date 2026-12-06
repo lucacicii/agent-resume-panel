@@ -6,8 +6,7 @@ import {
   queryFilteredSessionsPage,
   queryGtdCountsFromCatalog,
   queryManagerStats,
-  querySessionById,
-  syncCatalog
+  querySessionsByKeys
 } from "../catalog";
 import { resolveSessionById } from "../catalog/resolve";
 import { AgentSession, HistoryLoadOptions } from "../history/types";
@@ -151,12 +150,12 @@ function attachSessionManagerPanel(
       return;
     }
     if ((message.type === "archive" || message.type === "remove") && Array.isArray(message.items)) {
-      await handleArchiveFromManager(message.items, buildLoadOptions, refreshTree);
+      await handleArchiveFromManager(message.items, refreshTree);
       await postManagerInit(managerPanel!.webview, tree, buildLoadOptions, context.extensionUri, activeManagerArchiveScope);
       return;
     }
     if (message.type === "unarchive" && Array.isArray(message.items)) {
-      await handleUnarchiveFromManager(message.items, buildLoadOptions, refreshTree);
+      await handleUnarchiveFromManager(message.items, refreshTree);
       await postManagerInit(managerPanel!.webview, tree, buildLoadOptions, context.extensionUri, activeManagerArchiveScope);
       return;
     }
@@ -228,19 +227,29 @@ async function handleExportFromManager(
   );
 }
 
+/** Resolves many (provider, id) items in a single batched lookup instead of one query each. */
+async function resolveManagerItems(
+  dbPath: string,
+  items: Array<{ provider: AgentSession["provider"]; id: string }>
+): Promise<AgentSession[]> {
+  const found = await querySessionsByKeys(dbPath, items, undefined, { includeArchived: true });
+  const byKey = new Map(found.map((session) => [`${session.provider}:${session.id}`, session]));
+  const ordered: AgentSession[] = [];
+  for (const item of items) {
+    const session = byKey.get(`${item.provider}:${item.id}`);
+    if (session) {
+      ordered.push(session);
+    }
+  }
+  return ordered;
+}
+
 async function handleArchiveFromManager(
   items: Array<{ provider: AgentSession["provider"]; id: string }>,
-  buildLoadOptions: () => HistoryLoadOptions,
   refreshTree: () => Promise<void>
 ): Promise<void> {
   const catalog = loadCatalogSettings();
-  const sessions: AgentSession[] = [];
-  for (const item of items) {
-    const session = await querySessionById(catalog.dbPath, item.provider, item.id, { includeArchived: true });
-    if (session) {
-      sessions.push(session);
-    }
-  }
+  const sessions = await resolveManagerItems(catalog.dbPath, items);
 
   if (!sessions.length) {
     return;
@@ -267,7 +276,7 @@ async function handleArchiveFromManager(
     }
   );
 
-  await syncCatalog(buildLoadOptions(), catalog);
+  // refreshTree already runs a full syncCatalog; an extra one here doubled the work.
   await refreshTree();
   vscode.window.showInformationMessage(t("notification.sessionManagerArchived", sessions.length));
   managerPanel?.webview.postMessage({ type: "archiveDone" });
@@ -275,17 +284,10 @@ async function handleArchiveFromManager(
 
 async function handleUnarchiveFromManager(
   items: Array<{ provider: AgentSession["provider"]; id: string }>,
-  buildLoadOptions: () => HistoryLoadOptions,
   refreshTree: () => Promise<void>
 ): Promise<void> {
   const catalog = loadCatalogSettings();
-  const sessions: AgentSession[] = [];
-  for (const item of items) {
-    const session = await querySessionById(catalog.dbPath, item.provider, item.id, { includeArchived: true });
-    if (session) {
-      sessions.push(session);
-    }
-  }
+  const sessions = await resolveManagerItems(catalog.dbPath, items);
 
   if (!sessions.length) {
     return;
@@ -302,7 +304,6 @@ async function handleUnarchiveFromManager(
     }
   );
 
-  await syncCatalog(buildLoadOptions(), catalog);
   await refreshTree();
   vscode.window.showInformationMessage(t("notification.sessionManagerUnarchived", sessions.length));
   managerPanel?.webview.postMessage({ type: "archiveDone" });
@@ -317,7 +318,9 @@ async function postManagerInit(
 ): Promise<void> {
   try {
     const catalog = loadCatalogSettings();
-    await syncCatalog(buildLoadOptions(), catalog);
+    // No syncCatalog here: every reveal/scope-switch/archive used to force a full history
+    // rescan. The catalog is synced by refreshTree (explicit "resync" message) and by the
+    // archive/unarchive flows themselves; init just queries the existing DB.
     const outputLanguage = getLlmOutputLanguage();
     const [stats, gtdCounts, firstPage] = await Promise.all([
       queryManagerStats(catalog.dbPath, archiveScope),

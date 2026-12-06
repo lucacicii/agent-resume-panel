@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import * as fsSync from "node:fs";
 import * as path from "node:path";
 
 /** Wait for locks (ms) when VS Code extension / other processes hold catalog.db */
@@ -55,20 +56,229 @@ try {
 
 const dbQueues = new Map<string, Promise<void>>();
 
-function openInProcessDb(dbPath: string, readonly: boolean): NodeDatabase | null {
-  if (!NodeDatabaseSync) return null;
-  const target = path.resolve(dbPath);
+/**
+ * Persistent connections. Opening a DatabaseSync re-reads sqlite_master (schema parse)
+ * and re-runs PRAGMAs, which costs ~0.1-1ms per call; sync flows issue hundreds of
+ * statements per second, so connections stay open and are validated by
+ * (ino, dev, mtimeNs, ctimeNs, size). A failed stat (file deleted), changed inode
+ * (file replaced), or changed mtime/ctime/size (in-place backup restore via cp)
+ * drops the cache; any operation error also drops the connection so a half-open
+ * transaction can never poison later statements.
+ */
+const CONN_IDLE_CLOSE_MS = 1_500;
+
+interface FileIdentity {
+  ino: bigint;
+  dev: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  size: bigint;
+}
+interface CachedConnection extends FileIdentity {
+  db: NodeDatabase;
+  walIdentity?: FileIdentity;
+  timer?: ReturnType<typeof setTimeout>;
+}
+const rwConnections = new Map<string, CachedConnection>();
+const roConnections = new Map<string, CachedConnection>();
+
+function statFileIdentity(resolved: string): FileIdentity | undefined {
   try {
-    const db = readonly
-      ? new NodeDatabaseSync(target, { readOnly: true })
-      : new NodeDatabaseSync(target);
+    const st = fsSync.statSync(resolved, { bigint: true });
+    return {
+      ino: st.ino,
+      dev: st.dev,
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
+      size: st.size
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function sameFileIdentity(a: FileIdentity, b: FileIdentity): boolean {
+  return (
+    a.ino === b.ino &&
+    a.dev === b.dev &&
+    a.mtimeNs === b.mtimeNs &&
+    a.ctimeNs === b.ctimeNs &&
+    a.size === b.size
+  );
+}
+
+function scheduleConnectionIdleClose(
+  map: Map<string, CachedConnection>,
+  resolved: string,
+  entry: CachedConnection
+): void {
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+  }
+  entry.timer = setTimeout(() => {
+    if (map.get(resolved) === entry) {
+      dropConnection(map, resolved);
+    }
+  }, CONN_IDLE_CLOSE_MS);
+  entry.timer.unref?.();
+}
+
+function refreshCachedIdentity(map: Map<string, CachedConnection>, resolved: string, db: NodeDatabase): void {
+  const cached = map.get(resolved);
+  if (!cached || cached.db !== db) return;
+  const next = statFileIdentity(resolved);
+  if (next && next.ino === cached.ino && next.dev === cached.dev) {
+    cached.mtimeNs = next.mtimeNs;
+    cached.ctimeNs = next.ctimeNs;
+    cached.size = next.size;
+  }
+  const walSt = statFileIdentity(`${resolved}-wal`);
+  if (walSt) {
+    cached.walIdentity = walSt;
+  }
+  scheduleConnectionIdleClose(map, resolved, cached);
+}
+
+function dropConnection(map: Map<string, CachedConnection>, resolved: string): void {
+  const cached = map.get(resolved);
+  if (!cached) return;
+  if (cached.timer) {
+    clearTimeout(cached.timer);
+    cached.timer = undefined;
+  }
+  map.delete(resolved);
+  try {
+    cached.db.close();
+  } catch {
+    // ignore close errors on already-broken connections
+  }
+}
+
+/**
+ * Safely retire a cached RW handle after an external in-place overwrite of the
+ * same inode whose WAL sidecar was externally removed (e.g. `rm -wal -shm && cp backup.db catalog.db`).
+ * Only called when `-wal` is confirmed absent on disk, so multi-process WAL
+ * checkpoints (where `-wal` remains intact) never trigger file snapshots or deletion.
+ */
+function dropStaleReplacedConnection(
+  map: Map<string, CachedConnection>,
+  resolved: string,
+  readonly: boolean,
+  currentSt: FileIdentity | undefined,
+  currentWalSt: FileIdentity | undefined
+): void {
+  const cached = map.get(resolved);
+  if (!cached) return;
+  const inPlaceRestoreAfterWalRemoval =
+    !readonly &&
+    Boolean(currentSt) &&
+    cached.ino === currentSt!.ino &&
+    cached.dev === currentSt!.dev &&
+    cached.walIdentity !== undefined &&
+    currentWalSt === undefined;
+  if (!inPlaceRestoreAfterWalRemoval) {
+    dropConnection(map, resolved);
+    return;
+  }
+  let snapshot: Buffer | undefined;
+  try {
+    snapshot = fsSync.readFileSync(resolved);
+  } catch {
+    snapshot = undefined;
+  }
+  dropConnection(map, resolved);
+  if (!snapshot) return;
+  const afterClose = statFileIdentity(resolved);
+  if (!afterClose || !sameFileIdentity(currentSt!, afterClose)) {
+    try {
+      fsSync.writeFileSync(resolved, snapshot);
+      fsSync.rmSync(`${resolved}-wal`, { force: true });
+      fsSync.rmSync(`${resolved}-shm`, { force: true });
+    } catch {
+      // best effort
+    }
+  }
+}
+
+function openNewConnection(resolved: string, readonly: boolean): NodeDatabase | null {
+  let db: NodeDatabase | null = null;
+  try {
+    db = readonly
+      ? new NodeDatabaseSync!(resolved, { readOnly: true })
+      : new NodeDatabaseSync!(resolved);
     db.exec(readonly
       ? `PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}; PRAGMA query_only = ON;`
       : `PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -8000;`);
     return db;
   } catch {
+    try {
+      db?.close();
+    } catch {
+      // ignore close error
+    }
     return null;
   }
+}
+
+function acquireConnection(resolved: string, readonly: boolean): NodeDatabase | null {
+  if (!NodeDatabaseSync) return null;
+  const map = readonly ? roConnections : rwConnections;
+  const st = statFileIdentity(resolved);
+  if (!st) {
+    // File missing: drop any cached handle pointing at the old inode. A writable
+    // open recreates the file below (matches the previous per-call behavior).
+    dropConnection(map, resolved);
+  }
+
+  const cached = map.get(resolved);
+  if (cached && st && sameFileIdentity(cached, st)) {
+    scheduleConnectionIdleClose(map, resolved, cached);
+    return cached.db;
+  }
+  if (cached) {
+    const currentWalSt = !readonly ? statFileIdentity(`${resolved}-wal`) : undefined;
+    const sameInode = Boolean(st) && cached.ino === st!.ino && cached.dev === st!.dev;
+    const walStillIntact =
+      !readonly &&
+      sameInode &&
+      currentWalSt !== undefined &&
+      (cached.walIdentity === undefined ||
+        (currentWalSt.ino === cached.walIdentity.ino && currentWalSt.dev === cached.walIdentity.dev));
+    if (walStillIntact && st) {
+      // Another SQLite process checkpointed WAL frames onto the same inode; SQLite
+      // observes those changes natively via -shm without dropping or overwriting anything.
+      cached.mtimeNs = st.mtimeNs;
+      cached.ctimeNs = st.ctimeNs;
+      cached.size = st.size;
+      cached.walIdentity = currentWalSt;
+      scheduleConnectionIdleClose(map, resolved, cached);
+      return cached.db;
+    }
+    dropStaleReplacedConnection(map, resolved, readonly, st, currentWalSt);
+  }
+
+  const db = openNewConnection(resolved, readonly);
+  if (!db) return null;
+  const identity = statFileIdentity(resolved) ?? st;
+  if (identity) {
+    const walIdentity = !readonly ? statFileIdentity(`${resolved}-wal`) : undefined;
+    const entry: CachedConnection = { db, ...identity, walIdentity };
+    scheduleConnectionIdleClose(map, resolved, entry);
+    map.set(resolved, entry);
+  }
+  return db;
+}
+
+/** Test/diagnostic hook: close all cached connections (e.g. around db file swaps). */
+export function closeSqliteConnections(dbPath?: string): void {
+  if (dbPath) {
+    const resolved = path.resolve(dbPath);
+    dropConnection(rwConnections, resolved);
+    dropConnection(roConnections, resolved);
+    return;
+  }
+  for (const resolved of [...rwConnections.keys()]) dropConnection(rwConnections, resolved);
+  for (const resolved of [...roConnections.keys()]) dropConnection(roConnections, resolved);
 }
 
 function withInProcessDb<T>(
@@ -77,20 +287,26 @@ function withInProcessDb<T>(
   operation: (db: NodeDatabase) => T
 ): Promise<T | undefined> {
   if (!NodeDatabaseSync) return Promise.resolve(undefined);
-  const target = path.resolve(dbPath);
-  const key = `${readonly ? "ro" : "rw"}:${target}`;
+  const resolved = path.resolve(dbPath);
+  const key = `${readonly ? "ro" : "rw"}:${resolved}`;
   const previous = dbQueues.get(key) || Promise.resolve();
   const task = previous.then(() => {
-    const db = openInProcessDb(target, readonly);
+    const db = acquireConnection(resolved, readonly);
     if (!db) return undefined;
     try {
-      return operation(db);
-    } finally {
-      try {
-        db.close();
-      } catch {
-        // ignore operation close errors
+      const value = operation(db);
+      if (!readonly) {
+        // Keep cached stat metadata aligned after our own writes/checkpoints so
+        // self-checkpoints don't trigger redundant reopens while external in-place
+        // restores still invalidate the handle immediately.
+        refreshCachedIdentity(rwConnections, resolved, db);
       }
+      return value;
+    } catch (error) {
+      // Discard the connection: an aborted transaction or broken state must not
+      // leak into later operations (replaced the old open/close-per-call cleanup).
+      dropConnection(readonly ? roConnections : rwConnections, resolved);
+      throw error;
     }
   });
   dbQueues.set(key, task.then(() => undefined, () => undefined));
@@ -105,10 +321,77 @@ function executeSqlOnDb(db: NodeDatabase, sql: string): void {
   db.exec(sql);
 }
 
-function querySqlOnDb<T>(db: NodeDatabase, sql: string): T[] {
-  const statements = sql.trim().split(";").map((s) => s.trim()).filter(Boolean);
+/**
+ * Split a multi-statement SQL string on statement boundaries, ignoring semicolons
+ * inside string literals, quoted identifiers, and SQL comments. The naive split corrupted statements whose values
+ * contained semicolons (session titles, search terms).
+ */
+function splitSqlStatements(sql: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let quote: string | null = null;
+  let lineComment = false;
+  let blockComment = false;
+  const len = sql.length;
+  for (let i = 0; i < len; i++) {
+    const ch = sql[i];
+    if (lineComment) {
+      current += ch;
+      if (ch === "\n") lineComment = false;
+      continue;
+    }
+    if (blockComment) {
+      current += ch;
+      if (ch === "*" && sql[i + 1] === "/") {
+        current += sql[++i];
+        blockComment = false;
+      }
+      continue;
+    }
+    if (quote) {
+      current += ch;
+      if (ch === quote) {
+        if (sql[i + 1] === quote) {
+          current += sql[++i];
+        } else {
+          quote = null;
+        }
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "-" && sql[i + 1] === "-") {
+      lineComment = true;
+      current += ch;
+      continue;
+    }
+    if (ch === "/" && sql[i + 1] === "*") {
+      blockComment = true;
+      current += ch + sql[++i];
+      continue;
+    }
+    if (ch === ";") {
+      out.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  out.push(current);
+  return out.map((s) => s.trim()).filter(Boolean);
+}
+
+function querySqlOnDb<T>(db: NodeDatabase, sql: string, raw = false): T[] {
+  const statements = splitSqlStatements(sql);
   if (statements.length === 0) return [];
-  if (statements.length === 1) return toPlainRows<T>(db.prepare(statements[0]).all());
+  if (statements.length === 1) {
+    const rows = db.prepare(statements[0]).all();
+    return raw ? (rows as T[]) : toPlainRows<T>(rows);
+  }
 
   let selectIndex = -1;
   for (let i = statements.length - 1; i >= 0; i--) {
@@ -123,7 +406,8 @@ function querySqlOnDb<T>(db: NodeDatabase, sql: string): T[] {
     return [];
   }
   if (selectIndex > 0) db.exec(`${statements.slice(0, selectIndex).join(";\n")};`);
-  const result = toPlainRows<T>(db.prepare(statements[selectIndex]).all());
+  const rows = db.prepare(statements[selectIndex]).all();
+  const result = raw ? (rows as T[]) : toPlainRows<T>(rows);
   if (selectIndex < statements.length - 1) db.exec(`${statements.slice(selectIndex + 1).join(";\n")};`);
   return result;
 }
@@ -221,6 +505,18 @@ export async function runSqlite(dbPath: string, sql: string): Promise<void> {
 
 export async function runSqliteJson<T>(dbPath: string, sql: string): Promise<T[]> {
   const result = await withInProcessDb(dbPath, false, (db) => querySqlOnDb<T>(db, sql));
+  if (result !== undefined) return result;
+  const stdout = await execSqlite3(dbPath, sql, { json: true, maxBuffer: 20 * 1024 * 1024 });
+  return JSON.parse(stdout || "[]") as T[];
+}
+
+/**
+ * Like runSqliteJson but skips per-row cloning (node:sqlite returns fresh
+ * null-prototype row objects per call). For hot internal readers that only
+ * touch fields; callers must not rely on row prototypes.
+ */
+export async function runSqliteJsonRaw<T>(dbPath: string, sql: string): Promise<T[]> {
+  const result = await withInProcessDb(dbPath, false, (db) => querySqlOnDb<T>(db, sql, true));
   if (result !== undefined) return result;
   const stdout = await execSqlite3(dbPath, sql, { json: true, maxBuffer: 20 * 1024 * 1024 });
   return JSON.parse(stdout || "[]") as T[];

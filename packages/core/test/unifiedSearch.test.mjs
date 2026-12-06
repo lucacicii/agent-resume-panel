@@ -517,3 +517,69 @@ test("unified search v2: schema upgrade, CJK 2-gram, BM25 relaxed OR, multi-quer
     await fs.rm(panelHome, { recursive: true, force: true });
   }
 });
+
+test("short-term (<3 char) search keeps body-only hits and cross meta+body multi-term hits", async () => {
+  const panelHome = await fs.mkdtemp(path.join(os.tmpdir(), "agent-resume-short-term-"));
+  const catalogDb = path.join(panelHome, "catalog.db");
+  const indexDb = searchIndexDbPath(panelHome);
+  try {
+    await ensureExtensionCatalogSchema(catalogDb);
+    const statements = [];
+    const baseMs = 1_700_000_000_000;
+    // 25 sessions whose title contains "db" (exceeds the old 20-row meta cutoff).
+    for (let i = 0; i < 25; i++) {
+      const f = path.join(panelHome, `meta-${i}.jsonl`);
+      await fs.writeFile(f, JSON.stringify({ type: "user", message: { content: "regular discussion" } }) + "\n", "utf8");
+      const refs = JSON.stringify({ kind: "jsonl", paths: [f] }).replaceAll("'", "''");
+      statements.push(
+        `INSERT INTO sessions (provider, agent_session_id, title, project_path, updated_at_ms, archived, hidden, transcript_kind, transcript_refs, native_project_path)
+         VALUES ('claude', 'meta-${i}', 'Optimize db schema #${i}', '/tmp/proj', ${baseMs + i * 1000}, 0, 0, 'jsonl', '${refs}', '/tmp/proj');`
+      );
+    }
+    // 1 newest session with "db" ONLY in transcript body.
+    const bodyFile = path.join(panelHome, "body-only.jsonl");
+    await fs.writeFile(bodyFile, JSON.stringify({ type: "user", message: { content: "Investigate slow db lock contention" } }) + "\n", "utf8");
+    const bodyRefs = JSON.stringify({ kind: "jsonl", paths: [bodyFile] }).replaceAll("'", "''");
+    statements.push(
+      `INSERT INTO sessions (provider, agent_session_id, title, project_path, updated_at_ms, archived, hidden, transcript_kind, transcript_refs, native_project_path)
+       VALUES ('claude', 'body-only', 'Lock contention investigation', '/tmp/proj', ${baseMs + 99_000}, 0, 0, 'jsonl', '${bodyRefs}', '/tmp/proj');`
+    );
+    // 1 session matching "db" in title and "io" only in body (mixed meta+body).
+    const mixedFile = path.join(panelHome, "mixed.jsonl");
+    await fs.writeFile(mixedFile, JSON.stringify({ type: "user", message: { content: "High disk io latency observed" } }) + "\n", "utf8");
+    const mixedRefs = JSON.stringify({ kind: "jsonl", paths: [mixedFile] }).replaceAll("'", "''");
+    statements.push(
+      `INSERT INTO sessions (provider, agent_session_id, title, project_path, updated_at_ms, archived, hidden, transcript_kind, transcript_refs, native_project_path)
+       VALUES ('claude', 'mixed-meta-body', 'Tune db pool', '/tmp/proj', ${baseMs + 50_000}, 0, 0, 'jsonl', '${mixedRefs}', '/tmp/proj');`
+    );
+    await runSqliteTransaction(catalogDb, statements);
+    await syncSearchIndex({ catalogDbPath: catalogDb, indexDbPath: indexDb, panelHome });
+
+    const singleShort = await queryUnifiedSearch({
+      query: "db",
+      indexDbPath: indexDb,
+      sessionsPage: { offset: 0, limit: 5 }
+    });
+    assert.equal(singleShort.sessions.total, 27, "all 25 meta + 1 body-only + 1 mixed sessions must match 'db'");
+    assert.equal(singleShort.sessions.items.length, 5, "sessionsPage.limit=5 must cap page size while keeping full total");
+    const allDb = await queryUnifiedSearch({
+      query: "db",
+      indexDbPath: indexDb,
+      sessionsPage: { offset: 0, limit: 50 }
+    });
+    assert.ok(allDb.sessions.items.some((item) => item.id === "body-only"), "body-only short-term hit must be reachable");
+
+    const mixedShort = await queryUnifiedSearch({
+      query: "db io",
+      indexDbPath: indexDb,
+      sessionsPage: { offset: 0, limit: 5 }
+    });
+    assert.ok(
+      mixedShort.sessions.items.some((item) => item.id === "mixed-meta-body"),
+      "multi-short-term query matching meta + body must match"
+    );
+  } finally {
+    closeSearchReadConnections(indexDb);
+    await fs.rm(panelHome, { recursive: true, force: true });
+  }
+});

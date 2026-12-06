@@ -431,8 +431,29 @@ export function isMcpClientRegistered(def: McpClientDefinition): boolean {
   }
 }
 
+/**
+ * Detection stats 18+ existsSync and 12 readFileSync + JSON/TOML parses per call (including
+ * multi-MB config files like ~/.claude.json). Every sidebar postState used to pay that cost.
+ * Cache per environment for a short TTL; writers below invalidate on config changes.
+ */
+const MCP_DETECT_CACHE_TTL_MS = 60_000;
+let mcpDetectCache: { key: string; at: number; value: DetectedMcpClient[] } | undefined;
+
+export function clearMcpDetectionCache(): void {
+  mcpDetectCache = undefined;
+}
+
 export function detectMcpClients(env: McpDetectEnvironment = {}): DetectedMcpClient[] {
-  return getMcpClientDefinitions(env).map((def) => {
+  const key = JSON.stringify(env ?? {});
+  const now = Date.now();
+  if (
+    mcpDetectCache &&
+    mcpDetectCache.key === key &&
+    now - mcpDetectCache.at < MCP_DETECT_CACHE_TTL_MS
+  ) {
+    return mcpDetectCache.value;
+  }
+  const value = getMcpClientDefinitions(env).map((def) => {
     const installed = def.detectPaths.some((p) => fs.existsSync(p));
     const registered = isMcpClientRegistered(def);
     return {
@@ -441,6 +462,8 @@ export function detectMcpClients(env: McpDetectEnvironment = {}): DetectedMcpCli
       registered
     };
   });
+  mcpDetectCache = { key, at: now, value };
+  return value;
 }
 
 function jsonServerEntry(spec: McpLaunchSpec, format: McpConfigFormat): Record<string, unknown> {
@@ -480,6 +503,7 @@ export function upsertMcpClientConfig(def: McpClientDefinition, spec: McpLaunchS
   if (def.format === "toml-mcp_servers") {
     const next = upsertTomlMcpServer(existingRaw, spec, MCP_SERVER_KEY);
     fs.writeFileSync(def.configPath, next, "utf8");
+    clearMcpDetectionCache();
     return;
   }
 
@@ -496,6 +520,7 @@ export function upsertMcpClientConfig(def: McpClientDefinition, spec: McpLaunchS
   container[MCP_SERVER_KEY] = jsonServerEntry(spec, def.format);
   root[containerKey] = container;
   fs.writeFileSync(def.configPath, `${JSON.stringify(root, null, 2)}\n`, "utf8");
+  clearMcpDetectionCache();
 }
 
 export function removeMcpClientConfig(def: McpClientDefinition): boolean {
@@ -510,6 +535,7 @@ export function removeMcpClientConfig(def: McpClientDefinition): boolean {
     }
     const next = removeTomlMcpServer(existingRaw, MCP_SERVER_KEY);
     fs.writeFileSync(def.configPath, next, "utf8");
+    clearMcpDetectionCache();
     return true;
   }
 
@@ -526,6 +552,7 @@ export function removeMcpClientConfig(def: McpClientDefinition): boolean {
   delete container[MCP_SERVER_KEY];
   root[containerKey] = container;
   fs.writeFileSync(def.configPath, `${JSON.stringify(root, null, 2)}\n`, "utf8");
+  clearMcpDetectionCache();
   return true;
 }
 

@@ -227,6 +227,10 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       clearTimeout(this.pendingPostTimer);
       this.pendingPostTimer = undefined;
     }
+    if (this.statusPatchTimer) {
+      clearTimeout(this.statusPatchTimer);
+      this.statusPatchTimer = undefined;
+    }
   }
 
   setDescription(description: string | undefined): void {
@@ -249,15 +253,599 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     }, delayMs);
   }
 
+  // --- Tab payload caching -------------------------------------------------
+  // Hidden tabs rarely change; rebuild them only when their source tree fired an event.
+  // The posted message keeps the exact same shape (all three tabs always present).
+  private dirtyTabs = new Set<SidebarTabId>(["sessions", "gtd", "notes"]);
+  private cachedSessionsTab: Awaited<ReturnType<SidebarWebviewProvider["buildSessionsTab"]>> | undefined;
+  private cachedGtdTab: Awaited<ReturnType<SidebarWebviewProvider["buildGtdTab"]>> | undefined;
+  private cachedNotesTab: ReturnType<SidebarWebviewProvider["buildNotesTab"]> | undefined;
+
+  private tabDirtyGen: Record<SidebarTabId, number> = {
+    sessions: 0,
+    gtd: 0,
+    notes: 0
+  };
+
+  markTabsDirty(tabs: readonly SidebarTabId[]): void {
+    for (const tab of tabs) {
+      this.dirtyTabs.add(tab);
+      this.tabDirtyGen[tab]++;
+    }
+  }
+
+  markAllTabsDirty(): void {
+    this.dirtyTabs = new Set<SidebarTabId>(["sessions", "gtd", "notes"]);
+    this.tabDirtyGen.sessions++;
+    this.tabDirtyGen.gtd++;
+    this.tabDirtyGen.notes++;
+    this.cachedSessionsTab = undefined;
+    this.cachedGtdTab = undefined;
+    this.cachedNotesTab = undefined;
+  }
+
+  private async getCachedSessionsTab(): Promise<Awaited<ReturnType<SidebarWebviewProvider["buildSessionsTab"]>>> {
+    if (this.dirtyTabs.has("sessions") || this.cachedSessionsTab === undefined) {
+      const gen = this.tabDirtyGen.sessions;
+      this.dirtyTabs.delete("sessions");
+      const built = await this.buildSessionsTab();
+      if (this.tabDirtyGen.sessions === gen) {
+        this.cachedSessionsTab = built;
+      } else {
+        this.dirtyTabs.add("sessions");
+      }
+      return built;
+    }
+    return this.cachedSessionsTab;
+  }
+
+  private async getCachedGtdTab(): Promise<Awaited<ReturnType<SidebarWebviewProvider["buildGtdTab"]>>> {
+    if (this.dirtyTabs.has("gtd") || this.cachedGtdTab === undefined) {
+      const gen = this.tabDirtyGen.gtd;
+      this.dirtyTabs.delete("gtd");
+      const built = await this.buildGtdTab();
+      if (this.tabDirtyGen.gtd === gen) {
+        this.cachedGtdTab = built;
+      } else {
+        this.dirtyTabs.add("gtd");
+      }
+      return built;
+    }
+    return this.cachedGtdTab;
+  }
+
+  private getCachedNotesTab(): ReturnType<SidebarWebviewProvider["buildNotesTab"]> {
+    if (this.dirtyTabs.has("notes") || this.cachedNotesTab === undefined) {
+      const gen = this.tabDirtyGen.notes;
+      this.dirtyTabs.delete("notes");
+      const built = this.buildNotesTab();
+      if (this.tabDirtyGen.notes === gen) {
+        this.cachedNotesTab = built;
+      } else {
+        this.dirtyTabs.add("notes");
+      }
+      return built;
+    }
+    return this.cachedNotesTab;
+  }
+
+  // --- Single-flight postState ---------------------------------------------
+  private postStateInFlight: Promise<void> | undefined;
+  private postQueued = false;
+  private queuedCollapseAll = false;
+
+  // --- statusPatch protocol (merged in place by media/sidebarPanel.js) ------
+  private statusPatchTimer: ReturnType<typeof setTimeout> | undefined;
+  private initialStateSent = false;
+  private lastStaticJson = "";
+  private lastActiveStatusJson: string | undefined;
+  private lastHerdrAvailable: boolean | undefined;
+  private cachedProviderIcons:
+    | { webview: vscode.Webview; value: ReturnType<typeof buildWebviewAgentIconMap> }
+    | undefined;
+
+  scheduleStatusPatch(delayMs = 50): void {
+    if (!this.view) {
+      return;
+    }
+    if (this.statusPatchTimer) {
+      clearTimeout(this.statusPatchTimer);
+    }
+    this.statusPatchTimer = setTimeout(() => {
+      this.statusPatchTimer = undefined;
+      void this.postStatusPatch();
+    }, delayMs);
+  }
+
+  /** Static payload pieces are per-view constants or change only with locale/settings. */
+  private getProviderIcons(): ReturnType<typeof buildWebviewAgentIconMap> | undefined {
+    const webview = this.view?.webview;
+    if (!webview) {
+      return undefined;
+    }
+    if (this.cachedProviderIcons && this.cachedProviderIcons.webview === webview) {
+      return this.cachedProviderIcons.value;
+    }
+    const value = buildWebviewAgentIconMap(webview, this.deps.context.extensionUri);
+    this.cachedProviderIcons = { webview, value };
+    return value;
+  }
+
+  private resetWebviewStaticState(): void {
+    this.initialStateSent = false;
+    this.lastStaticJson = "";
+    this.lastActiveStatusJson = undefined;
+    this.lastHerdrAvailable = undefined;
+    this.cachedProviderIcons = undefined;
+  }
+
+  /**
+   * Lightweight runtime-status update: recomputes display details only for sessions the
+   * last posted payload actually contains and posts {type:"statusPatch", ...} so the
+   * webview merges fields in place instead of rebuilding every row.
+   */
+  private async postStatusPatch(): Promise<void> {
+    if (!this.view) {
+      return;
+    }
+    if (this.postStateInFlight) {
+      // A full state rebuild is already in flight; retry shortly after it settles so we
+      // never patch against a stale cached tab snapshot.
+      this.scheduleStatusPatch(50);
+      return;
+    }
+    if (!this.initialStateSent || !this.cachedSessionsTab || this.cachedGtdTab === undefined) {
+      // The webview has no state to patch yet (fresh/reloaded view) — send a full state.
+      this.markTabsDirty(["sessions", "gtd"]);
+      void this.postState();
+      return;
+    }
+    const herdrAvailableNow = Boolean(getHerdrSessionTracker()?.isDaemonAvailable());
+    if (this.lastHerdrAvailable !== undefined && herdrAvailableNow !== this.lastHerdrAvailable) {
+      this.markTabsDirty(["sessions", "gtd"]);
+      void this.postState();
+      return;
+    }
+    const measure = process.env.AGENT_RESUME_MEASURE_IPC === "1";
+    const startedAt = measure ? Date.now() : 0;
+
+    type PatchSessionEntry = {
+      provider: string;
+      id: string;
+      runtimeStatus?: SidebarSessionDto["runtimeStatus"];
+      label?: string;
+      description?: string;
+      tooltip?: string;
+      gtdStatusLabel?: string;
+      hasNote?: boolean;
+      panelArchived?: boolean;
+      canHandoff?: boolean;
+    };
+    const patchSessionsByKey = new Map<string, PatchSessionEntry>();
+    const patchProjects: Array<{ key: string; activeState: SidebarProjectDto["activeState"] }> = [];
+    const pendingSessionCommits: Array<() => void> = [];
+    const pendingProjectCommits: Array<() => void> = [];
+    let needsFullState = false;
+
+    const considerSession = (dto: SidebarSessionDto, showProjectName: boolean): void => {
+      if (needsFullState) {
+        return;
+      }
+      const key = `${dto.provider}:${dto.id}`;
+      const session = this.sessionCache.get(key);
+      if (!session) {
+        needsFullState = true;
+        return;
+      }
+      const details = this.deps.tree.getSessionDisplayDetails(session);
+      const label = showProjectName
+        ? `${this.deps.tree.getProjectDisplayName(session.projectPath)} · ${details.label}`
+        : details.label;
+      const next = {
+        runtimeStatus: serializeRuntimeStatus(details.runtimeStatus),
+        label,
+        description: details.description,
+        tooltip: details.tooltip,
+        gtdStatusLabel: details.gtdStatusLabel,
+        hasNote: details.hasNote,
+        canHandoff: HANDOFF_SOURCE_PROVIDERS.has(session.provider) || session.provider === "chat",
+        panelArchived: session.panelArchived ? true : undefined
+      };
+      // The webview merge keys sessions by provider:id and skips undefined fields, so:
+      // - any field clearing to undefined must fall back to full state
+      // - any label change must fall back to full state (recent rows carry a project
+      //   prefix while project child rows do not, so a shared provider:id patch would
+      //   overwrite one with the other)
+      if (dto.label !== next.label) {
+        needsFullState = true;
+        return;
+      }
+      const entry: PatchSessionEntry = patchSessionsByKey.get(key) ?? {
+        provider: dto.provider,
+        id: dto.id
+      };
+      let changed = false;
+      if (!sameRuntimeStatus(dto.runtimeStatus, next.runtimeStatus)) {
+        if (next.runtimeStatus === undefined) {
+          needsFullState = true;
+          return;
+        }
+        entry.runtimeStatus = next.runtimeStatus;
+        changed = true;
+      }
+      if (dto.description !== next.description) {
+        if (next.description === undefined) {
+          needsFullState = true;
+          return;
+        }
+        entry.description = next.description;
+        changed = true;
+      }
+      if (dto.tooltip !== next.tooltip) {
+        if (next.tooltip === undefined) {
+          needsFullState = true;
+          return;
+        }
+        entry.tooltip = next.tooltip;
+        changed = true;
+      }
+      if (dto.gtdStatusLabel !== next.gtdStatusLabel) {
+        if (next.gtdStatusLabel === undefined) {
+          needsFullState = true;
+          return;
+        }
+        entry.gtdStatusLabel = next.gtdStatusLabel;
+        changed = true;
+      }
+      if (dto.hasNote !== next.hasNote) {
+        entry.hasNote = next.hasNote;
+        changed = true;
+      }
+      if (Boolean(dto.panelArchived) !== Boolean(next.panelArchived)) {
+        if (!next.panelArchived) {
+          needsFullState = true;
+          return;
+        }
+        entry.panelArchived = true;
+        changed = true;
+      }
+      if (!changed) {
+        return;
+      }
+      patchSessionsByKey.set(key, entry);
+      // Defer baseline mutation until the whole walk succeeds without falling back to full state.
+      pendingSessionCommits.push(() => {
+        dto.runtimeStatus = next.runtimeStatus;
+        dto.description = next.description;
+        dto.tooltip = next.tooltip;
+        dto.gtdStatusLabel = next.gtdStatusLabel;
+        dto.hasNote = next.hasNote;
+        dto.canHandoff = next.canHandoff;
+        if (next.panelArchived) {
+          dto.panelArchived = true;
+        } else {
+          delete dto.panelArchived;
+        }
+      });
+    };
+
+    const considerProject = (dto: SidebarProjectDto, patchable: boolean): void => {
+      if (needsFullState) {
+        return;
+      }
+      const meta = this.projectCache.get(dto.key);
+      if (!meta) {
+        needsFullState = true;
+        return;
+      }
+      const next = this.deps.statusService?.getProjectHighestState(
+        meta.projectPath,
+        meta.candidatePaths
+      );
+      if (dto.activeState === next) {
+        return;
+      }
+      if (!patchable || next === undefined) {
+        needsFullState = true;
+        return;
+      }
+      patchProjects.push({ key: dto.key, activeState: next });
+      pendingProjectCommits.push(() => {
+        dto.activeState = next;
+      });
+    };
+    const walkProjectDto = (dto: SidebarProjectDto | undefined, patchable: boolean): void => {
+      if (!dto) {
+        return;
+      }
+      considerProject(dto, patchable);
+      for (const child of dto.childProjects ?? []) {
+        walkProjectDto(child, patchable);
+      }
+      for (const session of dto.sessions ?? []) {
+        considerSession(session, false);
+      }
+    };
+    const walkProjects = (list: SidebarProjectDto[] | undefined, patchable: boolean): void => {
+      for (const dto of list ?? []) {
+        walkProjectDto(dto, patchable);
+      }
+    };
+
+    const tab = this.cachedSessionsTab;
+    for (const dto of tab.recent?.items ?? []) {
+      considerSession(dto, true);
+    }
+    walkProjects(tab.currentProjects, true);
+    walkProjects(tab.favorites, true);
+    walkProjects(tab.projects?.items, true);
+    // Archived project rows do not render activeState; only walk their expanded sessions.
+    for (const archivedProject of tab.archived?.projects ?? []) {
+      for (const session of archivedProject.sessions ?? []) {
+        considerSession(session, false);
+      }
+    }
+    for (const dto of tab.archived?.sessions ?? []) {
+      considerSession(dto, true);
+    }
+    if (!needsFullState) {
+      for (const bucket of this.cachedGtdTab.buckets ?? []) {
+        for (const item of bucket.items ?? []) {
+          if (item.kind === "session") {
+            considerSession(item.session, false);
+          }
+        }
+      }
+    }
+
+    const patchSessions = [...patchSessionsByKey.values()];
+
+    const summary = this.deps.statusService?.getSummary();
+    const summaryJson = summary ? JSON.stringify(summary) : undefined;
+    const activeStatusChanged = summaryJson !== this.lastActiveStatusJson;
+
+    if (needsFullState) {
+      this.markTabsDirty(["sessions", "gtd"]);
+      void this.postState();
+      return;
+    }
+    if (patchSessions.length === 0 && patchProjects.length === 0 && !activeStatusChanged) {
+      // Nothing visible actually changed — skip the IPC round-trip entirely.
+      return;
+    }
+
+    // Commit cached baseline mutations only now that we are definitely sending the patch.
+    for (const commit of pendingSessionCommits) {
+      commit();
+    }
+    for (const commit of pendingProjectCommits) {
+      commit();
+    }
+
+    if (activeStatusChanged && this.view) {
+      if (summary && summary.attentionCount > 0) {
+        this.view.badge = {
+          value: summary.attentionCount,
+          tooltip: t("status.badgeTooltip", summary.attentionCount)
+        };
+      } else {
+        this.view.badge = undefined;
+      }
+    }
+
+    const message = {
+      type: "statusPatch",
+      sessions: patchSessions,
+      ...(activeStatusChanged ? { activeStatus: summary ? { summary } : null } : {}),
+      ...(patchProjects.length > 0 ? { projects: patchProjects } : {})
+    };
+    this.lastActiveStatusJson = summaryJson;
+    await this.view.webview.postMessage(message);
+    if (measure) {
+      const elapsed = Date.now() - startedAt;
+      console.log(
+        `[arp-perf] statusPatch bytes=${JSON.stringify(message).length} sessions=${patchSessions.length} projects=${patchProjects.length} ms=${elapsed}`
+      );
+    }
+  }
+
+  async postState(extra?: { collapseAll?: boolean }): Promise<void> {
+    if (this.postStateInFlight) {
+      this.postQueued = true;
+      if (extra?.collapseAll) {
+        this.queuedCollapseAll = true;
+      }
+      return this.postStateInFlight;
+    }
+    let run: Promise<void> | undefined;
+    run = (async () => {
+      try {
+        await this.runPostState(extra);
+        while (this.postQueued) {
+          this.postQueued = false;
+          const collapseAll = this.queuedCollapseAll;
+          this.queuedCollapseAll = false;
+          await this.runPostState(collapseAll ? { collapseAll: true } : undefined);
+        }
+      } finally {
+        if (this.postStateInFlight === run) {
+          this.postStateInFlight = undefined;
+        }
+      }
+    })();
+    this.postStateInFlight = run;
+    await run;
+  }
+
+  private async runPostState(extra?: { collapseAll?: boolean }): Promise<void> {
+    if (!this.view) {
+      return;
+    }
+    const measure = process.env.AGENT_RESUME_MEASURE_IPC === "1";
+    const startedAt = measure ? Date.now() : 0;
+
+    const [sessionsTab, gtdTab] = await Promise.all([
+      this.getCachedSessionsTab(),
+      this.getCachedGtdTab()
+    ]);
+    if (!this.view) {
+      return;
+    }
+    const notesTab = this.getCachedNotesTab();
+    this.pruneStaleCaches(sessionsTab, gtdTab, notesTab);
+
+    // uiStrings/providerIcons/menuConfig only ship on the initial state for a view and
+    // when locale/menu settings actually changed; the webview keeps the previous values
+    // for omitted static fields (lastMenuConfig + Object.assign) and its reconciliation
+    // signatures stay stable, so unchanged rows skip all rebuild work.
+    const uiStrings = getSidebarPanelUiStrings();
+    const providerIcons = this.getProviderIcons();
+    const menuConfig = this.buildMenuConfig();
+    const staticJson = JSON.stringify([uiStrings, menuConfig]);
+    const includeStatics = !this.initialStateSent || staticJson !== this.lastStaticJson;
+    this.lastStaticJson = staticJson;
+
+    const tracker = getHerdrSessionTracker();
+    const herdrAvailable = Boolean(tracker?.isDaemonAvailable());
+    const activeSummary = this.deps.statusService?.getSummary();
+    if (activeSummary && activeSummary.attentionCount > 0) {
+      this.view.badge = {
+        value: activeSummary.attentionCount,
+        tooltip: t("status.badgeTooltip", activeSummary.attentionCount)
+      };
+    } else {
+      this.view.badge = undefined;
+    }
+    const mcpPromoDismissed = this.deps.context.globalState.get<boolean>(MCP_PROMO_DISMISSED_KEY, false);
+    const showMcpPromo = !mcpPromoDismissed && getMcpStatusSummary().registeredClients.length === 0;
+    const message = {
+      type: "state",
+      activeTab: this.activeTab,
+      sessionKindFilter: this.deps.tree.getSessionKindFilter(),
+      collapseAll: Boolean(extra?.collapseAll),
+      ...(includeStatics
+        ? { uiStrings, menuConfig, ...(providerIcons ? { providerIcons } : {}) }
+        : {}),
+      activeStatus: activeSummary
+        ? { summary: activeSummary }
+        : undefined,
+      currentProjectFilter: {
+        enabled: this.deps.currentProjectFilter.isEnabled(),
+        description: this.deps.currentProjectFilter.getDescriptionLabel() ?? ""
+      },
+      capabilities: {
+        herdrAvailable,
+        codexIdePanelEnabled: isCodexIdePanelResumeAvailable()
+      },
+      mcpPromo: {
+        visible: showMcpPromo
+      },
+      sessionsTab,
+      gtdTab,
+      notesTab
+    };
+    this.lastActiveStatusJson = activeSummary ? JSON.stringify(activeSummary) : undefined;
+    this.lastHerdrAvailable = herdrAvailable;
+    this.initialStateSent = true;
+    await this.view.webview.postMessage(message);
+    if (measure) {
+      const elapsed = Date.now() - startedAt;
+      const bytes = JSON.stringify(message).length;
+      console.log(`[arp-perf] state bytes=${bytes} statics=${includeStatics ? "included" : "omitted"} ms=${elapsed}`);
+    }
+  }
+
+  /**
+   * Drop entries from session/project/note/folder caches that are no longer referenced by
+   * any of the three cached tabs so caches stay bounded and deleted records don't linger.
+   */
+  private pruneStaleCaches(
+    sessionsTab: Awaited<ReturnType<SidebarWebviewProvider["buildSessionsTab"]>>,
+    gtdTab: Awaited<ReturnType<SidebarWebviewProvider["buildGtdTab"]>>,
+    notesTab: ReturnType<SidebarWebviewProvider["buildNotesTab"]>
+  ): void {
+    const liveSessionKeys = new Set<string>();
+    const liveProjectKeys = new Set<string>();
+    const liveNoteIds = new Set<string>();
+    const liveFolderDirs = new Set<string>();
+
+    const visitProject = (dto: SidebarProjectDto): void => {
+      liveProjectKeys.add(dto.key);
+      for (const s of dto.sessions ?? []) {
+        liveSessionKeys.add(`${s.provider}:${s.id}`);
+      }
+      for (const child of dto.childProjects ?? []) {
+        visitProject(child);
+      }
+    };
+
+    for (const s of sessionsTab.recent?.items ?? []) {
+      liveSessionKeys.add(`${s.provider}:${s.id}`);
+    }
+    for (const p of sessionsTab.currentProjects ?? []) visitProject(p);
+    for (const p of sessionsTab.favorites ?? []) visitProject(p);
+    for (const p of sessionsTab.projects?.items ?? []) visitProject(p);
+    for (const p of sessionsTab.archived?.projects ?? []) visitProject(p);
+    for (const s of sessionsTab.archived?.sessions ?? []) {
+      liveSessionKeys.add(`${s.provider}:${s.id}`);
+    }
+
+    for (const bucket of gtdTab.buckets ?? []) {
+      for (const item of bucket.items ?? []) {
+        if (item.kind === "session") {
+          liveSessionKeys.add(`${item.session.provider}:${item.session.id}`);
+        } else if (item.kind === "note") {
+          liveNoteIds.add(item.note.noteId);
+        }
+      }
+    }
+
+    const visitFolder = (folder: SidebarNoteFolderDto): void => {
+      liveFolderDirs.add(folder.relDir);
+      for (const note of folder.notes ?? []) liveNoteIds.add(note.noteId);
+      for (const child of folder.folders ?? []) visitFolder(child);
+    };
+    const visitOwnerGroup = (group: { relDir?: string; notes?: SidebarNoteDto[]; folders?: SidebarNoteFolderDto[] }): void => {
+      if (group.relDir) liveFolderDirs.add(group.relDir);
+      for (const note of group.notes ?? []) liveNoteIds.add(note.noteId);
+      for (const folder of group.folders ?? []) visitFolder(folder);
+    };
+
+    for (const note of notesTab.libraryNotes ?? []) liveNoteIds.add(note.noteId);
+    for (const folder of notesTab.libraryFolders ?? []) visitFolder(folder);
+    for (const grp of notesTab.projectGroups ?? []) visitOwnerGroup(grp);
+    for (const grp of notesTab.sessionGroups ?? []) visitOwnerGroup(grp);
+    for (const grp of notesTab.archived?.projects ?? []) visitOwnerGroup(grp);
+    for (const grp of notesTab.archived?.sessions ?? []) visitOwnerGroup(grp);
+    for (const folder of notesTab.archived?.folders ?? []) visitFolder(folder);
+    for (const note of notesTab.archived?.notes ?? []) liveNoteIds.add(note.noteId);
+
+    for (const key of this.sessionCache.keys()) {
+      if (!liveSessionKeys.has(key)) this.sessionCache.delete(key);
+    }
+    for (const key of this.projectCache.keys()) {
+      if (!liveProjectKeys.has(key)) this.projectCache.delete(key);
+    }
+    for (const key of this.noteCache.keys()) {
+      if (!liveNoteIds.has(key)) this.noteCache.delete(key);
+    }
+    for (const key of this.noteFolderCache.keys()) {
+      if (!liveFolderDirs.has(key)) this.noteFolderCache.delete(key);
+    }
+  }
+
   async refreshLocalizedUi(): Promise<void> {
     if (!this.view) {
       return;
     }
+    this.markAllTabsDirty();
     await this.postState();
   }
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.view = webviewView;
+    this.markAllTabsDirty();
+    this.resetWebviewStaticState();
     webviewView.description = this.descriptionText;
     webviewView.webview.options = {
       enableScripts: true,
@@ -279,6 +867,14 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     webviewView.onDidDispose(() => {
       if (this.view === webviewView) {
         this.view = undefined;
+        if (this.pendingPostTimer) {
+          clearTimeout(this.pendingPostTimer);
+          this.pendingPostTimer = undefined;
+        }
+        if (this.statusPatchTimer) {
+          clearTimeout(this.statusPatchTimer);
+          this.statusPatchTimer = undefined;
+        }
       }
     });
   }
@@ -314,6 +910,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       case "setTab":
         if (isSidebarTabId(message.tab)) {
           this.activeTab = message.tab;
+          this.markTabsDirty([message.tab]);
           await this.deps.context.workspaceState.update(ACTIVE_TAB_STORAGE_KEY, message.tab);
         }
         return;
@@ -351,6 +948,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
           }
           await this.deps.context.workspaceState.update(EXPANDED_PROJECTS_KEY, [...this.expandedProjects]);
         }
+        this.markTabsDirty(["sessions"]);
         await this.postState();
         return;
       }
@@ -365,6 +963,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
           this.expandedGtdStatuses.delete(message.status);
         }
         await this.deps.context.workspaceState.update(EXPANDED_GTD_KEY, [...this.expandedGtdStatuses]);
+        this.markTabsDirty(["gtd"]);
         await this.postState();
         return;
       }
@@ -391,6 +990,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
           ),
           this.deps.context.workspaceState.update(EXPANDED_GTD_KEY, [])
         ]);
+        this.markTabsDirty(["sessions", "gtd"]);
         await this.postState({ collapseAll: true });
         return;
 
@@ -1248,61 +1848,26 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     };
   }
 
-  private async postState(extra?: { collapseAll?: boolean }): Promise<void> {
-    if (!this.view) {
-      return;
-    }
+  // postState/runPostState live above (single-flight, with per-tab payload caching).
+}
 
-    this.sessionCache.clear();
-    this.projectCache.clear();
-    this.noteCache.clear();
-    this.noteFolderCache.clear();
-
-    const [sessionsTab, gtdTab] = await Promise.all([
-      this.buildSessionsTab(),
-      this.buildGtdTab()
-    ]);
-    const notesTab = this.buildNotesTab();
-
-    const tracker = getHerdrSessionTracker();
-    const activeSummary = this.deps.statusService?.getSummary();
-    if (activeSummary && activeSummary.attentionCount > 0) {
-      this.view.badge = {
-        value: activeSummary.attentionCount,
-        tooltip: t("status.badgeTooltip", activeSummary.attentionCount)
-      };
-    } else {
-      this.view.badge = undefined;
-    }
-    const mcpPromoDismissed = this.deps.context.globalState.get<boolean>(MCP_PROMO_DISMISSED_KEY, false);
-    const showMcpPromo = !mcpPromoDismissed && getMcpStatusSummary().registeredClients.length === 0;
-    await this.view.webview.postMessage({
-      type: "state",
-      activeTab: this.activeTab,
-      sessionKindFilter: this.deps.tree.getSessionKindFilter(),
-      collapseAll: Boolean(extra?.collapseAll),
-      uiStrings: getSidebarPanelUiStrings(),
-      providerIcons: buildWebviewAgentIconMap(this.view.webview, this.deps.context.extensionUri),
-      activeStatus: activeSummary
-        ? { summary: activeSummary }
-        : undefined,
-      currentProjectFilter: {
-        enabled: this.deps.currentProjectFilter.isEnabled(),
-        description: this.deps.currentProjectFilter.getDescriptionLabel() ?? ""
-      },
-      capabilities: {
-        herdrAvailable: Boolean(tracker?.isDaemonAvailable()),
-        codexIdePanelEnabled: isCodexIdePanelResumeAvailable()
-      },
-      mcpPromo: {
-        visible: showMcpPromo
-      },
-      menuConfig: this.buildMenuConfig(),
-      sessionsTab,
-      gtdTab,
-      notesTab
-    });
+function sameRuntimeStatus(
+  a?: SidebarSessionDto["runtimeStatus"],
+  b?: SidebarSessionDto["runtimeStatus"]
+): boolean {
+  if (a === b) {
+    return true;
   }
+  if (!a || !b) {
+    return false;
+  }
+  return (
+    a.source === b.source &&
+    a.state === b.state &&
+    a.inactiveKind === b.inactiveKind &&
+    a.detail === b.detail &&
+    a.progress === b.progress
+  );
 }
 
 function serializeRuntimeStatus(

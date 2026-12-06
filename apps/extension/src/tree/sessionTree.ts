@@ -199,6 +199,43 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     this.onDidChangeTreeDataEmitter.fire();
   }
 
+  /**
+   * Batched variant of the individual set*Resolver calls: assigns all resolvers and fires
+   * onDidChangeTreeData exactly once instead of once per resolver.
+   */
+  setTreeResolvers(resolvers: {
+    projectSessionSortMode?: (projectPath: string) => ProjectSessionSortMode;
+    projectAliasResolver?: (projectPath: string) => string | undefined;
+    gtdStatusResolver?: (session: AgentSession) => string | undefined;
+    gtdRawStatusResolver?: (session: AgentSession) => GtdStatus | undefined;
+    hasSessionNoteResolver?: (session: AgentSession) => boolean;
+    hasProjectNoteResolver?: (projectPath: string) => boolean;
+    runtimeStatusResolver?: (session: AgentSession) => SessionRuntimeStatus | undefined;
+  }): void {
+    if (resolvers.projectSessionSortMode) {
+      this.projectSessionSortMode = resolvers.projectSessionSortMode;
+    }
+    if (resolvers.projectAliasResolver) {
+      this.projectAliasResolver = resolvers.projectAliasResolver;
+    }
+    if (resolvers.gtdStatusResolver) {
+      this.gtdStatusResolver = resolvers.gtdStatusResolver;
+    }
+    if (resolvers.gtdRawStatusResolver) {
+      this.gtdRawStatusResolver = resolvers.gtdRawStatusResolver;
+    }
+    if (resolvers.hasSessionNoteResolver) {
+      this.hasSessionNoteResolver = resolvers.hasSessionNoteResolver;
+    }
+    if (resolvers.hasProjectNoteResolver) {
+      this.hasProjectNoteResolver = resolvers.hasProjectNoteResolver;
+    }
+    if (resolvers.runtimeStatusResolver) {
+      this.runtimeStatusResolver = resolvers.runtimeStatusResolver;
+    }
+    this.onDidChangeTreeDataEmitter.fire();
+  }
+
   getSessionGtdStatus(session: AgentSession): GtdStatus | undefined {
     return this.gtdRawStatusResolver(session);
   }
@@ -243,6 +280,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     this.cachedProjectSessions.clear();
     this.cachedArchivedProjectSessions.clear();
     this.cachedArchivedStandaloneSessions = [];
+    this.queryDedupCache.clear();
+    this.invalidateSessionsCache();
     this.onDidChangeTreeDataEmitter.fire();
   }
 
@@ -255,6 +294,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     this.cachedProjectSessions.clear();
     this.cachedArchivedProjectSessions.clear();
     this.cachedArchivedStandaloneSessions = [];
+    this.queryDedupCache.clear();
+    this.invalidateSessionsCache();
     this.onDidChangeTreeDataEmitter.fire();
   }
 
@@ -275,6 +316,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     this.cachedProjectSessions.clear();
     this.cachedArchivedProjectSessions.clear();
     this.cachedArchivedStandaloneSessions = [];
+    this.queryDedupCache.clear();
+    this.invalidateSessionsCache();
     this.onDidChangeTreeDataEmitter.fire();
   }
 
@@ -326,10 +369,13 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     this.cachedProjectSessions.clear();
     this.cachedArchivedProjectSessions.clear();
     this.cachedArchivedStandaloneSessions = [];
+    this.queryDedupCache.clear();
+    this.invalidateSessionsCache();
     this.onDidChangeTreeDataEmitter.fire();
   }
   setFavoriteProjects(projectPaths: string[]): void {
     this.favoriteProjects = projectPaths;
+    this.queryDedupCache.clear();
     this.onDidChangeTreeDataEmitter.fire();
   }
 
@@ -416,7 +462,13 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     hasNote: boolean;
     runtimeStatus?: SessionRuntimeStatus;
   } {
-    const item = buildSessionTreeItem(session, this.getSessionTreeItemOptions(false));
+    // Resolve runtime status once; buildSessionTreeItem reuses it via the options hook
+    // instead of running the (Herdr socket-backed) resolver twice per session.
+    const runtimeStatus = this.runtimeStatusResolver(session);
+    const item = buildSessionTreeItem(session, {
+      ...this.getSessionTreeItemOptions(false),
+      runtimeStatusResolver: () => runtimeStatus
+    });
     const tooltipText =
       typeof item.tooltip === "string"
         ? item.tooltip
@@ -429,7 +481,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       tooltip: tooltipText,
       gtdStatusLabel: this.gtdStatusResolver(session),
       hasNote: this.hasSessionNoteResolver(session),
-      runtimeStatus: this.runtimeStatusResolver(session)
+      runtimeStatus
     };
   }
 
@@ -641,6 +693,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     return [];
   }
   refresh(): void {
+    this.queryDedupCache.clear();
+    this.invalidateSessionsCache();
     this.onDidChangeTreeDataEmitter.fire();
   }
 
@@ -688,9 +742,40 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     return [...seen.values()];
   }
 
+  private sessionsCache: AgentSession[] | undefined;
+
+  /**
+   * One sidebar render walks several sections (recent/current/favorites/projects/archived),
+   * and adjacent sections run identical SQL (project group summaries, archived projects).
+   * Deduplicate identical queries within a single render pass; the short TTL keeps results
+   * fresh without any explicit revision plumbing.
+   */
+  private static QUERY_DEDUP_TTL_MS = 250;
+  private queryDedupCache = new Map<string, { at: number; value: Promise<unknown> }>();
+
+  private dedupeQuery<T>(key: string, run: () => Promise<T>): Promise<T> {
+    const now = Date.now();
+    const hit = this.queryDedupCache.get(key);
+    if (hit && now - hit.at < SessionTreeProvider.QUERY_DEDUP_TTL_MS) {
+      return hit.value as Promise<T>;
+    }
+    const value = run().catch((error) => {
+      this.queryDedupCache.delete(key);
+      throw error;
+    });
+    this.queryDedupCache.set(key, { at: now, value });
+    return value;
+  }
+
   getSessions(): AgentSession[] {
+    // Called per lookup by the API layer and the status title resolver; memoize so repeated
+    // calls within a render tick do not rebuild the dedup map over every cached page.
+    if (this.sessionsCache) {
+      return this.sessionsCache;
+    }
     if (!this.catalogConfig) {
-      return this.sessions;
+      this.sessionsCache = this.sessions;
+      return this.sessionsCache;
     }
     const seen = new Map<string, AgentSession>();
     for (const s of this.cachedRecentSessions) {
@@ -701,10 +786,16 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
         seen.set(`${s.provider}:${s.id}`, this.applySummaryOverride(s));
       }
     }
-    return [...seen.values()];
+    this.sessionsCache = [...seen.values()];
+    return this.sessionsCache;
+  }
+
+  private invalidateSessionsCache(): void {
+    this.sessionsCache = undefined;
   }
 
   updateSessionSummary(session: AgentSession, summary: string): void {
+    this.invalidateSessionsCache();
     const trimmed = summary.trim();
     if (!trimmed) {
       return;
@@ -725,6 +816,9 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   }
 
   private async getCatalogChildren(element: TreeNode): Promise<TreeNode[]> {
+    // Catalog pages refresh on every traversal; drop the memoized session list so
+    // getSessions() never serves stale pages.
+    this.invalidateSessionsCache();
     const cfg = this.catalogConfig!;
     if (element.kind === "recentRoot") {
       const page = await queryRecentSessionsPage(cfg.dbPath, {
@@ -736,6 +830,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       });
       this.cachedRecentSessions = page.sessions;
       this.cachedRecentTotal = page.total;
+      this.invalidateSessionsCache();
       if (page.sessions.length === 0) {
         const emptyMsg = this.emptyFilterMessage();
         if (emptyMsg) {
@@ -755,17 +850,23 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     }
 
     if (element.kind === "currentProjectRoot") {
-      const filteredGroups = await queryProjectGroupSummaries(
-        cfg.dbPath,
-        this.favoriteProjects,
-        undefined,
-        this.sessionKindFilter
+      const filteredGroups = await this.dedupeQuery(
+        `groups:${this.sessionKindFilter}`,
+        () =>
+          queryProjectGroupSummaries(
+            cfg.dbPath,
+            this.favoriteProjects,
+            undefined,
+            this.sessionKindFilter
+          )
       );
       const groups =
         this.sessionKindFilter === "all"
           ? filteredGroups
           : mergeCurrentProjectGroups(
-              await queryProjectGroupSummaries(cfg.dbPath, this.favoriteProjects, undefined, "all"),
+              await this.dedupeQuery("groups:all", () =>
+                queryProjectGroupSummaries(cfg.dbPath, this.favoriteProjects, undefined, "all")
+              ),
               filteredGroups,
               (group) => ({ ...group, sessionCount: 0 })
             );
@@ -790,15 +891,20 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     }
 
     if (element.kind === "favoritesRoot" || element.kind === "projectsRoot") {
+      const scopeKey = JSON.stringify(this.projectFilter ?? null);
       const [projectGroups, archivedProjects] = await Promise.all([
-        queryProjectGroupSummaries(
-          cfg.dbPath,
-          this.favoriteProjects,
-          this.projectFilter,
-          this.sessionKindFilter
+        this.dedupeQuery(`groups:root:${scopeKey}:${this.sessionKindFilter}`, () =>
+          queryProjectGroupSummaries(
+            cfg.dbPath,
+            this.favoriteProjects,
+            this.projectFilter,
+            this.sessionKindFilter
+          )
         ),
         element.kind === "favoritesRoot"
-          ? queryArchivedProjects(cfg.dbPath, this.projectFilter, this.sessionKindFilter)
+          ? this.dedupeQuery(`archproj:${scopeKey}:${this.sessionKindFilter}`, () =>
+              queryArchivedProjects(cfg.dbPath, this.projectFilter, this.sessionKindFilter)
+            )
           : Promise.resolve([])
       ]);
       this.cachedProjectGroups = projectGroups;
@@ -865,7 +971,10 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
 
     if (element.kind === "archivedRoot") {
       const [archivedProjects, standalonePage] = await Promise.all([
-        queryArchivedProjects(cfg.dbPath, this.projectFilter, this.sessionKindFilter),
+        this.dedupeQuery(
+          `archproj:${JSON.stringify(this.projectFilter ?? null)}:${this.sessionKindFilter}`,
+          () => queryArchivedProjects(cfg.dbPath, this.projectFilter, this.sessionKindFilter)
+        ),
         queryStandaloneArchivedSessionsPage(cfg.dbPath, {
           limit: this.archivedVisibleCount,
           offset: 0,
@@ -938,6 +1047,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       } else {
         this.cachedProjectSessions.set(key, page.sessions);
       }
+      this.invalidateSessionsCache();
       const children: TreeNode[] = [
         ...(element.childProjects ?? []),
         ...page.sessions.map((session) => ({

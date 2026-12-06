@@ -42,6 +42,7 @@ import {
   readNoteFile,
   readSessionTranscriptSlice,
   reconcileNotesIndex,
+  resetSearchIndexSchemaCache,
   resolveIndexedProjectId,
   setNotesGtdStatus,
   setSessionsGtdStatus,
@@ -524,23 +525,15 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
   let activeFreshSync: Promise<void> | undefined;
 
   async function ensureFreshSearchIndex(forceRefresh = false): Promise<string | undefined> {
-    if (activeFreshSync) {
-      await activeFreshSync;
-      return lastSyncedAtIso;
-    }
-
-    const run = async () => {
-      const now = Date.now();
-      let catalogMtime = await fileMtimeMsSafe(paths.catalogDbPath);
-
-      // Refresh catalog from native agent homes when configured (skip if VS Code recently wrote catalog.db)
-      if (paths.catalogSyncOptions) {
-        const shouldSyncCatalog =
-          forceRefresh ||
-          catalogMtime === 0 ||
-          (now - lastCatalogSyncMs > CATALOG_SYNC_TTL_MS &&
-            now - catalogMtime > CATALOG_MTIME_AVOID_MS);
-        if (shouldSyncCatalog) {
+    const startSync = (
+      runNeedCatalog: boolean,
+      runNeedSearch: boolean,
+      resetSchema: boolean
+    ): Promise<void> =>
+      (async () => {
+        let catalogSynced = false;
+        // Refresh catalog from native agent homes when configured (skip if VS Code recently wrote catalog.db)
+        if (paths.catalogSyncOptions && runNeedCatalog) {
           try {
             await ensureExtensionCatalogSchema(paths.catalogDbPath);
             await syncAgentSessions({
@@ -550,43 +543,93 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
               stalePolicy: "off"
             });
             lastCatalogSyncMs = Date.now();
-            catalogMtime = await fileMtimeMsSafe(paths.catalogDbPath);
+            catalogSynced = true;
           } catch {
             // Keep serving existing catalog data if a provider directory is unavailable
           }
         }
-      }
 
-      if (catalogMtime === 0) {
-        return;
-      }
+        if (runNeedSearch || catalogSynced) {
+          if (resetSchema) {
+            resetSearchIndexSchemaCache(paths.searchIndexDbPath);
+          }
+          await ensureExtensionCatalogSchema(paths.catalogDbPath);
+          await syncSearchIndex({
+            catalogDbPath: paths.catalogDbPath,
+            indexDbPath: paths.searchIndexDbPath,
+            panelHome: paths.panelHome,
+            antigravityHome: paths.antigravityHome,
+            opencodeHome: paths.opencodeHome,
+            almaHome: paths.almaHome
+          });
+          lastSearchSyncMs = Date.now();
+          lastSyncedAtIso = new Date(lastSearchSyncMs).toISOString();
+        }
+      })();
 
-      const hasSearchIndex = await fileExists(paths.searchIndexDbPath);
-      const shouldSyncSearch =
-        forceRefresh ||
+    const now = Date.now();
+    const catalogMtime = await fileMtimeMsSafe(paths.catalogDbPath);
+    const hasSearchIndex = catalogMtime !== 0 && (await fileExists(paths.searchIndexDbPath));
+    const needCatalog =
+      !!paths.catalogSyncOptions &&
+      (forceRefresh ||
+        catalogMtime === 0 ||
+        (now - lastCatalogSyncMs > CATALOG_SYNC_TTL_MS && now - catalogMtime > CATALOG_MTIME_AVOID_MS));
+    const needSearch =
+      catalogMtime !== 0 &&
+      (forceRefresh ||
         !hasSearchIndex ||
-        Date.now() - lastSearchSyncMs > SEARCH_SYNC_TTL_MS ||
-        catalogMtime > lastSearchSyncMs;
+        now - lastSearchSyncMs > SEARCH_SYNC_TTL_MS ||
+        catalogMtime > lastSearchSyncMs);
 
-      if (shouldSyncSearch) {
-        await ensureExtensionCatalogSchema(paths.catalogDbPath);
-        await syncSearchIndex({
-          catalogDbPath: paths.catalogDbPath,
-          indexDbPath: paths.searchIndexDbPath,
-          panelHome: paths.panelHome,
-          antigravityHome: paths.antigravityHome,
-          opencodeHome: paths.opencodeHome,
-          almaHome: paths.almaHome
-        });
-        lastSearchSyncMs = Date.now();
-        lastSyncedAtIso = new Date(lastSearchSyncMs).toISOString();
+    if (!needCatalog && !needSearch) {
+      return lastSyncedAtIso;
+    }
+
+    // Cold start (no successful sync yet), missing search index file, or explicit
+    // forceRefresh: wait inline so the caller gets real data. When forceRefresh
+    // arrives while a non-forced background sync is already in flight, wait for
+    // the background sync to finish and then run a fresh forced sync so the
+    // caller's explicit refresh is never bypassed.
+    if (forceRefresh || lastSyncedAtIso === undefined || !hasSearchIndex) {
+      if (activeFreshSync) {
+        await activeFreshSync;
+        if (!forceRefresh && lastSyncedAtIso !== undefined && (await fileExists(paths.searchIndexDbPath))) {
+          return lastSyncedAtIso;
+        }
       }
-    };
+      const missingNow = !(await fileExists(paths.searchIndexDbPath));
+      const task = startSync(
+        forceRefresh ? Boolean(paths.catalogSyncOptions) : needCatalog,
+        forceRefresh ? (await fileMtimeMsSafe(paths.catalogDbPath)) !== 0 : needSearch || missingNow,
+        missingNow
+      ).finally(() => {
+        if (activeFreshSync === task) {
+          activeFreshSync = undefined;
+        }
+      });
+      activeFreshSync = task;
+      await task;
+      return lastSyncedAtIso;
+    }
 
-    activeFreshSync = run().finally(() => {
-      activeFreshSync = undefined;
-    });
-    await activeFreshSync;
+    if (!activeFreshSync) {
+      // Background path has no caller awaiting it: catch rejections so a transient
+      // DB/IO error can never become an unhandledRejection that crashes MCP.
+      const task = startSync(needCatalog, needSearch, false)
+        .catch((error) => {
+          console.error(
+            "[agent-resume-mcp] background index sync failed:",
+            error instanceof Error ? error.message : String(error)
+          );
+        })
+        .finally(() => {
+          if (activeFreshSync === task) {
+            activeFreshSync = undefined;
+          }
+        });
+      activeFreshSync = task;
+    }
     return lastSyncedAtIso;
   }
 

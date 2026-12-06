@@ -7,6 +7,8 @@ import {
   extractAgyTurns,
   extractAlmaTurnsMap,
   extractJsonlFilesTurns,
+  extractJsonlTurnWindow,
+  getCachedJsonlTurnCount,
   extractOpenCodeTurnsMap,
   loadAgyHistoryFallbackMap,
   parseTranscriptRefsJson,
@@ -93,6 +95,78 @@ interface SessionQueryRow extends CatalogSessionRow {
   gtd_status: string | null;
   transcript_kind?: string | null;
   transcript_refs?: string | null;
+}
+
+/**
+ * LRU of fully parsed JSONL transcripts for get_session reads. Reading a tail
+ * or range view previously re-read and re-parsed the entire file on every call;
+ * repeat reads of the same (unmodified) transcript now hit this cache, keyed by
+ * provider + paths and invalidated by (mtimeMs, size) of each file.
+ */
+interface CachedTranscriptTurns {
+  sig: string;
+  turns: SessionTurn[];
+  chars: number;
+}
+const turnsCache = new Map<string, CachedTranscriptTurns>();
+const TURNS_CACHE_MAX_ENTRIES = 16;
+const TURNS_CACHE_MAX_CHARS = 32_000_000;
+let turnsCacheChars = 0;
+
+function transcriptSig(filePaths: string[]): Promise<string> {
+  return Promise.all(
+    filePaths.map(async (p) => {
+      try {
+        const st = await fs.stat(p);
+        return `${Math.floor(st.mtimeMs)}:${st.size}`;
+      } catch {
+        return "missing";
+      }
+    })
+  ).then((parts) => parts.join("|"));
+}
+
+function touchTurnsCache(key: string, entry: CachedTranscriptTurns): void {
+  turnsCache.delete(key);
+  turnsCache.set(key, entry);
+}
+
+function evictTurnsCache(): void {
+  while (
+    turnsCache.size > TURNS_CACHE_MAX_ENTRIES ||
+    (turnsCacheChars > TURNS_CACHE_MAX_CHARS && turnsCache.size > 0)
+  ) {
+    const oldest = turnsCache.keys().next().value;
+    if (oldest === undefined) {
+      return;
+    }
+    turnsCacheChars -= turnsCache.get(oldest)!.chars;
+    turnsCache.delete(oldest);
+  }
+}
+
+async function loadJsonlTurnsCached(
+  filePaths: string[],
+  provider: string
+): Promise<SessionTurn[]> {
+  const key = `${provider}\0${filePaths.join("|")}`;
+  const sig = await transcriptSig(filePaths);
+  const cached = turnsCache.get(key);
+  if (cached && cached.sig === sig) {
+    touchTurnsCache(key, cached);
+    return cached.turns;
+  }
+  const turns = await extractJsonlFilesTurns(filePaths, provider);
+  const existing = turnsCache.get(key);
+  if (existing) {
+    turnsCacheChars -= existing.chars;
+    turnsCache.delete(key);
+  }
+  const chars = turns.reduce((total, turn) => total + turn.text.length, 0);
+  turnsCacheChars += chars;
+  turnsCache.set(key, { sig, turns, chars });
+  evictTurnsCache();
+  return turns;
 }
 
 const DEFAULT_QUERY_LIMIT = 30;
@@ -300,7 +374,7 @@ async function loadSessionTurns(options: {
     const threadFile = refs?.threadPath || acpThreadPath(options.panelHome, options.sessionId);
     try {
       await fs.access(threadFile);
-      return await extractJsonlFilesTurns([threadFile], "chat");
+      return await loadJsonlTurnsCached([threadFile], "chat");
     } catch {
       return [];
     }
@@ -344,10 +418,109 @@ async function loadSessionTurns(options: {
   }
 
   if (refs?.paths && refs.paths.length > 0) {
-    return extractJsonlFilesTurns(refs.paths, options.provider);
+    return loadJsonlTurnsCached(refs.paths, options.provider);
   }
 
   return [];
+}
+
+/**
+ * Turns for a transcript slice. When the incremental extraction cache already
+ * holds the file (populated by any prior search sync or slice), head/tail/range
+ * views only parse the needed byte window instead of the whole transcript;
+ * totalTurns still comes from the cache's exact count.
+ */
+async function loadSessionTurnsForSlice(
+  options: {
+    panelHome: string;
+    antigravityHome?: string;
+    provider: AgentProvider;
+    sessionId: string;
+    transcriptRefsRaw?: string;
+  },
+  view: SessionTranscriptView,
+  maxTurns: number,
+  fromTurn: number | undefined,
+  toTurn: number | undefined
+): Promise<{
+  turns: SessionTurn[];
+  totalTurns: number;
+  windowed: boolean;
+  rangeStart: number;
+  rangeEnd: number;
+}> {
+  const full = async (): Promise<{
+    turns: SessionTurn[];
+    totalTurns: number;
+    windowed: boolean;
+    rangeStart: number;
+    rangeEnd: number;
+  }> => {
+    const turns = await loadSessionTurns(options);
+    return { turns, totalTurns: turns.length, windowed: false, rangeStart: 0, rangeEnd: 0 };
+  };
+
+  if (view !== "head" && view !== "tail" && view !== "range") {
+    return full();
+  }
+
+  const refs = parseTranscriptRefsJson(options.transcriptRefsRaw);
+  const provider = options.provider === "chat" ? "chat" : options.provider;
+  const singleFile =
+    options.provider === "chat"
+      ? (refs?.threadPath as string | undefined) ?? acpThreadPath(options.panelHome, options.sessionId)
+      : options.provider !== "agy" &&
+          refs?.kind === "jsonl" &&
+          Array.isArray(refs.paths) &&
+          refs.paths.length === 1
+        ? refs.paths[0]
+        : undefined;
+  if (!singleFile) {
+    return full();
+  }
+
+  const total = await getCachedJsonlTurnCount(singleFile, provider);
+  if (total === undefined) {
+    return full();
+  }
+
+  if (view === "head") {
+    const turns =
+      total === 0
+        ? []
+        : await extractJsonlTurnWindow(singleFile, provider, { head: maxTurns });
+    return { turns, totalTurns: total, windowed: true, rangeStart: 1, rangeEnd: turns.length };
+  }
+
+  if (view === "tail") {
+    const turns =
+      total === 0
+        ? []
+        : await extractJsonlTurnWindow(singleFile, provider, { tail: maxTurns, totalTurns: total });
+    return {
+      turns,
+      totalTurns: total,
+      windowed: true,
+      rangeStart: Math.max(1, total - turns.length + 1),
+      rangeEnd: total
+    };
+  }
+
+  // range
+  const startTurn = Math.max(1, Math.min(Math.floor(fromTurn ?? 1), total));
+  const requestedEnd =
+    toTurn !== undefined
+      ? Math.max(startTurn, Math.min(Math.floor(toTurn), total))
+      : Math.min(total, startTurn + maxTurns - 1);
+  const cappedEnd = Math.min(requestedEnd, startTurn + maxTurns - 1);
+  const turns =
+    cappedEnd < startTurn
+      ? []
+      : await extractJsonlTurnWindow(singleFile, provider, {
+          rangeFrom: startTurn,
+          rangeTo: cappedEnd
+        });
+  return { turns, totalTurns: total, windowed: true, rangeStart: startTurn, rangeEnd: cappedEnd };
 }
 
 export async function readSessionTranscriptText(options: {
@@ -396,8 +569,15 @@ export async function readSessionTranscriptSlice(
   const maxChars = Math.max(500, Math.min(options.maxChars ?? DEFAULT_TRANSCRIPT_MAX_CHARS, 512_000));
   const maxTurns = Math.max(1, Math.min(Math.floor(options.maxTurns ?? 40), 200));
 
-  const allTurns = await loadSessionTurns(options);
-  const totalTurns = allTurns.length;
+  const loaded = await loadSessionTurnsForSlice(
+    options,
+    effectiveView,
+    maxTurns,
+    options.fromTurn,
+    options.toTurn
+  );
+  const allTurns = loaded.turns;
+  const totalTurns = loaded.totalTurns;
   if (totalTurns === 0) {
     return {
       transcript: "",
@@ -417,21 +597,30 @@ export async function readSessionTranscriptSlice(
   let truncatedByTurns = false;
 
   if (effectiveView === "head") {
-    selectedRaw = allTurns.slice(0, maxTurns);
+    selectedRaw = loaded.windowed ? allTurns : allTurns.slice(0, maxTurns);
     truncatedByTurns = totalTurns > selectedRaw.length;
   } else if (effectiveView === "tail") {
-    const startIdx = Math.max(0, totalTurns - maxTurns);
-    selectedRaw = allTurns.slice(startIdx);
-    truncatedByTurns = startIdx > 0;
+    if (loaded.windowed) {
+      selectedRaw = allTurns;
+    } else {
+      const startIdx = Math.max(0, totalTurns - maxTurns);
+      selectedRaw = allTurns.slice(startIdx);
+    }
+    truncatedByTurns = totalTurns > selectedRaw.length;
   } else if (effectiveView === "range") {
-    const startTurn = Math.max(1, Math.min(Math.floor(options.fromTurn ?? 1), totalTurns));
-    const requestedEnd =
-      options.toTurn !== undefined
-        ? Math.max(startTurn, Math.min(Math.floor(options.toTurn), totalTurns))
-        : Math.min(totalTurns, startTurn + maxTurns - 1);
-    const cappedEnd = Math.min(requestedEnd, startTurn + maxTurns - 1);
-    selectedRaw = allTurns.slice(startTurn - 1, cappedEnd);
-    truncatedByTurns = startTurn > 1 || cappedEnd < totalTurns;
+    if (loaded.windowed) {
+      selectedRaw = allTurns;
+      truncatedByTurns = loaded.rangeStart > 1 || loaded.rangeEnd < totalTurns;
+    } else {
+      const startTurn = Math.max(1, Math.min(Math.floor(options.fromTurn ?? 1), totalTurns));
+      const requestedEnd =
+        options.toTurn !== undefined
+          ? Math.max(startTurn, Math.min(Math.floor(options.toTurn), totalTurns))
+          : Math.min(totalTurns, startTurn + maxTurns - 1);
+      const cappedEnd = Math.min(requestedEnd, startTurn + maxTurns - 1);
+      selectedRaw = allTurns.slice(startTurn - 1, cappedEnd);
+      truncatedByTurns = startTurn > 1 || cappedEnd < totalTurns;
+    }
   } else {
     // view === "around"
     const rawQuery = options.aroundQuery?.trim() ?? "";
