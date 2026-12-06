@@ -30,6 +30,11 @@ try {
   process.exit(1);
 }
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "arp-perf-bench-"));
+const claudeHome = path.join(root, "claude");
+const panelHome = path.join(root, "panel");
+const dbPath = path.join(root, "catalog.db");
+const indexDbPath = path.join(root, "search.db");
+const antigravityHome = path.join(root, "antigravity");
 try {
 
 // ---------------------------------------------------------------- fixtures
@@ -40,12 +45,6 @@ const TURNS_PER_TRANSCRIPT = 20;
 const BIG_TURNS = 10_000; // ~20MB JSONL transcript
 const NOTE_COUNT = 500;
 const ACP_SESSION_COUNT = 300;
-
-const claudeHome = path.join(root, "claude");
-const panelHome = path.join(root, "panel");
-const dbPath = path.join(root, "catalog.db");
-const indexDbPath = path.join(root, "search.db");
-const antigravityHome = path.join(root, "antigravity");
 
 const iso = (ms) => new Date(ms).toISOString();
 
