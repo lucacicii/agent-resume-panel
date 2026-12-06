@@ -446,6 +446,18 @@ body.chat-shell {
   display: none;
 }
 
+.turn-card .text.plain-stream {
+  white-space: pre-wrap;
+}
+
+.turn-card .text .stream-tail {
+  white-space: pre-wrap;
+}
+
+.history-sentinel {
+  height: 1px;
+}
+
 .turn-card.streaming .text::after {
   content: "";
   display: inline-block;

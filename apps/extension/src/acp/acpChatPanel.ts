@@ -115,6 +115,12 @@ export class AcpChatPanel {
   private turnPlanMessageId?: string;
   private streamingText = "";
   private streamingThinking = "";
+  private streamingAssistantMessage?: AcpChatMessage;
+  private pendingDeltaText = "";
+  private pendingDeltaThinking = "";
+  private pendingDeltaToolCalls = false;
+  private deltaFlushTimer?: ReturnType<typeof setTimeout>;
+  private readonly relayDeltaTextById = new Map<string, string>();
   private activeAcpSessionId?: string;
   private isReplayingLoadedHistory = false;
   private historyReplayDone?: () => void;
@@ -655,11 +661,62 @@ export class AcpChatPanel {
 
     if (channel === "thinking") {
       this.streamingThinking += delta;
+      this.pendingDeltaThinking += delta;
     } else {
       this.streamingText += delta;
+      this.pendingDeltaText += delta;
     }
 
-    this.postAssistantUpdate(this.getAssistantMessage(this.turnAssistantId), false);
+    this.scheduleDeltaFlush();
+  }
+
+  /** Coalesce streaming chunks (~20ms) and ship only the suffix; full text rides once on assistantDone. */
+  private scheduleDeltaFlush(): void {
+    if (this.deltaFlushTimer) {
+      return;
+    }
+    this.deltaFlushTimer = setTimeout(() => {
+      this.deltaFlushTimer = undefined;
+      this.flushDelta();
+    }, 20);
+  }
+
+  private flushDelta(): void {
+    const id = this.streamingAssistantId;
+    if (!id) {
+      return;
+    }
+    if (!this.pendingDeltaText && !this.pendingDeltaThinking && !this.pendingDeltaToolCalls) {
+      return;
+    }
+    const payload: Record<string, unknown> = {
+      type: "assistantDelta",
+      id,
+      streaming: true
+    };
+    if (this.pendingDeltaText) {
+      payload.deltaText = this.pendingDeltaText;
+      this.pendingDeltaText = "";
+    }
+    if (this.pendingDeltaThinking) {
+      payload.deltaThinking = this.pendingDeltaThinking;
+      this.pendingDeltaThinking = "";
+    }
+    if (this.pendingDeltaToolCalls) {
+      payload.toolCalls = this.streamingAssistantMessage?.toolCalls ?? [];
+      this.pendingDeltaToolCalls = false;
+    }
+    this.post(payload);
+  }
+
+  private resetDeltaBuffer(): void {
+    if (this.deltaFlushTimer) {
+      clearTimeout(this.deltaFlushTimer);
+      this.deltaFlushTimer = undefined;
+    }
+    this.pendingDeltaText = "";
+    this.pendingDeltaThinking = "";
+    this.pendingDeltaToolCalls = false;
   }
 
   private getAssistantMessage(id: string): AcpChatMessage {
@@ -696,6 +753,7 @@ export class AcpChatPanel {
 
     const index = this.messages.findIndex((entry) => entry.id === turnId);
     if (index >= 0) {
+      this.streamingAssistantMessage = this.messages[index];
       return this.messages[index];
     }
 
@@ -707,6 +765,7 @@ export class AcpChatPanel {
       toolCalls: []
     };
     this.messages.push(stub);
+    this.streamingAssistantMessage = stub;
     return stub;
   }
 
@@ -732,6 +791,9 @@ export class AcpChatPanel {
       if (this.streamingThinking) {
         assistant.thinking = this.streamingThinking;
       }
+      this.pendingDeltaToolCalls = true;
+      this.scheduleDeltaFlush();
+      return;
     }
 
     const messageIndex = this.messages.findIndex((entry) => entry.id === assistant.id);
@@ -742,21 +804,7 @@ export class AcpChatPanel {
     this.postAssistantUpdate(assistant);
   }
 
-  private postAssistantUpdate(assistant: AcpChatMessage, includeToolCalls = true): void {
-    const streaming = this.isRunning && this.streamingAssistantId === assistant.id;
-    if (streaming) {
-      this.post({
-        type: "assistantDelta",
-        id: assistant.id,
-        text: assistant.text,
-        thinking: assistant.thinking ?? "",
-        // Text/thinking chunks never change tool calls; skipping them avoids serializing every output per token.
-        ...(includeToolCalls ? { toolCalls: assistant.toolCalls ?? [] } : {}),
-        streaming: true
-      });
-      return;
-    }
-
+  private postAssistantUpdate(assistant: AcpChatMessage): void {
     this.post({ type: "messageUpdate", message: this.enrichMessageForWebview(assistant) });
   }
 
@@ -1239,8 +1287,11 @@ export class AcpChatPanel {
       if (index >= 0) {
         this.messages.splice(index, 1);
       }
+      this.resetDeltaBuffer();
+      this.relayDeltaTextById.clear();
       this.streamingAssistantId = undefined;
       this.turnAssistantId = undefined;
+      this.streamingAssistantMessage = undefined;
       this.streamingText = "";
       this.streamingThinking = "";
       return;
@@ -1262,9 +1313,12 @@ export class AcpChatPanel {
     }
 
     void appendAcpMessage(this.panelHome, this.record.id, assistantMessage);
+    this.resetDeltaBuffer();
+    this.relayDeltaTextById.clear();
     this.post({ type: "assistantDone", message: this.enrichMessageForWebview(assistantMessage), streaming: false });
     this.streamingAssistantId = undefined;
     this.turnAssistantId = undefined;
+    this.streamingAssistantMessage = undefined;
     this.streamingText = "";
     this.streamingThinking = "";
   }
@@ -1404,17 +1458,39 @@ export class AcpChatPanel {
         this.post({ type: "messageUpdate", message: this.enrichMessageForWebview(event.message) });
         break;
       }
-      case "assistantDelta":
+      case "assistantDelta": {
+        // Host sends the full accumulated text per delta; convert to suffixes so the
+        // webview never receives O(n²) bytes over the postMessage bridge.
+        const ev = event as Extract<AcpHostEvent, { type: "assistantDelta" }> & { deltaText?: string };
+        const id = ev.id;
+        let deltaText = ev.deltaText;
+        if (typeof ev.text === "string") {
+          const prev = this.relayDeltaTextById.get(id) ?? "";
+          if (prev && ev.text.startsWith(prev)) {
+            deltaText = ev.text.slice(prev.length);
+          } else {
+            deltaText = ev.text;
+          }
+          this.relayDeltaTextById.set(id, ev.text);
+          if (this.relayDeltaTextById.size > 8) {
+            const oldest = this.relayDeltaTextById.keys().next().value;
+            if (oldest !== undefined && oldest !== id) {
+              this.relayDeltaTextById.delete(oldest);
+            }
+          }
+        }
         this.post({
           type: "assistantDelta",
-          id: event.id,
-          text: event.text,
-          thinking: event.thinking,
-          ...(event.toolCalls ? { toolCalls: event.toolCalls } : {}),
-          streaming: event.streaming
+          id,
+          ...(deltaText ? { deltaText } : {}),
+          ...(ev.thinking ? { thinking: ev.thinking } : {}),
+          ...(ev.toolCalls ? { toolCalls: ev.toolCalls } : {}),
+          streaming: ev.streaming
         });
         break;
+      }
       case "assistantDone": {
+        this.relayDeltaTextById.delete(event.message.id);
         const idx = this.messages.findIndex((m) => m.id === event.message.id);
         if (idx >= 0) {
           this.messages[idx] = event.message;

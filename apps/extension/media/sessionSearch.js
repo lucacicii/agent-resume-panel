@@ -534,8 +534,31 @@
     }
   }
 
+  // In-flight query keys (FIFO). Responses that answer a superseded query are dropped
+  // instead of flashing outdated results while the user keeps typing.
+  let pendingPageQueries = [];
+  const MAX_PENDING_PAGE_QUERIES = 12;
+
+  function pageQueryKey(column, offset) {
+    return JSON.stringify([column || "all", offset, query, selectedProjectPath || "", selectedGtdFilter || ""]);
+  }
+
+  function trackPageQuery(column, offset) {
+    pendingPageQueries.push({ column: column || "all", key: pageQueryKey(column, offset) });
+    if (pendingPageQueries.length > MAX_PENDING_PAGE_QUERIES) {
+      pendingPageQueries.shift();
+    }
+  }
+
+  function popPageQuery(column) {
+    const want = column || "all";
+    const idx = pendingPageQueries.findIndex((entry) => entry.column === want);
+    return idx >= 0 ? pendingPageQueries.splice(idx, 1)[0].key : null;
+  }
+
   function requestAllColumns() {
     loadingColumns = { session: true, acp: true, note: true };
+    trackPageQuery(undefined, 0);
     vscode.postMessage({
       type: "queryPage",
       column: "all",
@@ -558,6 +581,7 @@
         : column === "acp"
           ? state.acp.items.length
           : state.notes.items.length;
+    trackPageQuery(column, currentLen);
     vscode.postMessage({
       type: "queryPage",
       column,
@@ -575,28 +599,56 @@
     renderSingleColumn("note", state.notes, colListNotes, colCountNotes);
   }
 
+  function reconcileCardList(listEl, desired) {
+    const existingByKey = new Map();
+    for (const child of listEl.children) {
+      const key = child.dataset && child.dataset.rowKey;
+      if (key && !existingByKey.has(key)) {
+        existingByKey.set(key, child);
+      }
+    }
+    const resolved = [];
+    for (const node of desired) {
+      const key = node.dataset && node.dataset.rowKey;
+      const old = key ? existingByKey.get(key) : undefined;
+      resolved.push(old && old.dataset.rowSig === node.dataset.rowSig ? old : node);
+    }
+    for (let i = 0; i < resolved.length; i++) {
+      if (listEl.children.item(i) !== resolved[i]) {
+        listEl.insertBefore(resolved[i], listEl.children.item(i) || null);
+      }
+    }
+    for (let i = listEl.children.length - 1; i >= resolved.length; i--) {
+      const extra = listEl.children.item(i);
+      if (extra) {
+        extra.remove();
+      }
+    }
+  }
+
   function renderSingleColumn(column, colData, listEl, countEl) {
     countEl.textContent = String(colData.total || 0);
-    listEl.innerHTML = "";
 
     const items = colData.items || [];
+    const builder =
+      column === "session" ? buildSessionCard : column === "acp" ? buildAcpCard : buildNoteCard;
+    const desired = [];
+
     if (!items.length) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
       empty.textContent = selectedProjectPath
         ? uiStrings.emptyNoMatchProject || "No matches in this project."
         : uiStrings.emptyNoMatchSearch || "No matches found.";
-      listEl.appendChild(empty);
-      return;
-    }
-
-    for (const item of items) {
-      if (column === "session") {
-        listEl.appendChild(buildSessionCard(item));
-      } else if (column === "acp") {
-        listEl.appendChild(buildAcpCard(item));
-      } else {
-        listEl.appendChild(buildNoteCard(item));
+      empty.dataset.rowKey = `${column}:__empty`;
+      empty.dataset.rowSig = `${selectedProjectPath ? 1 : 0}|${query}`;
+      desired.push(empty);
+    } else {
+      for (const item of items) {
+        const card = builder(item);
+        card.dataset.rowKey = `${column}:${item.id ?? item.noteId ?? item.title ?? ""}`;
+        card.dataset.rowSig = JSON.stringify([item, query, selectedProjectPath || "", previewLoadingKey || ""]);
+        desired.push(card);
       }
     }
 
@@ -612,8 +664,12 @@
       moreBtn.textContent = remaining > 0 ? `${baseLabel} (${remaining})` : baseLabel;
       moreBtn.addEventListener("click", () => requestMoreColumn(column));
       moreWrap.appendChild(moreBtn);
-      listEl.appendChild(moreWrap);
+      moreWrap.dataset.rowKey = `${column}:__more`;
+      moreWrap.dataset.rowSig = `${remaining}|${moreBtn.disabled ? 1 : 0}`;
+      desired.push(moreWrap);
     }
+
+    reconcileCardList(listEl, desired);
   }
 
   function buildSessionCard(item) {
@@ -1238,16 +1294,29 @@
 
     if (message.type === "pageResult") {
       const col = message.column;
-      if (col === "session" || col === "acp" || col === "note") {
+      const isSingleColumn = col === "session" || col === "acp" || col === "note";
+      const prevItems = isSingleColumn
+        ? col === "session"
+          ? state.sessions.items
+          : col === "acp"
+            ? state.acp.items
+            : state.notes.items
+        : [];
+      const responseOffset = message.append ? prevItems.length : 0;
+      const responseKey = popPageQuery(isSingleColumn ? col : undefined);
+      if (responseKey !== null && responseKey !== pageQueryKey(isSingleColumn ? col : undefined, responseOffset)) {
+        // Answer belongs to a superseded query — drop it and keep waiting for the current one.
+        if (isSingleColumn) {
+          loadingColumns[col] = false;
+        } else {
+          loadingColumns = { session: false, acp: false, note: false };
+        }
+        return;
+      }
+      if (isSingleColumn) {
         loadingColumns[col] = false;
         const incoming =
           col === "session" ? message.sessions : col === "acp" ? message.acp : message.notes;
-        const prevItems =
-          col === "session"
-            ? state.sessions.items
-            : col === "acp"
-              ? state.acp.items
-              : state.notes.items;
         const merged = {
           items: message.append ? prevItems.concat(incoming.items || []) : incoming.items || [],
           total: incoming.total ?? 0,

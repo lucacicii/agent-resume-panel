@@ -212,6 +212,7 @@
       previewSummary.classList.remove("markdown-body");
       currentSummary = { text: "", isError: false, visible: false };
       currentMessages = [];
+      cancelPreviewIdleRender();
       previewMessages.innerHTML = "";
       const error = document.createElement("div");
       error.className = "preview-error";
@@ -289,29 +290,88 @@
     renderMessages();
   }
 
-  function renderMessages() {
-    previewMessages.innerHTML = "";
-    for (const entry of currentMessages) {
-      const block = document.createElement("div");
-      block.className = `preview-message ${entry.role}`;
+  const previewRenderCache = new WeakMap(); // message entry -> { mode, textLen, html }
+  const PREVIEW_RENDER_WINDOW = 80;
+  const PREVIEW_RENDER_CHUNK = 100;
+  let previewIdleTimer = null;
 
-      const role = document.createElement("div");
-      role.className = "preview-role";
-      role.textContent =
-        entry.role === "assistant"
-          ? uiStrings.roleAssistant || "Assistant"
-          : uiStrings.roleUser || "User";
-
-      const text = document.createElement("div");
-      text.className = "preview-text";
-      applyFormattedText(text, entry.text);
-
-      block.appendChild(role);
-      block.appendChild(text);
-      previewMessages.appendChild(block);
+  function cancelPreviewIdleRender() {
+    if (previewIdleTimer !== null) {
+      clearTimeout(previewIdleTimer);
+      previewIdleTimer = null;
     }
+  }
+
+  function renderMessageBlock(entry) {
+    const block = document.createElement("div");
+    block.className = `preview-message ${entry.role}`;
+
+    const role = document.createElement("div");
+    role.className = "preview-role";
+    role.textContent =
+      entry.role === "assistant"
+        ? uiStrings.roleAssistant || "Assistant"
+        : uiStrings.roleUser || "User";
+
+    const text = document.createElement("div");
+    text.className = "preview-text";
+    const rawText = typeof entry.text === "string" ? entry.text : "";
+    const cached = previewRenderCache.get(entry);
+    if (
+      renderMode === "markdown" &&
+      markdownHelper?.renderMarkdown &&
+      cached &&
+      cached.mode === "markdown" &&
+      cached.textLen === rawText.length
+    ) {
+      // (message, mode) cache: reuse the sanitized HTML instead of re-running
+      // marked+DOMPurify on every render/mode toggle.
+      text.classList.add("markdown-body");
+      text.innerHTML = cached.html;
+    } else {
+      applyFormattedText(text, rawText);
+      if (renderMode === "markdown" && text.classList.contains("markdown-body")) {
+        previewRenderCache.set(entry, { mode: "markdown", textLen: rawText.length, html: text.innerHTML });
+      }
+    }
+
+    block.appendChild(role);
+    block.appendChild(text);
+    return block;
+  }
+
+  function renderMessages() {
+    cancelPreviewIdleRender();
+    previewMessages.replaceChildren();
+
+    const windowEnd = Math.min(currentMessages.length, PREVIEW_RENDER_WINDOW);
+    const fragment = document.createDocumentFragment();
+    for (let i = 0; i < windowEnd; i++) {
+      fragment.appendChild(renderMessageBlock(currentMessages[i]));
+    }
+    previewMessages.appendChild(fragment);
     if (previewFind?.isOpen()) {
       previewFind.refresh(false);
+    }
+
+    let cursor = windowEnd;
+    const pumpMore = () => {
+      previewIdleTimer = null;
+      const end = Math.min(currentMessages.length, cursor + PREVIEW_RENDER_CHUNK);
+      const chunkFragment = document.createDocumentFragment();
+      for (; cursor < end; cursor++) {
+        chunkFragment.appendChild(renderMessageBlock(currentMessages[cursor]));
+      }
+      previewMessages.appendChild(chunkFragment);
+      if (previewFind?.isOpen()) {
+        previewFind.refresh(false);
+      }
+      if (cursor < currentMessages.length) {
+        previewIdleTimer = setTimeout(pumpMore, 0);
+      }
+    };
+    if (cursor < currentMessages.length) {
+      previewIdleTimer = setTimeout(pumpMore, 0);
     }
   }
 

@@ -44,6 +44,17 @@
   let draftRestored = false;
   let draftSaveTimer = null;
   let dragDepth = 0;
+  const rowById = new Map();
+  let streamText = "";
+  let streamThinking = "";
+  let streamView = null; // { id, mdHtml, mdUpTo, lastMdAt, mdDirty }
+  const HISTORY_WINDOW = 80;
+  const HISTORY_CHUNK = 100;
+  const MARKDOWN_STREAM_INTERVAL = 700;
+  let historyOlder = [];
+  let historySentinel = null;
+  let historyObserver = null;
+  let historyLoadingOlder = false;
 
   if (typeof marked !== "undefined") {
     marked.setOptions({ breaks: true, gfm: true });
@@ -528,13 +539,29 @@
       return;
     }
 
+    const authorLabel =
+      message.role === "assistant"
+        ? lastInit?.providerLabel || lastInit?.provider || "Agent"
+        : uiStrings.roleYou || "You";
+
     let header = card.querySelector(".turn-header");
+    if (header && card.dataset.headerRole === message.role && card.dataset.headerLabel === authorLabel) {
+      // Identity unchanged: only the copy button visibility can differ between updates.
+      const copyBtn = header.querySelector(".turn-copy-btn");
+      if (copyBtn) {
+        copyBtn.hidden = !message.text;
+      }
+      return;
+    }
+
     if (!header) {
       header = document.createElement("div");
       header.className = "turn-header";
       card.prepend(header);
     }
     header.replaceChildren();
+    card.dataset.headerRole = message.role;
+    card.dataset.headerLabel = authorLabel;
 
     const author = document.createElement("span");
     author.className = "turn-author";
@@ -549,11 +576,11 @@
         author.appendChild(img);
       }
       const label = document.createElement("span");
-      label.textContent = lastInit?.providerLabel || lastInit?.provider || "Agent";
+      label.textContent = authorLabel;
       author.appendChild(label);
     } else {
       const label = document.createElement("span");
-      label.textContent = uiStrings.roleYou || "You";
+      label.textContent = authorLabel;
       author.appendChild(label);
     }
 
@@ -656,6 +683,7 @@
     }
 
     const textEl = card.querySelector(".text");
+    clearStreamDom(textEl);
     const text = message.text || "";
     card.dataset.rawText = text;
     card.dataset.hasAnswerText = text.trim() ? "1" : "";
@@ -759,15 +787,32 @@
       card.insertBefore(container, textEl);
     }
 
-    container.replaceChildren();
+    // Keyed diff: reuse unchanged <img> nodes so the browser never re-decodes them per update.
+    const existing = new Map();
+    for (const img of container.children) {
+      existing.set(img.dataset.src, img);
+    }
+    const nodes = [];
+    let changed = false;
     for (const image of images) {
+      const key = image.previewUrl;
+      const current = existing.get(key);
+      if (current) {
+        nodes.push(current);
+        continue;
+      }
+      changed = true;
       const img = document.createElement("img");
       img.className = "message-image";
-      img.src = image.previewUrl;
+      img.src = key;
       img.alt = image.fileName || "Attached image";
       img.loading = "lazy";
-      img.addEventListener("click", () => openLightbox(image.previewUrl, img.alt));
-      container.appendChild(img);
+      img.dataset.src = key;
+      img.addEventListener("click", () => openLightbox(key, img.alt));
+      nodes.push(img);
+    }
+    if (changed || nodes.length !== container.children.length) {
+      container.replaceChildren(...nodes);
     }
   }
 
@@ -993,13 +1038,14 @@
     }
     for (const [id, item] of existing) {
       if (!seen.has(id)) {
+        toolCallItemSignatures.delete(item);
         item.remove();
       }
     }
   }
 
   function findMessageRow(id) {
-    return messagesInner.querySelector(`.turn-row[data-id="${CSS.escape(id)}"]`);
+    return rowById.get(id) || null;
   }
 
   function createMessageRow(message) {
@@ -1042,11 +1088,7 @@
     updateScrollBottomButton();
   }
 
-  function appendMessage(message) {
-    if (message.role === "tool") {
-      return null;
-    }
-
+  function buildMessageRow(message) {
     const row = createMessageRow(message);
     const card = getTurnCard(row);
     renderTurnHeader(card, message);
@@ -1056,6 +1098,15 @@
       renderThinking(card, message.thinking, false);
       renderToolCalls(card, message.toolCalls);
     }
+    rowById.set(message.id, row);
+    return row;
+  }
+
+  function appendMessage(message) {
+    if (message.role === "tool") {
+      return null;
+    }
+    const row = buildMessageRow(message);
     messagesInner.appendChild(row);
     renderEmptyState();
     scrollToBottom(message.role === "user");
@@ -1118,6 +1169,84 @@
     streamingMessageId = null;
   }
 
+  function resetStreamView() {
+    streamText = "";
+    streamThinking = "";
+    streamView = null;
+  }
+
+  function clearStreamDom(textEl) {
+    if (textEl._mdBody) {
+      textEl._mdBody.remove();
+      textEl._mdBody = null;
+      textEl._mdTail = null;
+    }
+  }
+
+  /**
+   * Streaming render: markdown re-parses at most once per MARKDOWN_STREAM_INTERVAL;
+   * between parses only the unparsed suffix (plain text tail) updates, so a growing
+   * answer costs O(1) DOM work per frame instead of a full markdown rebuild.
+   */
+  function renderStreamingAnswer(card, text) {
+    const textEl = card.querySelector(".text");
+    card.dataset.rawText = text;
+    card.dataset.hasAnswerText = text.trim() ? "1" : "";
+    const copyBtn = card.querySelector(".turn-copy-btn");
+    if (copyBtn) {
+      copyBtn.hidden = !text.trim();
+    }
+    card.querySelector(".plan-card")?.remove();
+
+    if (!text) {
+      textEl.hidden = true;
+      textEl.classList.remove("markdown-body", "plain-stream");
+      clearStreamDom(textEl);
+      textEl.textContent = "";
+      return;
+    }
+    textEl.hidden = false;
+
+    const now = performance.now();
+    if (now - streamView.lastMdAt >= MARKDOWN_STREAM_INTERVAL) {
+      const html = renderMarkdown(text);
+      if (html != null) {
+        streamView.mdHtml = html;
+        streamView.mdUpTo = text.length;
+        streamView.lastMdAt = now;
+        streamView.mdDirty = true;
+      }
+    }
+
+    if (!streamView.mdHtml) {
+      textEl.classList.add("plain-stream");
+      textEl.classList.remove("markdown-body");
+      clearStreamDom(textEl);
+      textEl.textContent = text;
+      return;
+    }
+
+    textEl.classList.remove("plain-stream");
+    textEl.classList.add("markdown-body");
+    let mdBody = textEl._mdBody;
+    if (!mdBody) {
+      textEl.textContent = "";
+      mdBody = document.createElement("div");
+      mdBody.className = "stream-md";
+      const tailEl = document.createElement("span");
+      tailEl.className = "stream-tail";
+      textEl.appendChild(mdBody);
+      textEl.appendChild(tailEl);
+      textEl._mdBody = mdBody;
+      textEl._mdTail = tailEl;
+    }
+    if (streamView.mdDirty) {
+      mdBody.innerHTML = streamView.mdHtml;
+      streamView.mdDirty = false;
+    }
+    textEl._mdTail.textContent = text.slice(streamView.mdUpTo);
+  }
+
   function flushPendingDelta() {
     if (rafId != null) {
       cancelAnimationFrame(rafId);
@@ -1130,8 +1259,26 @@
     pendingDelta = null;
     const card = ensureStreamingRow(delta.id);
     const streaming = delta.streaming !== false;
-    setMessageText(card, { role: "assistant", text: delta.text, thinking: delta.thinking, toolCalls: delta.toolCalls });
-    renderThinking(card, delta.thinking, streaming);
+
+    if (!streamView || streamView.id !== delta.id) {
+      resetStreamView();
+      streamView = { id: delta.id, mdHtml: "", mdUpTo: 0, lastMdAt: 0, mdDirty: false };
+    }
+    if (delta.text !== undefined) {
+      streamText = delta.text;
+    }
+    if (delta.deltaText) {
+      streamText += delta.deltaText;
+    }
+    if (delta.thinking !== undefined) {
+      streamThinking = delta.thinking;
+    }
+    if (delta.deltaThinking) {
+      streamThinking += delta.deltaThinking;
+    }
+
+    renderStreamingAnswer(card, streamText);
+    renderThinking(card, streamThinking, streaming);
     if (delta.toolCalls !== undefined) {
       renderToolCalls(card, delta.toolCalls);
     }
@@ -1591,6 +1738,51 @@
 
   lightboxEl?.addEventListener("click", closeLightbox);
 
+  function teardownHistoryLoader() {
+    if (historyObserver) {
+      historyObserver.disconnect();
+      historyObserver = null;
+    }
+    historySentinel?.remove();
+    historySentinel = null;
+    historyOlder = [];
+    historyLoadingOlder = false;
+  }
+
+  /** Prepend one idle-chunked batch of older messages, keeping the viewport anchored. */
+  function loadOlderHistoryChunk() {
+    if (historyLoadingOlder || !historyOlder.length) {
+      if (!historyOlder.length) {
+        teardownHistoryLoader();
+      }
+      return;
+    }
+    historyLoadingOlder = true;
+    const chunk = historyOlder.slice(Math.max(0, historyOlder.length - HISTORY_CHUNK));
+    historyOlder = historyOlder.slice(0, Math.max(0, historyOlder.length - HISTORY_CHUNK));
+
+    setTimeout(() => {
+      const fragment = document.createDocumentFragment();
+      for (const entry of chunk) {
+        if (entry.role === "tool") {
+          continue;
+        }
+        fragment.appendChild(buildMessageRow(entry));
+      }
+      const before = historySentinel?.nextElementSibling || messagesInner.firstElementChild;
+      const beforeHeight = messagesEl.scrollHeight;
+      messagesInner.insertBefore(fragment, before);
+      const heightDelta = messagesEl.scrollHeight - beforeHeight;
+      if (heightDelta > 0) {
+        messagesEl.scrollTop += heightDelta;
+      }
+      historyLoadingOlder = false;
+      if (!historyOlder.length) {
+        teardownHistoryLoader();
+      }
+    }, 0);
+  }
+
   window.addEventListener("message", (event) => {
     const message = event.data;
     switch (message.type) {
@@ -1610,20 +1802,47 @@
         applyStaticUi();
         setComposerState(message.init);
         break;
-      case "history":
+      case "history": {
         pendingDelta = null;
         if (rafId != null) {
           cancelAnimationFrame(rafId);
           rafId = null;
         }
+        teardownHistoryLoader();
+        resetStreamView();
         messagesInner.replaceChildren();
+        rowById.clear();
         clearStreamingRow();
-        for (const entry of message.messages) {
-          appendMessage(entry);
+
+        const entries = (message.messages || []).filter((entry) => entry.role !== "tool");
+        const windowStart = Math.max(0, entries.length - HISTORY_WINDOW);
+        historyOlder = entries.slice(0, windowStart);
+        const fragment = document.createDocumentFragment();
+        if (historyOlder.length) {
+          historySentinel = document.createElement("div");
+          historySentinel.className = "history-sentinel";
+          fragment.appendChild(historySentinel);
+        }
+        for (const entry of entries.slice(windowStart)) {
+          fragment.appendChild(buildMessageRow(entry));
+        }
+        messagesInner.appendChild(fragment);
+
+        if (historySentinel) {
+          historyObserver = new IntersectionObserver(
+            (observerEntries) => {
+              if (observerEntries.some((observed) => observed.isIntersecting)) {
+                loadOlderHistoryChunk();
+              }
+            },
+            { root: messagesEl, rootMargin: "240px 0px 0px 0px" }
+          );
+          historyObserver.observe(historySentinel);
         }
         renderEmptyState();
         scrollToBottom(true);
         break;
+      }
       case "message":
         appendMessage(message.message);
         break;
@@ -1639,6 +1858,7 @@
           cancelAnimationFrame(rafId);
           rafId = null;
         }
+        resetStreamView();
         updateMessage(message.message, { streaming: false });
         clearStreamingRow();
         break;
@@ -1662,6 +1882,7 @@
           cancelAnimationFrame(rafId);
           rafId = null;
         }
+        resetStreamView();
         clearStreamingRow();
         appendSystemMessage(message.message, "error", { showReconnect: true });
         break;

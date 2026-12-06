@@ -35,6 +35,211 @@
   let tooltipTimer = null;
   let lastTooltipHiddenAt = 0;
 
+  // --- Reconciliation state -------------------------------------------------
+  // Tree rows are collected as (key, sig, node) records and committed via
+  // commitTreeRows(); unchanged rows keep their DOM nodes (no flicker, no
+  // layout, no listener churn) instead of being torn down on every state push.
+  let treeRows = [];
+  let existingRowByKey = new Map();
+  let lastMenuConfig = null;
+  let staticRevToken = 0;
+  let lastStaticJson = "";
+  let pendingHiddenRender = false;
+  const renderedSigs = new WeakMap();
+
+  function rowSig(...parts) {
+    return `${staticRevToken}|${parts.join("\u0001")}`;
+  }
+
+  function refreshStaticRev() {
+    let json;
+    try {
+      json = JSON.stringify([uiStrings, providerIcons, appState ? appState.menuConfig : null]);
+    } catch {
+      json = String(Math.random());
+    }
+    if (json !== lastStaticJson) {
+      lastStaticJson = json;
+      staticRevToken++;
+    }
+  }
+
+  function pushTreeRow(node) {
+    if (node) {
+      treeRows.push(node);
+    }
+  }
+
+  /**
+   * Row-level reuse: when a builder's key+sig matches the node already in the
+   * tree, return that node instead of constructing a fresh one — skips all
+   * createElement/listener work for rows the patch did not touch.
+   */
+  function reusableRow(key, sig) {
+    const old = existingRowByKey.get(key);
+    return old && old.dataset && old.dataset.sig === sig ? old : null;
+  }
+
+  /**
+   * Reconcile collected rows into treeRootEl by data-key + data-sig.
+   * Falls back to the plain rebuild when the host lacks insertBefore/remove
+   * (test harness DOM), keeping behavior identical to the old innerHTML wipe.
+   */
+  function commitTreeRows() {
+    const canReconcile =
+      typeof treeRootEl.insertBefore === "function" &&
+      typeof treeRootEl.children === "object" &&
+      treeRootEl.children !== null &&
+      typeof treeRootEl.children.item === "function";
+    if (!canReconcile) {
+      treeRootEl.innerHTML = "";
+      for (const node of treeRows) {
+        treeRootEl.appendChild(node);
+      }
+      treeRows = [];
+      return;
+    }
+
+    const existingByKey = new Map();
+    const existingChildren = Array.from(treeRootEl.children);
+    for (const child of existingChildren) {
+      const key = child.dataset && child.dataset.key;
+      if (key && !existingByKey.has(key)) {
+        existingByKey.set(key, child);
+      }
+    }
+    const desired = [];
+    for (const node of treeRows) {
+      const key = node.dataset && node.dataset.key;
+      const old = key ? existingByKey.get(key) : undefined;
+      desired.push(old && old.dataset && old.dataset.sig === node.dataset.sig ? old : node);
+    }
+    for (let i = 0; i < desired.length; i++) {
+      if (treeRootEl.children.item(i) !== desired[i]) {
+        treeRootEl.insertBefore(desired[i], treeRootEl.children.item(i) || null);
+      }
+    }
+    for (let i = treeRootEl.children.length - 1; i >= desired.length; i--) {
+      const extra = treeRootEl.children.item(i);
+      if (extra) {
+        extra.remove();
+      }
+    }
+    treeRows = [];
+  }
+
+  /** Rebuild a small region only when its input signature changed. */
+  function renderScoped(el, sig, build) {
+    if (renderedSigs.get(el) === sig) {
+      return;
+    }
+    renderedSigs.set(el, sig);
+    el.innerHTML = "";
+    build();
+  }
+
+  function applyStatusPatch(patch) {
+    if (!appState || !Array.isArray(patch.sessions)) {
+      return;
+    }
+    const byId = new Map();
+    for (const entry of patch.sessions) {
+      if (entry && entry.provider && entry.id) {
+        byId.set(`${entry.provider}\u0000${entry.id}`, entry);
+      }
+    }
+    if (!byId.size) {
+      return;
+    }
+    const mergeSession = (session) => {
+      const match = session && byId.get(`${session.provider}\u0000${session.id}`);
+      if (match) {
+        for (const field of [
+          "runtimeStatus",
+          "label",
+          "description",
+          "tooltip",
+          "gtdStatusLabel",
+          "hasNote",
+          "panelArchived",
+          "canHandoff"
+        ]) {
+          if (match[field] !== undefined) {
+            session[field] = match[field];
+          }
+        }
+      }
+    };
+    const walkProject = (project) => {
+      if (!project) {
+        return;
+      }
+      for (const session of project.sessions || []) {
+        mergeSession(session);
+      }
+      for (const child of project.childProjects || []) {
+        walkProject(child);
+      }
+    };
+    const sessionsTab = appState.sessionsTab || {};
+    for (const session of sessionsTab.recent?.items || []) {
+      mergeSession(session);
+    }
+    for (const project of sessionsTab.currentProjects || []) {
+      walkProject(project);
+    }
+    for (const project of sessionsTab.favorites || []) {
+      walkProject(project);
+    }
+    walkProject(sessionsTab.projects);
+    const archived = sessionsTab.archived || {};
+    for (const project of archived.projects || []) {
+      walkProject(project);
+    }
+    for (const session of archived.sessions || []) {
+      mergeSession(session);
+    }
+    const gtdTab = appState.gtdTab || {};
+    for (const bucket of gtdTab.buckets || []) {
+      for (const entry of bucket.items || []) {
+        if (entry && entry.kind === "session" && entry.session) {
+          mergeSession(entry.session);
+        }
+      }
+    }
+    if (patch.activeStatus !== undefined) {
+      appState.activeStatus = patch.activeStatus
+        ? { summary: patch.activeStatus.summary ?? patch.activeStatus }
+        : undefined;
+    }
+    if (Array.isArray(patch.projects)) {
+      const activeByProject = new Map();
+      for (const entry of patch.projects) {
+        if (entry && entry.key) {
+          activeByProject.set(entry.key, entry.activeState);
+        }
+      }
+      const mergeProjectState = (project) => {
+        if (!project) {
+          return;
+        }
+        if (activeByProject.has(project.key) && activeByProject.get(project.key) !== undefined) {
+          project.activeState = activeByProject.get(project.key);
+        }
+        for (const child of project.childProjects || []) {
+          mergeProjectState(child);
+        }
+      };
+      for (const project of sessionsTab.currentProjects || []) {
+        mergeProjectState(project);
+      }
+      for (const project of sessionsTab.favorites || []) {
+        mergeProjectState(project);
+      }
+      mergeProjectState(sessionsTab.projects);
+    }
+  }
+
   function hideTooltip() {
     if (tooltipTimer) {
       clearTimeout(tooltipTimer);
@@ -1165,12 +1370,35 @@
     }
   }
 
-  function renderSessionRow(session, level) {
+  function renderSessionRow(session, level, keyScope = "") {
+    const key = `sess:${keyScope}:${session.provider}:${session.id}`;
+    const sig = rowSig(
+      level,
+      session.provider,
+      session.acpProvider || "",
+      session.id,
+      session.label || "",
+      session.description || "",
+      session.tooltip || "",
+      session.gtdStatusLabel || "",
+      session.runtimeStatus ? session.runtimeStatus.state || "" : "",
+      session.runtimeStatus && session.runtimeStatus.detail ? session.runtimeStatus.detail : "",
+      session.runtimeStatus && session.runtimeStatus.progress ? session.runtimeStatus.progress : "",
+      session.panelArchived ? 1 : 0,
+      session.hasNote ? 1 : 0,
+      session.canHandoff ? 1 : 0
+    );
+    const reused = reusableRow(key, sig);
+    if (reused) {
+      return reused;
+    }
     const row = createRowShell(level, {
       collapsible: false,
       tooltip: session.tooltip,
       extraClass: session.panelArchived ? "session-row archived-row" : "session-row"
     });
+    row.dataset.key = key;
+    row.dataset.sig = sig;
     const iconWrap = document.createElement("span");
     iconWrap.className = "provider-icon-wrap";
     appendProviderIcon(iconWrap, session.provider, session.acpProvider);
@@ -1267,6 +1495,26 @@
   }
 
   function renderProjectRow(project, level, options = {}) {
+    const key = `proj:${options.keyScope || ""}:${project.key}`;
+    const sig = rowSig(
+      level,
+      options.showCurrentBadge ? 1 : 0,
+      project.key,
+      project.displayName || "",
+      project.sessionCount ?? 0,
+      project.favorited ? 1 : 0,
+      project.hasNote ? 1 : 0,
+      project.activeState || "",
+      project.tooltip || "",
+      project.archived ? 1 : 0,
+      project.expanded ? 1 : 0,
+      project.remaining ?? 0,
+      appState.sessionKindFilter || "all"
+    );
+    const reused = reusableRow(key, sig);
+    if (reused) {
+      return reused;
+    }
     const row = createRowShell(level, {
       collapsible: true,
       expanded: project.expanded,
@@ -1277,6 +1525,8 @@
           ? "project-row current-project-row"
           : "project-row"
     });
+    row.dataset.key = key;
+    row.dataset.sig = sig;
     const icon = document.createElement("span");
     icon.className = `row-codicon project-icon-wrap${project.favorited ? " favorited" : ""}`;
     icon.appendChild(svgIcon(project.archived ? "archive" : project.favorited ? "star" : "folder"));
@@ -1393,8 +1643,16 @@
     return row;
   }
 
-  function renderShowMoreRow(level, remaining, onClick) {
+  function renderShowMoreRow(level, remaining, onClick, rowKey = "") {
+    const key = `more:${rowKey}`;
+    const sig = rowSig(level, remaining);
+    const reused = reusableRow(key, sig);
+    if (reused) {
+      return reused;
+    }
     const row = createRowShell(level, { collapsible: false, extraClass: "show-more-row" });
+    row.dataset.key = key;
+    row.dataset.sig = sig;
     const icon = document.createElement("span");
     icon.className = "row-codicon";
     icon.appendChild(svgIcon("plus"));
@@ -1417,11 +1675,27 @@
 
   function renderSectionHeader(id, label, iconName, countText, moveMeta) {
     const expanded = !collapsedSections[id];
+    const key = `sec:${id}`;
+    const sig = rowSig(
+      expanded ? 1 : 0,
+      label,
+      iconName,
+      countText || "",
+      moveMeta ? moveMeta.kind : "",
+      moveMeta && moveMeta.canUp ? 1 : 0,
+      moveMeta && moveMeta.canDown ? 1 : 0
+    );
+    const reused = reusableRow(key, sig);
+    if (reused) {
+      return { row: reused, expanded };
+    }
     const row = createRowShell(0, {
       collapsible: true,
       expanded,
       extraClass: "section-row"
     });
+    row.dataset.key = key;
+    row.dataset.sig = sig;
     const icon = document.createElement("span");
     icon.className = "row-codicon";
     icon.appendChild(svgIcon(iconName));
@@ -1481,15 +1755,32 @@
   }
 
   function renderWarnings(warnings) {
+    let index = 0;
     for (const msg of warnings || []) {
-      const el = document.createElement("div");
-      el.className = "warning-banner";
-      el.textContent = msg;
-      treeRootEl.appendChild(el);
+      const key = `warn:${index}`;
+      const sig = rowSig(msg);
+      if (!reusableRow(key, sig)) {
+        const el = document.createElement("div");
+        el.className = "warning-banner";
+        el.textContent = msg;
+        el.dataset.key = key;
+        el.dataset.sig = sig;
+        pushTreeRow(el);
+      } else {
+        pushTreeRow(reusableRow(key, sig));
+      }
+      index++;
     }
   }
 
   function renderEmptyState(title, hint) {
+    const key = "empty";
+    const sig = rowSig(title, hint || "");
+    const reused = reusableRow(key, sig);
+    if (reused) {
+      pushTreeRow(reused);
+      return;
+    }
     const box = document.createElement("div");
     box.className = "empty-state";
     const tEl = document.createElement("div");
@@ -1501,7 +1792,9 @@
       hEl.textContent = hint;
       box.appendChild(hEl);
     }
-    treeRootEl.appendChild(box);
+    box.dataset.key = key;
+    box.dataset.sig = sig;
+    pushTreeRow(box);
   }
 
   function renderSessionsTab() {
@@ -1528,20 +1821,24 @@
       return;
     }
 
-    const renderProjectList = (list, level = 1, markRootAsCurrent = false) => {
+    const renderProjectList = (list, level = 1, markRootAsCurrent = false, scope = "") => {
       for (const proj of list) {
-        treeRootEl.appendChild(
-          renderProjectRow(proj, level, { showCurrentBadge: markRootAsCurrent && level === 0 })
+        const childScope = `${scope}:${proj.key}`;
+        pushTreeRow(
+          renderProjectRow(proj, level, {
+            showCurrentBadge: markRootAsCurrent && level === 0,
+            keyScope: scope
+          })
         );
         if (proj.expanded) {
           if (proj.childProjects && proj.childProjects.length > 0) {
-            renderProjectList(proj.childProjects, level + 1, false);
+            renderProjectList(proj.childProjects, level + 1, false, childScope);
           }
           for (const s of proj.sessions) {
-            treeRootEl.appendChild(renderSessionRow(s, level + 1));
+            pushTreeRow(renderSessionRow(s, level + 1, childScope));
           }
           if (proj.remaining > 0) {
-            treeRootEl.appendChild(
+            pushTreeRow(
               renderShowMoreRow(level + 1, proj.remaining, () =>
                 vscode.postMessage({ type: "showMore", target: "projectSessions", projectKey: proj.key })
               )
@@ -1566,16 +1863,16 @@
           data.recent.items.length ? String(data.recent.items.length) : "",
           moveMeta
         );
-        treeRootEl.appendChild(row);
+        pushTreeRow(row);
         if (expanded) {
           if (data.recent.emptyMessage && data.recent.items.length === 0) {
             renderEmptyState(data.recent.emptyMessage, uiStrings.noSessionsHint);
           } else {
             for (const s of data.recent.items) {
-              treeRootEl.appendChild(renderSessionRow(s, 1));
+              pushTreeRow(renderSessionRow(s, 1, "recent"));
             }
             if (data.recent.remaining > 0) {
-              treeRootEl.appendChild(
+              pushTreeRow(
                 renderShowMoreRow(1, data.recent.remaining, () =>
                   vscode.postMessage({ type: "showMore", target: "recent" })
                 )
@@ -1587,7 +1884,7 @@
         if (currentProjects.length === 0) {
           return;
         }
-        renderProjectList(currentProjects, 0, true);
+        renderProjectList(currentProjects, 0, true, "cur");
       } else if (sectionKind === "favoritesRoot") {
         const { row, expanded } = renderSectionHeader(
           "sessions:favorites",
@@ -1596,9 +1893,9 @@
           data.favorites.length ? String(data.favorites.length) : "",
           moveMeta
         );
-        treeRootEl.appendChild(row);
+        pushTreeRow(row);
         if (expanded) {
-          renderProjectList(data.favorites);
+          renderProjectList(data.favorites, 1, false, "fav");
         }
       } else if (sectionKind === "projectsRoot") {
         const { row, expanded } = renderSectionHeader(
@@ -1608,16 +1905,17 @@
           data.projects.items.length ? String(data.projects.items.length) : "",
           moveMeta
         );
-        treeRootEl.appendChild(row);
+        pushTreeRow(row);
         if (expanded) {
           for (const proj of data.projects.items) {
-            treeRootEl.appendChild(renderProjectRow(proj, 1));
+            const childScope = `top:${proj.key}`;
+            pushTreeRow(renderProjectRow(proj, 1, { keyScope: "top" }));
             if (proj.expanded) {
               for (const s of proj.sessions) {
-                treeRootEl.appendChild(renderSessionRow(s, 2));
+                pushTreeRow(renderSessionRow(s, 2, childScope));
               }
               if (proj.remaining > 0) {
-                treeRootEl.appendChild(
+                pushTreeRow(
                   renderShowMoreRow(2, proj.remaining, () =>
                     vscode.postMessage({ type: "showMore", target: "projectSessions", projectKey: proj.key })
                   )
@@ -1626,7 +1924,7 @@
             }
           }
           if (data.projects.remaining > 0) {
-            treeRootEl.appendChild(
+            pushTreeRow(
               renderShowMoreRow(1, data.projects.remaining, () =>
                 vscode.postMessage({ type: "showMore", target: "projects" })
               )
@@ -1642,7 +1940,7 @@
           archived.totalCount ? String(archived.totalCount) : "",
           moveMeta
         );
-        treeRootEl.appendChild(row);
+        pushTreeRow(row);
         if (expanded) {
           if (archived.projects.length === 0 && archived.sessions.length === 0) {
             renderEmptyState(
@@ -1651,13 +1949,14 @@
             );
           } else {
             for (const proj of archived.projects) {
-              treeRootEl.appendChild(renderProjectRow(proj, 1));
+              const childScope = `arch:${proj.key}`;
+              pushTreeRow(renderProjectRow(proj, 1, { keyScope: "arch" }));
               if (proj.expanded) {
                 for (const s of proj.sessions) {
-                  treeRootEl.appendChild(renderSessionRow(s, 2));
+                  pushTreeRow(renderSessionRow(s, 2, childScope));
                 }
                 if (proj.remaining > 0) {
-                  treeRootEl.appendChild(
+                  pushTreeRow(
                     renderShowMoreRow(2, proj.remaining, () =>
                       vscode.postMessage({ type: "showMore", target: "projectSessions", projectKey: proj.key })
                     )
@@ -1666,10 +1965,10 @@
               }
             }
             for (const s of archived.sessions) {
-              treeRootEl.appendChild(renderSessionRow(s, 1));
+              pushTreeRow(renderSessionRow(s, 1, "arch"));
             }
             if (archived.remaining > 0) {
-              treeRootEl.appendChild(
+              pushTreeRow(
                 renderShowMoreRow(1, archived.remaining, () =>
                   vscode.postMessage({ type: "showMore", target: "archived" })
                 )
@@ -1689,11 +1988,25 @@
     }
 
     for (const bucket of data.buckets || []) {
-      const row = createRowShell(0, {
-        collapsible: bucket.count > 0,
-        expanded: bucket.expanded
-      });
-      const icon = document.createElement("span");
+      const bucketKey = `gtd:${bucket.status}`;
+      const bucketSig = rowSig(
+        bucket.status || "",
+        bucket.label || "",
+        bucket.count ?? 0,
+        bucket.expanded ? 1 : 0,
+        bucket.status === "done" && bucket.count > 0 ? 1 : 0
+      );
+      const bucketReused = reusableRow(bucketKey, bucketSig);
+      if (bucketReused) {
+        pushTreeRow(bucketReused);
+      } else {
+        const row = createRowShell(0, {
+          collapsible: bucket.count > 0,
+          expanded: bucket.expanded
+        });
+        row.dataset.key = bucketKey;
+        row.dataset.sig = bucketSig;
+        const icon = document.createElement("span");
       icon.className = "row-codicon";
       icon.appendChild(svgIcon("tag"));
       row.appendChild(icon);
@@ -1755,18 +2068,19 @@
           });
         });
       }
-      treeRootEl.appendChild(row);
+        pushTreeRow(row);
+      }
 
       if (bucket.expanded) {
         for (const entry of bucket.items || []) {
           if (entry && entry.kind === "note" && entry.note) {
-            treeRootEl.appendChild(renderNoteRow(entry.note, 1));
+            pushTreeRow(renderNoteRow(entry.note, 1, bucketKey));
           } else if (entry && entry.kind === "session" && entry.session) {
-            treeRootEl.appendChild(renderSessionRow(entry.session, 1));
+            pushTreeRow(renderSessionRow(entry.session, 1, bucketKey));
           }
         }
         if (bucket.remaining > 0) {
-          treeRootEl.appendChild(
+          pushTreeRow(
             renderShowMoreRow(1, bucket.remaining, () =>
               vscode.postMessage({ type: "showMore", target: "gtdStatus", status: bucket.status })
             )
@@ -1951,12 +2265,28 @@
     return items;
   }
 
-  function renderNoteRow(note, level) {
+  function renderNoteRow(note, level, keyScope = "") {
+    const key = `note:${keyScope}:${note.noteId}`;
+    const sig = rowSig(
+      level,
+      note.noteId,
+      note.filename || "",
+      note.gtdStatusLabel || "",
+      note.updatedLabel || "",
+      note.archived ? 1 : 0,
+      note.tooltip || ""
+    );
+    const reused = reusableRow(key, sig);
+    if (reused) {
+      return reused;
+    }
     const row = createRowShell(level, {
       collapsible: false,
       tooltip: note.tooltip,
       extraClass: note.archived ? "archived-row" : ""
     });
+    row.dataset.key = key;
+    row.dataset.sig = sig;
     const icon = document.createElement("span");
     icon.className = "row-codicon";
     icon.appendChild(svgIcon(note.archived ? "archive" : "note"));
@@ -2033,14 +2363,30 @@
     return row;
   }
 
-  function renderNotesFolderGroup(folder, level) {
+  function renderNotesFolderGroup(folder, level, keyScope = "") {
     const groupKey = `notes:dir:${folder.archived ? "archived:" : ""}${folder.relDir}`;
     const expanded = Boolean(expandedNoteGroups[groupKey]);
+    const key = `nfold:${keyScope}:${folder.archived ? "archived:" : ""}${folder.relDir}`;
+    const sig = rowSig(
+      level,
+      folder.name || "",
+      (folder.folders ? folder.folders.length : 0) + (folder.notes ? folder.notes.length : 0),
+      expanded ? 1 : 0,
+      folder.archived ? 1 : 0
+    );
+    const reused = reusableRow(key, sig);
+    if (reused) {
+      pushTreeRow(reused);
+      renderNoteFolderChildren(folder, level, keyScope, expanded);
+      return;
+    }
     const row = createRowShell(level, {
       collapsible: true,
       expanded,
       extraClass: folder.archived ? "archived-row" : ""
     });
+    row.dataset.key = key;
+    row.dataset.sig = sig;
     const icon = document.createElement("span");
     icon.className = "row-codicon";
     icon.appendChild(svgIcon(folder.archived ? "archive" : "folder"));
@@ -2125,25 +2471,55 @@
       e.stopPropagation();
       showContextMenu(buildNoteDirectoryMenuItems(menuOpts), e.clientX, e.clientY, row);
     });
-    treeRootEl.appendChild(row);
+    pushTreeRow(row);
+    renderNoteFolderChildren(folder, level, keyScope, expanded);
+  }
 
-    if (expanded) {
-      for (const childFolder of folder.folders || []) {
-        renderNotesFolderGroup(childFolder, level + 1);
-      }
-      for (const note of folder.notes || []) {
-        treeRootEl.appendChild(renderNoteRow(note, level + 1));
-      }
+  function renderNoteFolderChildren(folder, level, keyScope, expanded) {
+    if (!expanded) {
+      return;
+    }
+    const childScope = `${keyScope ? keyScope + ":" : ""}${folder.relDir}`;
+    for (const childFolder of folder.folders || []) {
+      renderNotesFolderGroup(childFolder, level + 1, childScope);
+    }
+    for (const note of folder.notes || []) {
+      pushTreeRow(renderNoteRow(note, level + 1, keyScope));
     }
   }
 
   function renderNotesOwnerGroup(groupKey, level, label, subtitle, iconName, folders, notes, ownerPayload, archived) {
     const expanded = Boolean(expandedNoteGroups[groupKey]);
+    const key = `nown:${groupKey}`;
+    const sig = rowSig(
+      level,
+      label || "",
+      subtitle || "",
+      iconName || "",
+      (folders ? folders.length : 0) + (notes ? notes.length : 0),
+      expanded ? 1 : 0,
+      archived ? 1 : 0
+    );
+    const reused = reusableRow(key, sig);
+    if (reused) {
+      pushTreeRow(reused);
+      if (expanded) {
+        for (const childFolder of folders || []) {
+          renderNotesFolderGroup(childFolder, level + 1, groupKey);
+        }
+        for (const note of notes || []) {
+          pushTreeRow(renderNoteRow(note, level + 1, groupKey));
+        }
+      }
+      return;
+    }
     const row = createRowShell(level, {
       collapsible: true,
       expanded,
       extraClass: archived ? "archived-row" : ""
     });
+    row.dataset.key = key;
+    row.dataset.sig = sig;
     const icon = document.createElement("span");
     icon.className = "row-codicon";
     icon.appendChild(svgIcon(archived ? "archive" : iconName));
@@ -2238,14 +2614,15 @@
       e.stopPropagation();
       showContextMenu(buildNoteDirectoryMenuItems(menuOpts), e.clientX, e.clientY, row);
     });
-    treeRootEl.appendChild(row);
+    pushTreeRow(row);
 
     if (expanded) {
+      const childScope = groupKey;
       for (const childFolder of folders || []) {
-        renderNotesFolderGroup(childFolder, level + 1);
+        renderNotesFolderGroup(childFolder, level + 1, childScope);
       }
       for (const note of notes || []) {
-        treeRootEl.appendChild(renderNoteRow(note, level + 1));
+        pushTreeRow(renderNoteRow(note, level + 1, groupKey));
       }
     }
   }
@@ -2262,9 +2639,18 @@
     }
 
     if (data.hasLibraryRoot) {
-      const libRow = createRowShell(0, {
+      const libKey = "nlib";
+      const libExpanded = Boolean(expandedNoteGroups["notes:library"]);
+      const libSig = rowSig(
+        uiStrings.notesLibrary || "Library",
+        (data.libraryFolders ? data.libraryFolders.length : 0) + data.libraryNotes.length,
+        libExpanded ? 1 : 0
+      );
+      let libRow = reusableRow(libKey, libSig);
+      if (!libRow) {
+      libRow = createRowShell(0, {
         collapsible: true,
-        expanded: Boolean(expandedNoteGroups["notes:library"]),
+        expanded: libExpanded,
         extraClass: "section-row"
       });
       const icon = document.createElement("span");
@@ -2331,6 +2717,8 @@
       );
       libRow.appendChild(actionsWrap);
 
+      libRow.dataset.key = libKey;
+      libRow.dataset.sig = libSig;
       libRow.addEventListener("click", () => {
         expandedNoteGroups["notes:library"] = !expandedNoteGroups["notes:library"];
         persistLocalState();
@@ -2341,14 +2729,16 @@
         e.stopPropagation();
         showContextMenu(buildNoteDirectoryMenuItems(libMenuOpts), e.clientX, e.clientY, libRow);
       });
-      treeRootEl.appendChild(libRow);
+      }
 
-      if (expandedNoteGroups["notes:library"]) {
+      pushTreeRow(libRow);
+
+      if (libExpanded) {
         for (const folder of data.libraryFolders || []) {
-          renderNotesFolderGroup(folder, 1);
+          renderNotesFolderGroup(folder, 1, "nlib");
         }
         for (const note of data.libraryNotes) {
-          treeRootEl.appendChild(renderNoteRow(note, 1));
+          pushTreeRow(renderNoteRow(note, 1, "nlib"));
         }
       }
     }
@@ -2359,7 +2749,7 @@
       "folder",
       data.projectGroups.length ? String(data.projectGroups.length) : ""
     );
-    treeRootEl.appendChild(projSection.row);
+    pushTreeRow(projSection.row);
     if (projSection.expanded) {
       for (const grp of data.projectGroups) {
         renderNotesOwnerGroup(
@@ -2382,7 +2772,7 @@
       "chat",
       data.sessionGroups.length ? String(data.sessionGroups.length) : ""
     );
-    treeRootEl.appendChild(sessSection.row);
+    pushTreeRow(sessSection.row);
     if (sessSection.expanded) {
       for (const grp of data.sessionGroups) {
         renderNotesOwnerGroup(
@@ -2413,7 +2803,7 @@
         "archive",
         String(archived.totalCount)
       );
-      treeRootEl.appendChild(archSection.row);
+      pushTreeRow(archSection.row);
       if (archSection.expanded) {
         for (const grp of archived.projects || []) {
           renderNotesOwnerGroup(
@@ -2448,30 +2838,42 @@
           );
         }
         for (const folder of archived.folders || []) {
-          renderNotesFolderGroup(folder, 1);
+          renderNotesFolderGroup(folder, 1, "narch");
         }
         for (const note of archived.notes || []) {
-          treeRootEl.appendChild(renderNoteRow(note, 1));
+          pushTreeRow(renderNoteRow(note, 1, "narch"));
         }
       }
     }
   }
 
   function renderTree() {
-    treeRootEl.innerHTML = "";
-    if (!appState) {
-      renderEmptyState(uiStrings.loading || "Loading…");
+    refreshStaticRev();
+    treeRows = [];
+    existingRowByKey = new Map();
+    for (const child of treeRootEl.children) {
+      const key = child.dataset && child.dataset.key;
+      if (key && !existingRowByKey.has(key)) {
+        existingRowByKey.set(key, child);
+      }
+    }
+    if (appState && document.hidden === true) {
+      pendingHiddenRender = true;
       return;
     }
-
-    const activeTab = appState.activeTab === "acp" ? "sessions" : appState.activeTab;
-    if (activeTab === "sessions") {
-      renderSessionsTab();
-    } else if (activeTab === "gtd") {
-      renderGtdTab();
-    } else if (activeTab === "notes") {
-      renderNotesTab();
+    if (!appState) {
+      renderEmptyState(uiStrings.loading || "Loading…");
+    } else {
+      const activeTab = appState.activeTab === "acp" ? "sessions" : appState.activeTab;
+      if (activeTab === "sessions") {
+        renderSessionsTab();
+      } else if (activeTab === "gtd") {
+        renderGtdTab();
+      } else if (activeTab === "notes") {
+        renderNotesTab();
+      }
     }
+    commitTreeRows();
   }
 
   function renderMcpPromoBanner() {
@@ -2549,26 +2951,73 @@
     mcpPromoBannerEl.appendChild(actions);
   }
 
+  // Chrome (tabs/toolbar/kind bar/status bar/banner/promo) only depends on the
+  // fields below + uiStrings/staticRevToken, so identical renders skip it.
+  let lastChromeSig = null;
+
+  function computeChromeSig() {
+    const tab = appState.activeTab === "acp" ? "sessions" : appState.activeTab;
+    return `${staticRevToken}|${JSON.stringify([
+      tab,
+      appState.sessionKindFilter || "all",
+      appState.currentProjectFilter || null,
+      appState.activeStatus ? appState.activeStatus.summary || null : null,
+      appState.mcpPromo || null,
+      (appState.notesTab && appState.notesTab.filterText) || ""
+    ])}`;
+  }
+
   function renderAll() {
     if (!appState) {
       return;
     }
-    renderTabs();
-    renderToolbar();
-    renderSessionKindBar();
-    renderActiveStatusBar();
-    renderFilterBanner();
+    if (document.hidden === true) {
+      pendingHiddenRender = true;
+      return;
+    }
+    pendingHiddenRender = false;
+    refreshStaticRev();
+    const chromeSig = computeChromeSig();
+    if (chromeSig !== lastChromeSig) {
+      lastChromeSig = chromeSig;
+      renderTabs();
+      renderToolbar();
+      renderSessionKindBar();
+      renderActiveStatusBar();
+      renderFilterBanner();
+      renderMcpPromoBanner();
+    }
     renderTree();
-    renderMcpPromoBanner();
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden !== true && pendingHiddenRender) {
+      pendingHiddenRender = false;
+      renderAll();
+    }
+  });
 
   window.addEventListener("message", (event) => {
     const msg = event.data;
-    if (!msg || msg.type !== "state") {
+    if (!msg) {
       return;
     }
-    uiStrings = msg.uiStrings || {};
-    providerIcons = msg.providerIcons || {};
+    if (msg.type === "statusPatch") {
+      applyStatusPatch(msg);
+      if (appState) {
+        renderAll();
+      }
+      return;
+    }
+    if (msg.type !== "state") {
+      return;
+    }
+    if (msg.uiStrings !== undefined) {
+      uiStrings = msg.uiStrings || {};
+    }
+    if (msg.providerIcons !== undefined) {
+      providerIcons = msg.providerIcons || {};
+    }
     if (msg.collapseAll) {
       Object.keys(expandedNoteGroups).forEach((k) => {
         if (k !== "notes:library" && k !== "notes:projects" && k !== "notes:sessions") {
@@ -2577,7 +3026,14 @@
       });
       persistLocalState();
     }
-    appState = msg;
+    if (msg.menuConfig !== undefined) {
+      lastMenuConfig = msg.menuConfig;
+    }
+    appState = Object.assign({}, msg, {
+      uiStrings,
+      providerIcons,
+      menuConfig: msg.menuConfig !== undefined ? msg.menuConfig : lastMenuConfig
+    });
     renderAll();
   });
 
