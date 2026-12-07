@@ -59,12 +59,12 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 | Tool | Purpose |
 |------|---------|
 | `search_agent_resume` | Full-text and fuzzy search across sessions, ACP chats, and notes/tasks |
-| `list_notes` | List notes or GTD tasks filtered by scope (`library` / `project` / `session`), `relDir`, project, session, `archiveScope`, or GTD status |
+| `list_notes` | List notes or GTD tasks filtered by scope (`library` / `project` / `session`), `relDir`, `projectId`/`projectPath`, session, creation/update time (`createdSince`/`createdUntil`, `sortBy`), `archiveScope`, or GTD status |
 | `read_note` | Read full Markdown content, parsed frontmatter, and parent/child note links |
 | `create_note` | Create a new Markdown note in `library`, a project, a session, an existing `relDir`, or as a linked child under a project note or task |
 | `create_task` | Create a library-scoped task note (`work: true`) with structured task frontmatter and a `task-knowledge` region |
 | `update_note` | Update a note or task's body (`replace` / `append` / `patch`), title, filename, task fields, or GTD status with optional optimistic concurrency (`expectedUpdatedAtMs`) |
-| `move_note` | Move a note (and its `.assets` folder) to another directory or scope |
+| `move_note` | Relocate a note (and its `.assets` folder) to another directory or project (`projectId`/`projectPath`/`relDir`), auto-creating missing target directories |
 | `set_note_parent` | Link a note under a parent project note or task, or pass `null` to unlink |
 | `import_notes` | Import one or more local `.md` files (and sibling `.assets` folders) into a target note directory |
 | `list_note_directories` | List note directories (project folders, session folders, and custom nested subdirectories) with `archiveScope` |
@@ -145,12 +145,12 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 | 工具名 | 说明 |
 |--------|------|
 | `search_agent_resume` | 跨会话、ACP 对话与笔记/任务的全文及模糊搜索 |
-| `list_notes` | 按范围（独立/项目/会话）、`relDir`、项目路径、会话、`archiveScope` 或 GTD 状态列出笔记或任务 |
+| `list_notes` | 按范围（独立/项目/会话）、`relDir`、`projectId`/项目路径、会话、创建/更新时间（`createdSince`/`createdUntil`、`sortBy`）、`archiveScope` 或 GTD 状态列出笔记或任务 |
 | `read_note` | 读取指定笔记的完整 Markdown 正文、Frontmatter 与父子关联链接 |
 | `create_note` | 在笔记库、项目、会话、已有 `relDir` 下创建新笔记，或直接创建挂在项目笔记/任务下的关联子笔记 |
 | `create_task` | 创建任务笔记（`work: true`），自动维护结构化 Frontmatter、文件名同步与 `task-knowledge` 知识区 |
 | `update_note` | 更新笔记或任务的正文（`replace` / `append` / `patch`）、标题、文件名、任务字段或 GTD 状态，支持 `expectedUpdatedAtMs` 并发校验 |
-| `move_note` | 将笔记（及 `.assets` 目录）移动到其他目录或归属范围 |
+| `move_note` | 将笔记（及 `.assets` 目录）移动到其他目录或项目（支持 `projectId`/`projectPath`/`relDir`），目标目录不存在时自动创建 |
 | `set_note_parent` | 为笔记设置父项目笔记/任务关联，或传 `null` 解除关联 |
 | `import_notes` | 将本地一个或多个 `.md` 文件（及同级 `.assets` 目录）导入到指定笔记目录 |
 | `list_note_directories` | 列出笔记目录（项目目录、会话目录及自定义嵌套子目录）与归档状态 |
