@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentProvider, AgentSession } from "../history/types";
+import { extractHerdrAcpTerminalMeta } from "../status/types";
 import type { HcTerminal, HerdrRecordedSession, HerdrSessionMatch } from "./types";
 
 /** Resolves the session a live terminal is running right now, per provider home. */
@@ -226,12 +227,14 @@ export function matchSessionToHerdr(
   recordedMap: Map<string, HerdrRecordedSession>,
   resolveRunning?: RunningSessionResolver
 ): HerdrSessionMatch | undefined {
-  // Prefer live terminals over finished ones.
-  const ordered = [...terminals].sort((a, b) => {
-    if (a.state === "live" && b.state !== "live") return -1;
-    if (a.state !== "live" && b.state === "live") return 1;
-    return (b.status_ms ?? b.created_ms) - (a.status_ms ?? a.created_ms);
-  });
+  // Prefer live terminals over finished ones; never match Herdr-hosted ACP terminals as CLI sessions.
+  const ordered = terminals
+    .filter((term) => !extractHerdrAcpTerminalMeta(term))
+    .sort((a, b) => {
+      if (a.state === "live" && b.state !== "live") return -1;
+      if (a.state !== "live" && b.state === "live") return 1;
+      return (b.status_ms ?? b.created_ms) - (a.status_ms ?? a.created_ms);
+    });
 
   // 1. Exact session ID match (alma.session or argv resume flag).
   // A label goes stale when the TUI runs `/new` inside the same PTY: it keeps naming the

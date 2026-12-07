@@ -99,11 +99,12 @@ interface ProviderLoadResult {
 
 interface AgentSessionLoadDetails {
   result: AgentSessionSyncResult;
-  excludedCodexAcpSessionIds: string[];
+  excludedAcpSessionIdsByProvider: Map<SyncableAgentProvider, Set<string>>;
   missingHomeProviders: ReadonlySet<SyncableAgentProvider>;
 }
 
 const PROVIDERS: SyncableAgentProvider[] = ["codex", "claude", "agy", "grok", "opencode", "pi", "prime", "omp", "cursor", "cursor-ide", "alma"];
+const SYNCABLE_PROVIDER_SET = new Set<SyncableAgentProvider>(PROVIDERS);
 const listCache = new Map<string, { expiresAt: number; value: string[] }>();
 const codexOriginatorCache = new Map<string, { mtimeMs: number; size: number; value?: string }>();
 /** Last-seen stat signature + parsed sessions of external sqlite DBs (opencode/alma); unchanged DBs skip the query. */
@@ -124,7 +125,8 @@ async function loadAllAgentSessionDetails(
   snapshot?: CatalogSyncSnapshot
 ): Promise<AgentSessionLoadDetails> {
   const syncedAt = Date.now();
-  const knownCodexAcpSessionIds = await loadCodexAcpSessionIds(options.panelHome);
+  const knownAcpSessionIdsByProvider = await loadKnownAcpSessionIdsByProvider(options.panelHome);
+  const knownCodexAcpSessionIds = knownAcpSessionIdsByProvider.get("codex") ?? new Set<string>();
   const settled = await Promise.all(
     PROVIDERS.map(async (provider) => {
       try {
@@ -139,10 +141,34 @@ async function loadAllAgentSessionDetails(
       }
     })
   );
-  const sessions = settled
+  const excludedAcpSessionIdsByProvider = new Map<SyncableAgentProvider, Set<string>>();
+  for (const [provider, ids] of knownAcpSessionIdsByProvider) {
+    excludedAcpSessionIdsByProvider.set(provider, new Set(ids));
+  }
+  const filteredSettled = settled.map((item) => {
+    if ("excludedSessionIds" in item && item.excludedSessionIds?.length) {
+      let set = excludedAcpSessionIdsByProvider.get(item.provider);
+      if (!set) {
+        set = new Set<string>();
+        excludedAcpSessionIdsByProvider.set(item.provider, set);
+      }
+      for (const id of item.excludedSessionIds) {
+        set.add(id);
+      }
+    }
+    const excluded = excludedAcpSessionIdsByProvider.get(item.provider);
+    if (!excluded || excluded.size === 0 || item.sessions.length === 0) {
+      return item;
+    }
+    return {
+      ...item,
+      sessions: item.sessions.filter((entry) => !excluded.has(entry.id))
+    };
+  });
+  const sessions = filteredSettled
     .flatMap((item) => item.sessions)
     .sort((a, b) => b.updatedAt - a.updatedAt);
-  const providers = settled.map((item) => ({
+  const providers = filteredSettled.map((item) => ({
     provider: item.provider,
     status: "failed" in item && item.failed ? "error" as const : item.warning ? "warning" as const : "ok" as const,
     sessionCount: sessions.filter((session) => session.provider === item.provider).length,
@@ -157,14 +183,9 @@ async function loadAllAgentSessionDetails(
       warnings: providers.flatMap((item) => item.warning ? [item.warning] : []),
       syncedAt
     },
-    excludedCodexAcpSessionIds: [...new Set([
-      ...knownCodexAcpSessionIds,
-      ...settled
-        .filter((item) => item.provider === "codex")
-        .flatMap((item) => item.excludedSessionIds ?? [])
-    ])],
+    excludedAcpSessionIdsByProvider,
     missingHomeProviders: new Set(
-      settled
+      filteredSettled
         .filter((item) => "missingHome" in item && item.missingHome)
         .map((item) => item.provider)
     )
@@ -247,7 +268,7 @@ async function performSync(options: AgentSessionSyncOptions): Promise<AgentSessi
   listCache.clear();
   await ensureExtensionCatalogSchema(options.dbPath);
   const snapshot = await loadCatalogSyncSnapshot(options.dbPath);
-  const { result, excludedCodexAcpSessionIds, missingHomeProviders } = await loadAllAgentSessionDetails(options, snapshot);
+  const { result, excludedAcpSessionIdsByProvider, missingHomeProviders } = await loadAllAgentSessionDetails(options, snapshot);
   const loaded = result.sessions as LoadedSession[];
   const stalePolicy = normalizeStalePolicy(options.stalePolicy);
   const syncStateStatements: string[] = [];
@@ -277,7 +298,7 @@ async function performSync(options: AgentSessionSyncOptions): Promise<AgentSessi
   if (syncStateStatements.length > 0) {
     await runSqliteTransaction(options.dbPath, syncStateStatements);
   }
-  await deleteCodexAcpCatalogDuplicates(options.dbPath, excludedCodexAcpSessionIds);
+  await deleteAcpCatalogDuplicates(options.dbPath, excludedAcpSessionIdsByProvider);
 
   // ACP chats: dual-index into catalog from panelHome/acp JSONL (messages stay file-backed).
   try {
@@ -445,24 +466,41 @@ function syncStateStatement(result: AgentSessionProviderSyncResult): string {
     ON CONFLICT(provider) DO UPDATE SET last_sync_at_ms=excluded.last_sync_at_ms`;
 }
 
-async function loadCodexAcpSessionIds(panelHome: string): Promise<Set<string>> {
+async function loadKnownAcpSessionIdsByProvider(
+  panelHome: string
+): Promise<Map<SyncableAgentProvider, Set<string>>> {
   const records = await loadAcpSessionRecords<AcpSessionStoreRecord>(panelHome);
-  return new Set(
-    records
-      .filter((record) => record.provider === "codex")
-      .map((record) => record.acpSessionId?.trim())
-      .filter((sessionId): sessionId is string => Boolean(sessionId))
-  );
+  const byProvider = new Map<SyncableAgentProvider, Set<string>>();
+  for (const record of records) {
+    const provider = record.provider as SyncableAgentProvider;
+    const sessionId = record.acpSessionId?.trim();
+    if (!SYNCABLE_PROVIDER_SET.has(provider) || !sessionId) {
+      continue;
+    }
+    let set = byProvider.get(provider);
+    if (!set) {
+      set = new Set<string>();
+      byProvider.set(provider, set);
+    }
+    set.add(sessionId);
+  }
+  return byProvider;
 }
 
-async function deleteCodexAcpCatalogDuplicates(dbPath: string, sessionIds: string[]): Promise<void> {
-  const uniqueIds = [...new Set(sessionIds.map((id) => id.trim()).filter(Boolean))];
-  if (uniqueIds.length === 0) return;
+async function deleteAcpCatalogDuplicates(
+  dbPath: string,
+  excludedByProvider: ReadonlyMap<SyncableAgentProvider, ReadonlySet<string>>
+): Promise<void> {
   const statements: string[] = [];
-  for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
-    const ids = uniqueIds.slice(i, i + BATCH_SIZE).map(sql).join(",");
-    statements.push(`DELETE FROM sessions WHERE provider='codex' AND agent_session_id IN (${ids})`);
+  for (const [provider, sessionIds] of excludedByProvider) {
+    const uniqueIds = [...new Set([...sessionIds].map((id) => id.trim()).filter(Boolean))];
+    if (uniqueIds.length === 0) continue;
+    for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
+      const ids = uniqueIds.slice(i, i + BATCH_SIZE).map(sql).join(",");
+      statements.push(`DELETE FROM sessions WHERE provider=${sql(provider)} AND agent_session_id IN (${ids})`);
+    }
   }
+  if (statements.length === 0) return;
   await runSqliteTransaction(dbPath, statements);
 }
 

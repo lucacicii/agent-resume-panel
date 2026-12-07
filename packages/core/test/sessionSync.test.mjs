@@ -712,3 +712,110 @@ test("Cursor cache validates transcript existence on move/delete and Grok invali
   );
   assert.equal(rows[0]?.transcript_kind, "unavailable");
 });
+
+test("syncAgentSessions deduplicates ACP sessions across omp, claude, pi, opencode, grok, agy, and prime", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agent-resume-acp-dedup-all-"));
+  const homes = {
+    codexHome: path.join(root, "codex"),
+    claudeHome: path.join(root, "claude"),
+    antigravityHome: path.join(root, "agy"),
+    grokHome: path.join(root, "grok"),
+    opencodeHome: path.join(root, "opencode"),
+    piHome: path.join(root, "pi"),
+    primeHome: path.join(root, "prime"),
+    ompHome: path.join(root, "omp"),
+    cursorHome: path.join(root, "cursor"),
+    cursorIdeUserDataHome: path.join(root, "cursor-ide"),
+    almaHome: path.join(root, "alma")
+  };
+
+  // OMP: 1 ACP-backed + 1 native CLI
+  await jsonl(path.join(homes.ompHome, "sessions", "omp-acp.jsonl"), [
+    { type: "session", id: "omp-acp-1", cwd: "/tmp/omp", timestamp: "2026-01-01T00:00:05Z" },
+    { type: "message", timestamp: "2026-01-01T00:00:06Z", message: { role: "user", content: "ACP OMP prompt" } }
+  ]);
+  await jsonl(path.join(homes.ompHome, "sessions", "omp-cli.jsonl"), [
+    { type: "session", id: "omp-cli-1", cwd: "/tmp/omp", timestamp: "2026-01-01T00:00:04Z" },
+    { type: "message", timestamp: "2026-01-01T00:00:04Z", message: { role: "user", content: "CLI OMP prompt" } }
+  ]);
+
+  // Claude: 1 ACP-backed + 1 native CLI
+  await jsonl(path.join(homes.claudeHome, "projects", "-tmp-cl", "claude-acp-1.jsonl"), [
+    { type: "user", sessionId: "claude-acp-1", cwd: "/tmp/cl", timestamp: "2026-01-01T00:00:05Z", message: { content: "ACP Claude" } }
+  ]);
+  await jsonl(path.join(homes.claudeHome, "projects", "-tmp-cl", "claude-cli-1.jsonl"), [
+    { type: "user", sessionId: "claude-cli-1", cwd: "/tmp/cl", timestamp: "2026-01-01T00:00:04Z", message: { content: "CLI Claude" } }
+  ]);
+
+  // Pi & Prime
+  await jsonl(path.join(homes.piHome, "sessions", "pi-acp.jsonl"), [
+    { type: "session", id: "pi-acp-1", cwd: "/tmp/pi", timestamp: "2026-01-01T00:00:05Z" },
+    { type: "message", timestamp: "2026-01-01T00:00:05Z", message: { role: "user", content: "ACP Pi" } }
+  ]);
+  await jsonl(path.join(homes.primeHome, "sessions", "prime-acp.jsonl"), [
+    { type: "session", id: "prime-acp-1", cwd: "/tmp/prime", timestamp: "2026-01-01T00:00:05Z" },
+    { type: "message", timestamp: "2026-01-01T00:00:05Z", message: { role: "user", content: "ACP Prime" } }
+  ]);
+
+  // OpenCode SQLite
+  await mkdir(homes.opencodeHome, { recursive: true });
+  sqlite(
+    path.join(homes.opencodeHome, "opencode.db"),
+    `CREATE TABLE session(id TEXT PRIMARY KEY, directory TEXT, title TEXT, time_updated INTEGER, time_archived INTEGER, model TEXT);
+     INSERT INTO session VALUES('oc-acp-1','/tmp/oc','ACP OC',5000,NULL,NULL);
+     INSERT INTO session VALUES('oc-cli-1','/tmp/oc','CLI OC',4000,NULL,NULL);`
+  );
+
+  // Grok
+  const grokAcpDir = path.join(homes.grokHome, "sessions", "g1", "grok-acp-1");
+  await mkdir(grokAcpDir, { recursive: true });
+  await writeFile(
+    path.join(grokAcpDir, "summary.json"),
+    JSON.stringify({ info: { id: "grok-acp-1", cwd: "/tmp/grok" }, generated_title: "ACP Grok", updated_at: "2026-01-01T00:00:05Z", num_chat_messages: 2 })
+  );
+
+  // Agy
+  await jsonl(path.join(homes.antigravityHome, "history.jsonl"), [
+    { conversationId: "agy-acp-1", display: "ACP Agy", workspace: "/tmp/agy", timestamp: 5000 }
+  ]);
+
+  const panelHome = path.join(root, "panel");
+  await jsonl(path.join(panelHome, "acp", "sessions.jsonl"), [
+    { id: "chat-omp", title: "OMP Chat", projectPath: "/tmp/omp", provider: "omp", acpSessionId: "omp-acp-1", createdAt: 1, updatedAt: 10, messageCount: 1 },
+    { id: "chat-claude", title: "Claude Chat", projectPath: "/tmp/cl", provider: "claude", acpSessionId: "claude-acp-1", createdAt: 1, updatedAt: 9, messageCount: 1 },
+    { id: "chat-pi", title: "Pi Chat", projectPath: "/tmp/pi", provider: "pi", acpSessionId: "pi-acp-1", createdAt: 1, updatedAt: 8, messageCount: 1 },
+    { id: "chat-prime", title: "Prime Chat", projectPath: "/tmp/prime", provider: "prime", acpSessionId: "prime-acp-1", createdAt: 1, updatedAt: 7, messageCount: 1 },
+    { id: "chat-oc", title: "OC Chat", projectPath: "/tmp/oc", provider: "opencode", acpSessionId: "oc-acp-1", createdAt: 1, updatedAt: 6, messageCount: 1 },
+    { id: "chat-grok", title: "Grok Chat", projectPath: "/tmp/grok", provider: "grok", acpSessionId: "grok-acp-1", createdAt: 1, updatedAt: 5, messageCount: 1 },
+    { id: "chat-agy", title: "Agy Chat", projectPath: "/tmp/agy", provider: "agy", acpSessionId: "agy-acp-1", createdAt: 1, updatedAt: 4, messageCount: 1 }
+  ]);
+
+  const options = buildSyncOptions({ panelHome, agentHomes: homes });
+  const first = await syncAgentSessions(options);
+  assert.deepEqual(
+    first.sessions.map((s) => `${s.provider}:${s.id}`).sort(),
+    ["claude:claude-cli-1", "omp:omp-cli-1", "opencode:oc-cli-1"]
+  );
+
+  // Pre-existing duplicate native rows in catalog.db must be purged on sync without touching provider='chat' rows.
+  sqlite(
+    options.dbPath,
+    `INSERT INTO sessions(provider,agent_session_id,title,project_path,updated_at_ms,archived,hidden)
+       VALUES('omp','omp-acp-1','Dup OMP','/tmp/omp',1,0,0),
+             ('claude','claude-acp-1','Dup Claude','/tmp/cl',1,0,0),
+             ('opencode','oc-acp-1','Dup OC','/tmp/oc',1,0,0);`
+  );
+  await syncAgentSessions(options);
+
+  const dupRows = await runSqliteJson(
+    options.dbPath,
+    "SELECT provider, agent_session_id FROM sessions WHERE (provider='omp' AND agent_session_id='omp-acp-1') OR (provider='claude' AND agent_session_id='claude-acp-1') OR (provider='opencode' AND agent_session_id='oc-acp-1');"
+  );
+  assert.equal(dupRows.length, 0);
+
+  const chatRows = await runSqliteJson(
+    options.dbPath,
+    "SELECT agent_session_id, acp_provider FROM sessions WHERE provider='chat' ORDER BY agent_session_id;"
+  );
+  assert.equal(chatRows.length, 7);
+});

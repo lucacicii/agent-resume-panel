@@ -2,6 +2,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { AcpChatManager } from "../acp/acpChatManager";
+import { panelHomeFromConfig } from "../acp/config";
+import { findAcpRecordByNativeSession, getAcpRecordByIdOrSessionId } from "../acp/store";
 import { resolveSessionById } from "../catalog/resolve";
 import { AgentProvider, AgentSession } from "../history";
 import { loadSessionPreview } from "../history/preview";
@@ -209,6 +211,23 @@ async function handleResume(): Promise<void> {
   const session = findActiveSession();
   if (!session) {
     return;
+  }
+
+  if (activeAcpChatManager) {
+    if (session.provider === "chat") {
+      const record = await getAcpRecordByIdOrSessionId(panelHomeFromConfig(), session.id);
+      if (record) {
+        activeAcpChatManager.open(record);
+      } else {
+        vscode.window.showWarningMessage(t("notification.acpChatNotFound"));
+      }
+      return;
+    }
+    const acpRecord = await findAcpRecordByNativeSession(panelHomeFromConfig(), session.provider, session.id);
+    if (acpRecord) {
+      activeAcpChatManager.open(acpRecord);
+      return;
+    }
   }
 
   await resumeSession(session, "vscode", activeContext);

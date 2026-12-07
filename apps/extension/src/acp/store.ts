@@ -10,6 +10,7 @@ import {
   deleteAcpSessionFromCatalog,
   ensureAcpStoreDirs,
   ensureExtensionCatalogSchema,
+  findAcpSessionRecordByNativeSession,
   getAcpSessionRecord,
   insertAcpSessionRecord,
   loadAcpSessionRecords,
@@ -54,6 +55,26 @@ export async function loadAcpRecords(panelHome: string): Promise<AcpSessionRecor
 
 export async function getAcpRecord(panelHome: string, id: string): Promise<AcpSessionRecord | undefined> {
   return getAcpSessionRecord<AcpSessionRecord>(panelHome, id);
+}
+
+export async function findAcpRecordByNativeSession(
+  panelHome: string,
+  provider: string,
+  nativeSessionId: string
+): Promise<AcpSessionRecord | undefined> {
+  return findAcpSessionRecordByNativeSession<AcpSessionRecord>(panelHome, provider, nativeSessionId);
+}
+
+export async function getAcpRecordByIdOrSessionId(
+  panelHome: string,
+  idOrSessionId: string
+): Promise<AcpSessionRecord | undefined> {
+  const key = idOrSessionId.trim();
+  if (!key) {
+    return undefined;
+  }
+  const records = await loadAcpRecords(panelHome);
+  return records.find((record) => record.id === key) ?? records.find((record) => record.acpSessionId?.trim() === key);
 }
 
 let lastSelfWriteMs = 0;

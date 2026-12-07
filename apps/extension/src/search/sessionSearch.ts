@@ -3,7 +3,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import type { SearchDocType } from "@agent-resume/core/extension";
 import { AcpChatManager } from "../acp/acpChatManager";
-import { getAcpRecord } from "../acp/store";
+import { findAcpRecordByNativeSession, getAcpRecord } from "../acp/store";
 import {
   archiveSessionsInCatalog,
   CatalogProjectGroupSummary,
@@ -180,6 +180,12 @@ function attachSearchPanel(
         await handleOpenAcpMessage(context, tree, searchPanel!.webview, acpChatManager, message.id);
         return;
       }
+      const homes = loadRenameHomes();
+      const acpRecord = await findAcpRecordByNativeSession(homes.panelHome, message.provider, message.id);
+      if (acpRecord) {
+        acpChatManager.open(acpRecord);
+        return;
+      }
       const session = await findSession(tree, message.provider, message.id);
       if (session) {
         openSessionResume(session, context);
@@ -205,6 +211,12 @@ function attachSearchPanel(
     if (message.type === "previewResume" && message.provider && message.id) {
       if (message.provider === "chat") {
         await handleOpenAcpMessage(context, tree, searchPanel!.webview, acpChatManager, message.id);
+        return;
+      }
+      const homes = loadRenameHomes();
+      const acpRecord = await findAcpRecordByNativeSession(homes.panelHome, message.provider, message.id);
+      if (acpRecord) {
+        acpChatManager.open(acpRecord);
         return;
       }
       const session = await findSession(tree, message.provider, message.id);

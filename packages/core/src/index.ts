@@ -129,6 +129,7 @@ export {
   ensureAcpStoreDirs,
   loadAcpSessionRecords,
   getAcpSessionRecord,
+  findAcpSessionRecordByNativeSession,
   insertAcpSessionRecord,
   updateAcpSessionRecord,
   deleteAcpSessionRecord,

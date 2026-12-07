@@ -207,3 +207,29 @@ test("detectTerminalProvider and extractSessionIdFromTerminal normalize grok / g
     assert.deepEqual(extractSessionIdFromTerminal(term), { provider: "grok", id: "gb-sess-7" });
   }
 });
+
+test("matchSessionToHerdr never matches Herdr-hosted arp-acp terminals as CLI sessions", () => {
+  const acpTermByArgv = makeTerminal({
+    address: "t153",
+    cwd: "/tmp/proj",
+    title: "OMP · Review task",
+    argv: ["node", "/ext/out/arp-acp.cjs", "--chat-id", "chat-1", "--provider", "omp"],
+    labels: { "alma.session": "omp:id:omp-sess-1" },
+    status: { state: "done", app: "omp" }
+  });
+  const acpTermByLabel = makeTerminal({
+    address: "t154",
+    cwd: "/tmp/proj",
+    title: "OMP · Review task",
+    labels: { "arp.acp.chat_id": "chat-2", "alma.session": "omp:id:omp-sess-1" },
+    status: { state: "done", app: "omp" }
+  });
+
+  const match = matchSessionToHerdr(
+    { provider: "omp", id: "omp-sess-1", title: "Review task", projectPath: "/tmp/proj" },
+    [acpTermByArgv, acpTermByLabel],
+    new Map(),
+    new Map()
+  );
+  assert.equal(match, undefined);
+});

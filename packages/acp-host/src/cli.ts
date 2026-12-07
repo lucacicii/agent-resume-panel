@@ -166,7 +166,8 @@ async function main(): Promise<void> {
     title: args.title,
     launchConfig: args.launchConfig,
     autoApprovePermissions: args.autoApprove,
-    socketPath: resolvedSocketPath
+    socketPath: resolvedSocketPath,
+    useHc: true
   });
 
   let server: AcpHostUdsServer | undefined;

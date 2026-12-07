@@ -103,6 +103,9 @@ export class AcpAgentConnection {
       this.options.projectPath
     );
     const env = preparedLaunch.env;
+    if (!launch.env || !Object.prototype.hasOwnProperty.call(launch.env, "HC_TERMINAL_ID")) {
+      delete env.HC_TERMINAL_ID;
+    }
     const args = preparedLaunch.args;
     if (!spawnSpec.resolved && !path.isAbsolute(command) && !command.includes(path.sep)) {
       throw new Error(

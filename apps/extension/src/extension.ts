@@ -11,7 +11,13 @@ import {
 import { AcpChatManager, refreshAcpChatPanels } from "./acp/acpChatManager";
 import { AcpChatTreeProvider } from "./acp/acpChatTree";
 import { createAcpChatSession, panelHomeFromConfig, pickAcpAgentProvider } from "./acp/newSession";
-import { acpStoreSelfWriteRemainingMs, getAcpRecord, loadAcpRecords } from "./acp/store";
+import {
+  acpStoreSelfWriteRemainingMs,
+  findAcpRecordByNativeSession,
+  getAcpRecord,
+  getAcpRecordByIdOrSessionId,
+  loadAcpRecords
+} from "./acp/store";
 import { AcpAgentProvider, AcpSessionRecord } from "./acp/types";
 import {
   archiveProjectInCatalog,
@@ -654,7 +660,8 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
           context,
           tree,
           () => buildHistoryLoadOptions(vscode.workspace.getConfiguration("agentResume")),
-          () => refresh(tree, false)
+          () => refresh(tree, false),
+          acpChatManager
         );
       }
     }),
@@ -729,8 +736,12 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       statusBarMonitor.showQuickPick()
     ),
     vscode.commands.registerCommand("agentResume.openSessionManager", () =>
-      openSessionManagerPanel(context, tree, () => buildHistoryLoadOptions(vscode.workspace.getConfiguration("agentResume")), () =>
-        refresh(tree, false)
+      openSessionManagerPanel(
+        context,
+        tree,
+        () => buildHistoryLoadOptions(vscode.workspace.getConfiguration("agentResume")),
+        () => refresh(tree, false),
+        acpChatManager
       )
     ),
     ...menuCommand("agentResume.setSessionGtdStatus", (nodeOrSession?: unknown) =>
@@ -773,7 +784,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     ...menuCommand("agentResume.openSession", (nodeOrSession?: unknown) => {
       const session = resolveSession(tree, nodeOrSession);
       if (session) {
-        void openResolvedSession(session, context);
+        void openResolvedSession(session, context, acpChatManager);
       }
     }),
     vscode.commands.registerCommand("agentResume.openAcpChat", (nodeOrRecord?: unknown) => {
@@ -1670,8 +1681,18 @@ async function resolveSessionFromArgument(tree: SessionTreeProvider, value: unkn
   return resolveSessionById(tree, provider, id);
 }
 
-async function openResolvedSession(session: AgentSession, context: vscode.ExtensionContext | undefined): Promise<void> {
+async function openResolvedSession(
+  session: AgentSession,
+  context: vscode.ExtensionContext | undefined,
+  acpChatManager: AcpChatManager
+): Promise<void> {
   if (session.provider === "chat") {
+    await openAcpChatById(session.id, acpChatManager);
+    return;
+  }
+  const acpRecord = await findAcpRecordByNativeSession(panelHomeFromConfig(), session.provider, session.id);
+  if (acpRecord) {
+    acpChatManager.open(acpRecord);
     return;
   }
   openSessionResume(session, context);
@@ -1690,7 +1711,7 @@ async function openAcpChat(
 }
 
 async function openAcpChatById(chatId: string, acpChatManager: AcpChatManager): Promise<void> {
-  const record = await getAcpRecord(panelHomeFromConfig(), chatId);
+  const record = await getAcpRecordByIdOrSessionId(panelHomeFromConfig(), chatId);
   if (!record) {
     vscode.window.showWarningMessage(t("notification.acpChatNotFound"));
     return;

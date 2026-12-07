@@ -63,6 +63,23 @@ export async function getAcpSessionRecord<T extends AcpSessionStoreRecord>(
   return records.find((record) => record.id === id);
 }
 
+/** Find the most recently updated ACP record backed by a native adapter session ID. */
+export async function findAcpSessionRecordByNativeSession<T extends AcpSessionStoreRecord>(
+  panelHome: string,
+  provider: string,
+  nativeSessionId: string
+): Promise<T | undefined> {
+  const normalizedProvider = provider.trim();
+  const normalizedSessionId = nativeSessionId.trim();
+  if (!normalizedProvider || !normalizedSessionId) {
+    return undefined;
+  }
+  const records = await loadAcpSessionRecords<T>(panelHome);
+  return records.find(
+    (record) => record.provider === normalizedProvider && record.acpSessionId?.trim() === normalizedSessionId
+  );
+}
+
 export async function insertAcpSessionRecord<T extends AcpSessionStoreRecord>(
   panelHome: string,
   record: T

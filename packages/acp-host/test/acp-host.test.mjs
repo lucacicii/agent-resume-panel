@@ -1120,3 +1120,56 @@ rl.on("line", (line) => {
     await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test("AcpSessionHost defaults useHc to false and AcpAgentConnection strips HC_TERMINAL_ID from child adapter env", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arp-acp-hc-isolate-"));
+  const prevHc = process.env.HC_TERMINAL_ID;
+  process.env.HC_TERMINAL_ID = "parent-hc-term-1";
+
+  const agentPath = await writeFakeAgent(
+    tmp,
+    `
+import * as readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: msg.params.protocolVersion, agentCapabilities: {} } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "hc-iso-sess" } });
+  } else if (msg.method === "session/prompt") {
+    const val = process.env.HC_TERMINAL_ID ?? "UNSET";
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "hc-iso-sess", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "HC=" + val } } }
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`
+  );
+
+  const host = new AcpSessionHost({
+    panelHome: tmp,
+    chatId: "hc-iso-chat",
+    provider: "omp",
+    projectPath: tmp,
+    launchConfig: { command: process.execPath, args: [agentPath] }
+  });
+  try {
+    await host.start();
+    assert.equal(host.getSnapshot().terminalAddress, undefined);
+    await host.sendMessage("check env");
+    const lastAssistant = [...host.getSnapshot().messages].reverse().find((m) => m.role === "assistant");
+    assert.equal(lastAssistant?.text, "HC=UNSET");
+  } finally {
+    host.dispose();
+    if (prevHc !== undefined) process.env.HC_TERMINAL_ID = prevHc;
+    else delete process.env.HC_TERMINAL_ID;
+    await new Promise((r) => setTimeout(r, 40));
+    await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
