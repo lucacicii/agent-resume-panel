@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { AgentProvider } from "../../history";
-import { launchCommandInHerdr, shouldUseHerdrForHandoff } from "../../terminal/herdrTerminal";
+import { ensureHerdrForHandoff, launchCommandInHerdr } from "../../terminal/herdrTerminal";
 import { HandoffDeliverer } from "./types";
 import { writeHandoffFile } from "./handoffFileWriter";
 import { buildHandoffCliLaunchCommand } from "./cliLaunch";
@@ -31,7 +31,7 @@ export const cliHandoffDeliverer: HandoffDeliverer = {
     );
 
     const terminalName = `Handoff → ${providerLabel(provider)}`;
-    if (shouldUseHerdrForHandoff()) {
+    if (await ensureHerdrForHandoff()) {
       const launched = await launchCommandInHerdr({
         cwd: input.projectPath,
         command: launchCommand,

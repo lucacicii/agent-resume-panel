@@ -11,10 +11,10 @@ import { buildNewSessionCommand, buildResumeCommand } from "./commandBuilder";
 import { openAlmaThread, openNewAlmaSession } from "./almaApp";
 import { openCodexAppSession } from "./codexApp";
 import {
+  ensureNewSessionInHerdr,
   launchCommandInHerdr,
   openHerdrResume,
-  shouldAutoResumeInHerdr,
-  shouldStartNewSessionInHerdr
+  shouldAutoResumeInHerdr
 } from "./herdrTerminal";
 
 export { buildNewSessionCommand, buildResumeCommand };
@@ -88,26 +88,24 @@ export function openNewSessionTerminal(provider: AgentProvider, projectPath: str
     return;
   }
   const command = buildNewSessionCommand(provider, projectPath);
-  if (shouldStartNewSessionInHerdr(projectPath)) {
-    void launchCommandInHerdr({
-      cwd: projectPath,
-      command,
-      name: `${provider}-new`,
-      labels: projectPath ? { workspace: projectPath } : undefined
-    })
-      .then((launched) => {
-        if (!launched) {
-          openFallbackNewSessionTerminal(provider, projectPath, command, context);
+  void (async () => {
+    try {
+      if (await ensureNewSessionInHerdr(projectPath)) {
+        const launched = await launchCommandInHerdr({
+          cwd: projectPath,
+          command,
+          name: `${provider}-new`,
+          labels: projectPath ? { workspace: projectPath } : undefined
+        });
+        if (launched) {
+          return;
         }
-      })
-      .catch((error) => {
-        console.error("[agent-resume-panel] Failed to launch new session in Herdr, falling back:", error);
-        openFallbackNewSessionTerminal(provider, projectPath, command, context);
-      });
-    return;
-  }
-
-  openFallbackNewSessionTerminal(provider, projectPath, command, context);
+      }
+    } catch (error) {
+      console.error("[agent-resume-panel] Failed to launch new session in Herdr, falling back:", error);
+    }
+    openFallbackNewSessionTerminal(provider, projectPath, command, context);
+  })();
 }
 
 function openFallbackNewSessionTerminal(

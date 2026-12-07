@@ -2,8 +2,8 @@
   "name": "agent-resume-panel",
   "displayName": "Agent Resume Panel",
   "publisher": "wuzhengzhe",
-  "description": "Local-first AI agent session history, ACP Chat, GTD, Markdown notes & Local MCP server for Claude Code, Codex, Antigravity, Cursor, OpenCode, OMP, Pi, Prime, Grok & Alma in VS Code — search, preview, auto-rename, summarize, and resume sessions.",
-  "version": "2.33.1",
+  "description": "Local-first AI agent session history, ACP Chat, GTD, Markdown notes & Local MCP server for Claude Code, Codex, Antigravity, Cursor, OpenCode, OMP, Pi, Prime, Grok, Alma & Herdr in VS Code — search, preview, auto-rename, summarize, and resume sessions. Pairs with Herdr Core Bridge for live agent terminals.",
+  "version": "2.34.0",
   "icon": "resources/icon.png",
   "private": true,
   "author": "lucacicii",
@@ -52,13 +52,13 @@
     "gtd",
     "markdown",
     "notes",
-    "search",
     "llm",
     "summarize",
-    "rename",
-    "sidebar",
     "terminal",
+    "agent terminal",
     "herdr",
+    "herdr core",
+    "herdr bridge",
     "vscodium"
   ],
   "activationEvents": [
@@ -457,6 +457,11 @@
           "default": true,
           "description": "Detect and track local herdr-core (hc) terminals and display live Herdr badges on matching sessions."
         },
+        "agentResume.herdrAutoStartDaemon": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically start the local herdr-core (hc) daemon when hc is installed and the default socket is not running."
+        },
         "agentResume.autoResumeHerdrSessions": {
           "type": "boolean",
           "default": true,
@@ -490,7 +495,7 @@
             "never"
           ],
           "default": "auto",
-          "description": "Whether New Session commands start inside Herdr: auto (start in Herdr when local herdr-core is running, auto-creating a Space if needed), always, or never."
+          "description": "Whether New Session commands start inside Herdr: auto (start in Herdr when local herdr-core is installed or running, auto-creating a Space if needed), always, or never."
         },
         "agentResume.showArchivedCodex": {
           "type": "boolean",
@@ -1036,6 +1041,16 @@
       {
         "command": "agentResume.openInGhostty",
         "title": "Open in Ghostty",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.startHerdrDaemon",
+        "title": "Start herdr-core Daemon",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.installHerdrCore",
+        "title": "Install herdr-core (hc)",
         "category": "Agent Resume"
       },
       {

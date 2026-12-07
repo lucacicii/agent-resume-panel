@@ -37,3 +37,4 @@ npm-debug.log*
 # IDE local config
 .idea/
 .cursor/
+.alma-snapshots
