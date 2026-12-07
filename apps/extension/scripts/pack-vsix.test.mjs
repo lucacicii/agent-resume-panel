@@ -45,6 +45,12 @@ try {
     assert.ok(fs.existsSync(dependencyPath), `VSIX must contain runtime dependency ${dependency}`);
   }
 
+  for (const vendorFile of ["mermaid.min.js", "chart.umd.min.js", "panzoom.min.js"]) {
+    const vendorPath = path.join(extRoot, "vendor", vendorFile);
+    assert.ok(fs.existsSync(vendorPath), `VSIX must contain vendor/${vendorFile}`);
+    assert.ok(fs.statSync(vendorPath).size > 0, `VSIX vendor/${vendorFile} must not be empty`);
+  }
+
   for (const metadata of ["pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpm-workspace-state-v1.json", ".npmrc"]) {
     assert.equal(fs.existsSync(path.join(extRoot, metadata)), false, `VSIX must exclude ${metadata}`);
   }

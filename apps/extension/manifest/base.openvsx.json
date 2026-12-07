@@ -142,12 +142,15 @@
     "i18n:check:translations": "node scripts/check-i18n-translations.mjs"
   },
   "devDependencies": {
+    "@panzoom/panzoom": "^4.6.2",
     "@types/node": "^24.13.1",
     "@types/vscode": "1.92.0",
     "@vscode/vsce": "^3.2.0",
+    "chart.js": "^4.6.3",
+    "esbuild": "^0.28.2",
+    "mermaid": "^12.4.1",
     "ovsx": "1.0.2",
-    "typescript": "^5.9.3",
-    "esbuild": "^0.28.2"
+    "typescript": "^5.9.3"
   },
   "dependencies": {
     "@agent-resume/acp-host": "workspace:*",

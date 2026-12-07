@@ -59,6 +59,9 @@ interface WebviewSendPayload {
   line?: number;
   endLine?: number;
   column?: number;
+  filename?: string;
+  encoding?: "utf8" | "base64";
+  data?: string;
 }
 
 interface AcpPanelHostBridge {
@@ -129,6 +132,7 @@ export class AcpChatPanel {
     const localResourceRoots = [
       vscode.Uri.joinPath(context.extensionUri, "media"),
       vscode.Uri.joinPath(context.extensionUri, "resources"),
+      vscode.Uri.joinPath(context.extensionUri, "vendor"),
       vscode.Uri.joinPath(context.extensionUri, "node_modules", "marked"),
       vscode.Uri.joinPath(context.extensionUri, "node_modules", "dompurify"),
       vscode.Uri.file(path.join(this.panelHome, "acp", "attachments"))
@@ -466,7 +470,49 @@ export class AcpChatPanel {
           await vscode.env.clipboard.writeText(message.text);
         }
         return;
+      case "saveArtifact":
+        if (typeof message.data === "string" && message.data.length > 0) {
+          await this.saveArtifactFile(message.filename, message.data, message.encoding);
+        }
+        return;
     }
+  }
+
+  private async saveArtifactFile(
+    rawFilename: string | undefined,
+    data: string,
+    encoding: "utf8" | "base64" = "utf8"
+  ): Promise<void> {
+    const safeName = (rawFilename || "artifact.svg")
+      .replace(/[\\/:*?"<>|\r\n]+/g, "-")
+      .replace(/^\.+/, "")
+      .trim() || "artifact.svg";
+    const ext = path.extname(safeName).replace(/^\./, "").toLowerCase();
+    const baseDir =
+      (this.record.projectPath && isExistingDirectory(this.record.projectPath)
+        ? this.record.projectPath
+        : vscode.workspace.workspaceFolders?.[0]?.uri.fsPath) || os.homedir();
+    const defaultUri = vscode.Uri.file(path.join(baseDir, safeName));
+    const filters: Record<string, string[]> =
+      ext === "png"
+        ? { PNG: ["png"] }
+        : ext === "svg"
+          ? { SVG: ["svg"] }
+          : ext === "json"
+            ? { JSON: ["json"] }
+            : ext === "mmd"
+              ? { Mermaid: ["mmd"] }
+              : { Files: [ext || "txt"] };
+
+    const target = await vscode.window.showSaveDialog({
+      defaultUri,
+      filters
+    });
+    if (!target) {
+      return;
+    }
+    const content = encoding === "base64" ? Buffer.from(data, "base64") : Buffer.from(data, "utf8");
+    await fs.promises.writeFile(target.fsPath, content);
   }
 
   private async openFileReference(
@@ -1014,6 +1060,18 @@ export class AcpChatPanel {
     const purifyUri = this.panel.webview.asWebviewUri(
       vscode.Uri.joinPath(this.context.extensionUri, "node_modules", "dompurify", "dist", "purify.min.js")
     );
+    const mermaidUri = this.panel.webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, "vendor", "mermaid.min.js")
+    );
+    const chartUri = this.panel.webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, "vendor", "chart.umd.min.js")
+    );
+    const panzoomUri = this.panel.webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, "vendor", "panzoom.min.js")
+    );
+    const artifactsScriptUri = this.panel.webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, "media", "acpArtifacts.js")
+    );
     const scriptUri = this.panel.webview.asWebviewUri(
       vscode.Uri.joinPath(this.context.extensionUri, "media", "acpChat.js")
     );
@@ -1037,62 +1095,98 @@ export class AcpChatPanel {
   <title>ACP Chat</title>
 </head>
 <body class="chat-shell">
-  <header id="header">
-    <div class="header-main">
-      <img id="header-icon" class="header-icon" alt="" hidden>
-      <div class="header-text">
-        <div class="header-title-row">
-          <div id="header-title">ACP Chat</div>
-          <span id="status-pill" class="status-pill connecting">
-            <span id="status-dot" class="status-dot connecting" aria-hidden="true"></span>
-            <span id="status-label">connecting</span>
-          </span>
+  <div id="chat-workspace" class="chat-workspace">
+    <div class="chat-pane">
+      <header id="header">
+        <div class="header-main">
+          <img id="header-icon" class="header-icon" alt="" hidden>
+          <div class="header-text">
+            <div class="header-title-row">
+              <div id="header-title">ACP Chat</div>
+              <span id="status-pill" class="status-pill connecting">
+                <span id="status-dot" class="status-dot connecting" aria-hidden="true"></span>
+                <span id="status-label">connecting</span>
+              </span>
+            </div>
+            <div id="header-meta"></div>
+          </div>
         </div>
-        <div id="header-meta"></div>
-      </div>
-    </div>
-    <div class="header-actions">
-      <span id="header-usage" class="header-usage" hidden></span>
-      <button id="reconnect" class="icon-btn" type="button" title="Reconnect" aria-label="Reconnect">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 2v4h-4l1.45-1.45A4.5 4.5 0 1 0 12.4 9.5h1.53A6 6 0 1 1 12 3.5L13.5 2z"/></svg>
+        <div class="header-actions">
+          <span id="header-usage" class="header-usage" hidden></span>
+          <button id="reconnect" class="icon-btn" type="button" title="Reconnect" aria-label="Reconnect">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 2v4h-4l1.45-1.45A4.5 4.5 0 1 0 12.4 9.5h1.53A6 6 0 1 1 12 3.5L13.5 2z"/></svg>
+          </button>
+        </div>
+      </header>
+      <main id="messages" class="chat-messages">
+        <div id="empty-state" class="empty-state" hidden></div>
+        <div id="messages-inner" class="chat-thread"></div>
+      </main>
+      <button id="scroll-bottom" class="scroll-bottom-btn" type="button" hidden title="Scroll to bottom" aria-label="Scroll to bottom">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.2 2.8 7l1.06-1.06L7.25 9.33V2h1.5v7.33l3.39-3.39L13.2 7 8 12.2z"/></svg>
       </button>
-    </div>
-  </header>
-  <main id="messages" class="chat-messages">
-    <div id="empty-state" class="empty-state" hidden></div>
-    <div id="messages-inner" class="chat-thread"></div>
-  </main>
-  <button id="scroll-bottom" class="scroll-bottom-btn" type="button" hidden title="Scroll to bottom" aria-label="Scroll to bottom">
-    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.2 2.8 7l1.06-1.06L7.25 9.33V2h1.5v7.33l3.39-3.39L13.2 7 8 12.2z"/></svg>
-  </button>
-  <footer id="composer" class="composer-wrap">
-    <div id="composer-card" class="composer-card">
-      <div id="slash-menu" class="slash-menu" hidden role="listbox"></div>
-      <div id="pending-images" class="pending-images" hidden></div>
-      <textarea id="input" rows="1" placeholder="Message the agent…" aria-label="Message"></textarea>
-      <div class="composer-toolbar">
-        <div class="composer-controls">
-          <button id="attach" type="button" class="toolbar-icon-btn" hidden title="Attach image" aria-label="Attach image">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6v11.5a4 4 0 0 1-8 0V5a2.5 2.5 0 0 1 5 0v10.5a1 1 0 0 1-2 0V6h-1.5v9.5a2.5 2.5 0 0 0 5 0V5a4 4 0 0 0-8 0v12.5a5.5 5.5 0 0 0 11 0V6z"/></svg>
-          </button>
-          <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
-          <button id="slash-trigger" type="button" class="toolbar-icon-btn" hidden title="Slash commands" aria-label="Slash commands">/</button>
-          <div id="config-controls" class="config-controls"></div>
+      <footer id="composer" class="composer-wrap">
+        <div id="composer-card" class="composer-card">
+          <div id="slash-menu" class="slash-menu" hidden role="listbox"></div>
+          <div id="pending-images" class="pending-images" hidden></div>
+          <textarea id="input" rows="1" placeholder="Message the agent…" aria-label="Message"></textarea>
+          <div class="composer-toolbar">
+            <div class="composer-controls">
+              <button id="attach" type="button" class="toolbar-icon-btn" hidden title="Attach image" aria-label="Attach image">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6v11.5a4 4 0 0 1-8 0V5a2.5 2.5 0 0 1 5 0v10.5a1 1 0 0 1-2 0V6h-1.5v9.5a2.5 2.5 0 0 0 5 0V5a4 4 0 0 0-8 0v12.5a5.5 5.5 0 0 0 11 0V6z"/></svg>
+              </button>
+              <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+              <button id="slash-trigger" type="button" class="toolbar-icon-btn" hidden title="Slash commands" aria-label="Slash commands">/</button>
+              <div id="config-controls" class="config-controls"></div>
+            </div>
+            <div class="composer-actions">
+              <button id="send-stop" type="button" class="send-stop-btn" aria-label="Send" title="Send">
+                <svg class="icon-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+                <svg class="icon-stop" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>
+              </button>
+            </div>
+          </div>
         </div>
-        <div class="composer-actions">
-          <button id="send-stop" type="button" class="send-stop-btn" aria-label="Send" title="Send">
-            <svg class="icon-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2z"/></svg>
-            <svg class="icon-stop" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>
-          </button>
+      </footer>
+    </div>
+    <div id="artifact-resizer" class="artifact-resizer" hidden role="separator" aria-orientation="vertical"></div>
+    <aside id="artifact-drawer" class="artifact-drawer" hidden aria-label="Artifact preview">
+      <div class="artifact-drawer-header">
+        <div class="artifact-drawer-title-wrap">
+          <span id="artifact-drawer-badge" class="artifact-type-badge"></span>
+          <select id="artifact-select" class="artifact-select" aria-label="Select artifact"></select>
+        </div>
+        <div class="artifact-drawer-controls">
+          <div class="artifact-mode-group" role="group">
+            <button id="artifact-mode-preview" type="button" class="artifact-btn active" data-mode="preview">Preview</button>
+            <button id="artifact-mode-source" type="button" class="artifact-btn" data-mode="source">Source</button>
+          </div>
+          <div id="artifact-zoom-group" class="artifact-zoom-group">
+            <button id="artifact-zoom-out" type="button" class="artifact-btn" title="Zoom out">−</button>
+            <button id="artifact-zoom-reset" type="button" class="artifact-btn" title="Reset zoom">100%</button>
+            <button id="artifact-zoom-in" type="button" class="artifact-btn" title="Zoom in">+</button>
+          </div>
+          <button id="artifact-copy" type="button" class="artifact-btn">Copy</button>
+          <button id="artifact-export-svg" type="button" class="artifact-btn" hidden>SVG</button>
+          <button id="artifact-export-png" type="button" class="artifact-btn">PNG</button>
+          <button id="artifact-close" type="button" class="artifact-btn artifact-close-btn" title="Close" aria-label="Close">×</button>
         </div>
       </div>
-    </div>
-  </footer>
+      <div class="artifact-drawer-body">
+        <div id="artifact-stage" class="artifact-stage"></div>
+        <pre id="artifact-source" class="artifact-source" hidden><code id="artifact-source-code"></code></pre>
+      </div>
+    </aside>
+  </div>
   <div id="image-lightbox" class="image-lightbox" hidden role="dialog" aria-modal="true">
     <img id="image-lightbox-img" alt="">
   </div>
   <script nonce="${nonce}" src="${markedUri}"></script>
   <script nonce="${nonce}" src="${purifyUri}"></script>
+  <script nonce="${nonce}" src="${mermaidUri}"></script>
+  <script nonce="${nonce}" src="${chartUri}"></script>
+  <script nonce="${nonce}" src="${panzoomUri}"></script>
+  <script nonce="${nonce}" src="${artifactsScriptUri}"></script>
   <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;

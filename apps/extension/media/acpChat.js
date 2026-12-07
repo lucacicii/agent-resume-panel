@@ -362,10 +362,27 @@
     }
   }
 
-  function enhanceCodeBlocks(container) {
+  function enhanceCodeBlocks(container, messageId) {
+    if (messageId) {
+      window.AcpArtifacts?.clearMessageArtifacts(messageId);
+    }
     const pres = container.querySelectorAll("pre");
     for (const pre of pres) {
-      if (pre.parentElement?.classList.contains("code-block-wrap")) {
+      if (
+        pre.parentElement?.classList.contains("code-block-wrap") ||
+        pre.parentElement?.classList.contains("artifact-card")
+      ) {
+        continue;
+      }
+      if (
+        window.AcpArtifacts &&
+        window.AcpArtifacts.tryEnhancePre(pre, {
+          messageId,
+          uiStrings,
+          copyWithFeedback,
+          postMessage: (msg) => vscode.postMessage(msg)
+        })
+      ) {
         continue;
       }
       const codeEl = pre.querySelector("code");
@@ -720,7 +737,7 @@
     if (html != null) {
       textEl.innerHTML = html;
       textEl.classList.add("markdown-body");
-      enhanceCodeBlocks(textEl);
+      enhanceCodeBlocks(textEl, message.id);
       enhanceFileReferences(textEl);
     } else {
       textEl.textContent = text;
@@ -1841,6 +1858,7 @@
       case "init":
         if (message.init?.uiStrings) {
           uiStrings = message.init.uiStrings;
+          window.AcpArtifacts?.setUiStrings(uiStrings);
         }
         if (Array.isArray(message.init?.commands)) {
           availableCommands = message.init.commands;
@@ -1862,6 +1880,7 @@
         }
         teardownHistoryLoader();
         resetStreamView();
+        window.AcpArtifacts?.resetSessionArtifacts();
         messagesInner.replaceChildren();
         rowById.clear();
         clearStreamingRow();

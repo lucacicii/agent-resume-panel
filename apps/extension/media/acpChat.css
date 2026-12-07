@@ -1402,3 +1402,305 @@ body.chat-shell {
   border-radius: 8px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
 }
+
+/* Workspace split + Artifact drawer */
+.chat-workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+.chat-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 280px;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+.artifact-resizer {
+  width: 4px;
+  cursor: col-resize;
+  background: transparent;
+  border-left: 1px solid var(--acp-border);
+  flex-shrink: 0;
+  transition: background 120ms ease;
+}
+
+.artifact-resizer:hover,
+body.artifact-resizing .artifact-resizer {
+  background: var(--vscode-focusBorder, #007fd4);
+}
+
+.artifact-resizer[hidden],
+.artifact-drawer[hidden] {
+  display: none;
+}
+
+body.artifact-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+
+.artifact-drawer {
+  width: 46%;
+  min-width: 280px;
+  max-width: 75%;
+  display: flex;
+  flex-direction: column;
+  background: var(--acp-surface);
+  flex-shrink: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.artifact-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--acp-border);
+  background: var(--acp-surface-subtle);
+  flex-wrap: wrap;
+}
+
+.artifact-drawer-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.artifact-select {
+  min-width: 0;
+  max-width: 220px;
+  background: var(--vscode-dropdown-background, var(--vscode-input-background));
+  color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+  border: 1px solid var(--acp-border);
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.artifact-drawer-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.artifact-mode-group,
+.artifact-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.artifact-drawer-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.artifact-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  cursor: grab;
+  background-image: radial-gradient(color-mix(in srgb, var(--vscode-foreground) 12%, transparent) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+.artifact-stage:active {
+  cursor: grabbing;
+}
+
+.artifact-stage[hidden],
+.artifact-source[hidden] {
+  display: none;
+}
+
+.artifact-stage-inner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
+
+.artifact-stage-inner svg {
+  max-width: 100%;
+  max-height: 100%;
+  height: auto;
+}
+
+.artifact-source {
+  flex: 1;
+  margin: 0;
+  padding: 14px;
+  overflow: auto;
+  background: var(--vscode-textCodeBlock-background, var(--acp-surface-subtle));
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+/* Inline Artifact Card */
+.artifact-card {
+  margin: 10px 0;
+  border: 1px solid var(--acp-border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--acp-surface);
+}
+
+.artifact-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--acp-surface-subtle);
+  border-bottom: 1px solid var(--acp-border);
+  flex-wrap: wrap;
+}
+
+.artifact-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.artifact-type-badge {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 18%, transparent);
+  color: var(--vscode-charts-blue, var(--vscode-foreground));
+  border: 1px solid color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 35%, transparent);
+  flex-shrink: 0;
+}
+
+.artifact-card-title {
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.artifact-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.artifact-btn {
+  appearance: none;
+  border: 1px solid var(--acp-border);
+  background: transparent;
+  color: var(--vscode-foreground);
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+  line-height: 1.5;
+}
+
+.artifact-btn:hover {
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.16));
+}
+
+.artifact-btn.active {
+  background: color-mix(in srgb, var(--vscode-button-background) 22%, transparent);
+  border-color: var(--vscode-focusBorder, var(--acp-border));
+}
+
+.artifact-btn.copied {
+  color: var(--vscode-charts-green, #89d185);
+}
+
+.artifact-close-btn {
+  font-size: 14px;
+  padding: 0 7px;
+}
+
+.artifact-preview {
+  padding: 14px;
+  overflow-x: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 80px;
+}
+
+.artifact-preview[hidden] {
+  display: none;
+}
+
+.artifact-preview svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+.artifact-chart-canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: 280px;
+}
+
+.artifact-chart-canvas-wrap.drawer {
+  height: 100%;
+  min-height: 320px;
+}
+
+.artifact-source-inline {
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  border-top: 1px solid var(--acp-border) !important;
+}
+
+.artifact-error {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--vscode-errorForeground, #f48771);
+  background: color-mix(in srgb, var(--vscode-errorForeground, #f48771) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--vscode-errorForeground, #f48771) 35%, transparent);
+}
+
+@media (max-width: 760px) {
+  .artifact-resizer {
+    display: none !important;
+  }
+  .artifact-drawer {
+    position: fixed;
+    inset: 0;
+    width: 100% !important;
+    max-width: 100%;
+    z-index: 80;
+  }
+}

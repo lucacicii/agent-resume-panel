@@ -95,6 +95,20 @@ if (path.resolve(outfile) === path.join(extRoot, "out", "extension.js")) {
   if (!sourcemap) {
     fs.rmSync(`${outfile}.map`, { force: true });
   }
+  const vendorDir = path.join(extRoot, "vendor");
+  fs.mkdirSync(vendorDir, { recursive: true });
+  const vendorBundles = [
+    ["mermaid/dist/mermaid.min.js", "mermaid.min.js"],
+    ["chart.js/dist/chart.umd.min.js", "chart.umd.min.js"],
+    ["@panzoom/panzoom/dist/panzoom.min.js", "panzoom.min.js"]
+  ];
+  for (const [relSrc, destName] of vendorBundles) {
+    const src = path.join(extRoot, "node_modules", ...relSrc.split("/"));
+    if (!fs.existsSync(src)) {
+      throw new Error(`Missing webview vendor bundle: ${src}. Run pnpm install first.`);
+    }
+    fs.copyFileSync(src, path.join(vendorDir, destName));
+  }
   console.log("note: out/mcp-server.cjs and out/arp-acp.cjs are separate bundles and are untouched");
 }
 

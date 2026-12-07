@@ -10,7 +10,7 @@ const extensionRoot = path.join(scriptDir, "..");
 const repoRoot = path.join(extensionRoot, "..", "..");
 export const stagingRoot = path.join(extensionRoot, ".pack-staging");
 
-const COPY_DIRS = ["out", "locales", "media", "resources"];
+const COPY_DIRS = ["out", "locales", "media", "resources", "vendor"];
 /** VS Code extension details tabs read these from the VSIX root. */
 const COPY_FILES = ["README.md", "CHANGELOG.md"];
 /**
