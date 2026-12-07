@@ -100,7 +100,6 @@ export {
   listBackgroundAutoRenameCandidates,
   claimSessionAutoRename,
   markSessionAutoRenameDone,
-  markSessionAutoRenameSkipped,
   markSessionAutoRenameFailed,
   setUserTitleIfUnsetInCatalog
 } from "./catalog/autoRenameState";

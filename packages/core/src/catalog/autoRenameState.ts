@@ -8,8 +8,10 @@ export const AUTO_RENAME_MAX_ATTEMPTS = 2;
 const MAX_ERROR_LENGTH = 500;
 
 export interface AutoRenameCandidateQueryOptions {
-  sinceMs: number;
-  minMessages: number;
+  /** Minimum inactivity: only sessions whose updated_at_ms is at least this old. */
+  idleMs: number;
+  /** Maximum inactivity: sessions updated earlier than this are left alone. */
+  maxAgeMs: number;
   limit: number;
   nowMs?: number;
 }
@@ -23,7 +25,9 @@ function truncateError(message: string): string {
 }
 
 /**
- * List recent unrenamed sessions eligible for background auto-renaming.
+ * List unrenamed sessions that have been inactive for at least idleMs (and at most
+ * maxAgeMs) eligible for background auto-renaming. Message volume is not checked
+ * here: message_count is NULL for most providers, so callers verify the transcript.
  */
 export async function listBackgroundAutoRenameCandidates(
   dbPath: string,
@@ -31,8 +35,8 @@ export async function listBackgroundAutoRenameCandidates(
 ): Promise<AgentSession[]> {
   await ensureExtensionCatalogSchema(dbPath);
   const nowMs = Math.floor(options.nowMs ?? Date.now());
-  const sinceMs = Math.floor(options.sinceMs);
-  const minMessages = Math.max(0, Math.floor(options.minMessages));
+  const idleBefore = nowMs - Math.max(0, Math.floor(options.idleMs));
+  const minUpdatedMs = nowMs - Math.max(0, Math.floor(options.maxAgeMs));
   const limit = Math.max(1, Math.floor(options.limit));
   const staleBefore = nowMs - AUTO_RENAME_CLAIM_TTL_MS;
 
@@ -48,8 +52,8 @@ export async function listBackgroundAutoRenameCandidates(
      WHERE s.hidden = 0
        AND s.archived = 0
        AND (s.user_title IS NULL OR TRIM(s.user_title) = '')
-       AND s.updated_at_ms >= ${sinceMs}
-       AND COALESCE(s.message_count, 0) >= ${minMessages}
+       AND s.updated_at_ms <= ${idleBefore}
+       AND s.updated_at_ms >= ${minUpdatedMs}
        AND LOWER(COALESCE(s.source, '')) NOT LIKE '%subagent%'
        AND (
          r.status IS NULL
@@ -130,36 +134,6 @@ export async function markSessionAutoRenameDone(
   );
 }
 
-/**
- * Mark a session as permanently skipped for background auto-renaming.
- */
-export async function markSessionAutoRenameSkipped(
-  dbPath: string,
-  provider: AgentProvider,
-  sessionId: string,
-  reason?: string,
-  nowMs = Date.now()
-): Promise<void> {
-  await ensureExtensionCatalogSchema(dbPath);
-  const now = Math.floor(nowMs);
-  const escapedProvider = escapeSqlLiteral(provider);
-  const escapedSessionId = escapeSqlLiteral(sessionId);
-  const errorSql = reason?.trim() ? `'${escapeSqlLiteral(truncateError(reason))}'` : "NULL";
-
-  await runSqlite(
-    dbPath,
-    `INSERT INTO session_auto_rename_state (
-       provider, agent_session_id, status, attempts, last_error, claimed_at_ms, updated_at_ms
-     ) VALUES (
-       '${escapedProvider}', '${escapedSessionId}', 'skipped', 0, ${errorSql}, NULL, ${now}
-     )
-     ON CONFLICT(provider, agent_session_id) DO UPDATE SET
-       status = 'skipped',
-       last_error = ${errorSql},
-       claimed_at_ms = NULL,
-       updated_at_ms = ${now};`
-  );
-}
 
 /**
  * Record a failed background auto-rename attempt; marks skipped after reaching max attempts.

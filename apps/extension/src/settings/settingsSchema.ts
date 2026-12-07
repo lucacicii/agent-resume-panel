@@ -707,6 +707,15 @@ export function getSettingSections(): SettingSection[] {
           description: t("settings.fieldLlmAutoRenameBackgroundDescription"),
           type: "boolean",
           default: false
+        },
+        {
+          key: "llm.autoRenameIdleMinutes",
+          label: t("settings.fieldLlmAutoRenameIdleMinutesLabel"),
+          description: t("settings.fieldLlmAutoRenameIdleMinutesDescription"),
+          type: "number",
+          default: 10,
+          minimum: 0,
+          maximum: 1440
         }
       ]
     },

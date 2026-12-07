@@ -639,6 +639,13 @@
           "default": false,
           "description": "Automatically rename unnamed sessions from the last 10 minutes in the background after refresh or when a Herdr session becomes idle. Requires LLM configuration."
         },
+        "agentResume.llm.autoRenameIdleMinutes": {
+          "type": "number",
+          "default": 10,
+          "minimum": 0,
+          "maximum": 1440,
+          "description": "Minutes a session must stay inactive before background auto-rename generates its title. Only sessions inactive for less than 24 hours are renamed."
+        },
         "agentResume.projectMenu.mainActions": {
           "type": "array",
           "items": {

@@ -14,6 +14,14 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 - **增强本地 MCP 笔记时间筛选与项目目录移动体验**：`list_notes` 新增 `createdSince`/`createdUntil`、`updatedSince`/`updatedUntil` 时间过滤与 `sortBy`（`createdAt` / `updatedAt`）排序，所有笔记返回补充可读的 `createdAtIso`/`updatedAtIso`；`move_note`、`create_note`、`create_note_directory`、`import_notes` 与 `list_notes` 支持直接传 `projectId` 自动解析本地路径，且 `move_note` 目标项目或嵌套子目录不存在时自动初始化并创建。
 
+#### 修复
+
+- **修复后台自动重命名漏掉大部分会话**：候选查询不再依赖目录中的 `message_count`（Codex、Claude Code、Antigravity 等为 NULL，OMP 单轮对话计为 1），改为直接按转录正文判断消息数；消息不足的会话不再被永久跳过，后续增长仍可重命名。
+
+#### 新增
+
+- **失活后自动重命名**：新增 `agentResume.llm.autoRenameIdleMinutes`（默认 10 分钟），会话失活达到该时长后才在后台自动重命名；到期自动同步目录并触发重命名，仅处理失活 24 小时以内的会话。
+
 ### [2.35.0]
 
 #### 新增
@@ -871,6 +879,14 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 #### Improved
 
 - **Enhanced Local MCP Note Time Filtering & Project Move Ergonomics**: Added `createdSince`/`createdUntil`, `updatedSince`/`updatedUntil`, and `sortBy` (`createdAt` / `updatedAt`) to `list_notes`, with human-readable `createdAtIso`/`updatedAtIso` timestamps on all note responses; added direct `projectId` resolution to `move_note`, `create_note`, `create_note_directory`, `import_notes`, and `list_notes`, and ensured `move_note` automatically initializes missing target project directories and nested `subPath` folders.
+
+#### Fixed
+
+- **Background Auto-Rename Skipped Most Sessions**: Candidate lookup no longer depends on catalog `message_count` (NULL for Codex, Claude Code, Antigravity, and others; 1 for single-turn OMP sessions); the transcript is now the message gate, and too-short sessions are no longer permanently skipped as they grow.
+
+#### Added
+
+- **Auto Rename After Inactivity**: Added `agentResume.llm.autoRenameIdleMinutes` (default 10). Sessions are renamed in the background only after being inactive for that long; the catalog is re-synced automatically when the threshold is reached, and only sessions inactive for less than 24 hours are renamed.
 
 ### [2.35.0]
 

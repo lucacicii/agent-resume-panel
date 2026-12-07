@@ -315,7 +315,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
   const acpChatManager = new AcpChatManager(context, refreshAfterAcpChange, acpStatusTracker);
   backgroundAutoRename = new BackgroundAutoRenameController({
     context,
-    onHerdrBecameIdle: () => {
+    refreshCatalog: () => {
       void refresh(tree, false);
     },
     onSessionRenamed: () => {
