@@ -8,6 +8,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.34.2]
+
+#### 修复
+
+- **修复从侧边栏状态栏打开已完成 ACP 对话提示「未找到 ACP 聊天会话」**：将 `AcpSessionHost` 的 `hc` 终端所有权改为仅在 `arp-acp` CLI 中显式启用，并在启动子 adapter 时剥离 `HC_TERMINAL_ID`，防止子进程或外部工具覆写宿主终端标签；同时扩展状态服务与 socket 发现优先从启动参数 `argv` 恢复权威的 `chatId`、`provider`、`socketPath` 与 `cwd`。
+- **统一所有 ACP 对话默认使用 ACP View 打开并全量去重**：将原生会话去重从仅限 `codex` 泛化至所有 ACP provider（`omp`、`claude`、`pi`、`prime`、`opencode`、`grok`、`agy`、`codex`），在同步时自动清除对应的重复原生 CLI 会话记录；在 Herdr 终端匹配器中隔离 `arp-acp` 托管终端，并在侧边栏、会话管理器、会话搜索与预览面板等入口统一将 ACP 对话（含按原生 `acpSessionId` 回查）路由至 ACP View 打开。
+
 ### [2.34.1]
 
 #### 改进与修复
@@ -846,6 +853,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.34.2]
+
+#### Fixed
+
+- **Fixed "ACP chat not found" When Opening Completed Herdr-Hosted ACP Chats**: Made `hc` terminal ownership opt-in (`useHc: true` only in the `arp-acp` CLI host) and stripped `HC_TERMINAL_ID` when spawning child ACP adapters so child processes cannot overwrite host terminal labels; updated status tracking and socket discovery to prioritize authoritative `argv` launch flags (`chatId`, `provider`, `socketPath`, `cwd`) over mutable `hc` labels.
+- **Deduplicated All ACP Providers & Defaulted ACP Sessions to ACP View**: Generalized ACP native session deduplication from `codex`-only to all syncable providers (`omp`, `claude`, `pi`, `prime`, `opencode`, `grok`, `agy`, `codex`) and purged duplicate native rows from `catalog.db`; isolated `arp-acp` terminals from CLI Herdr matching and routed all open/resume entry points (sidebar, Session Manager, Search, Preview) to open ACP-backed sessions in ACP View by default.
 
 ### [2.34.1]
 
