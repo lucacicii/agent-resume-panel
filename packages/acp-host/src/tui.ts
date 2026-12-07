@@ -323,6 +323,22 @@ export class AcpTerminalTui {
         }
         break;
       }
+      case "messageUpdate": {
+        if (event.message.role === "assistant" && event.message.toolCalls?.length) {
+          this.printToolUpdates(event.message.toolCalls);
+        } else if (event.message.role === "plan" && event.message.text) {
+          this.clearPromptLine();
+          this.writeln(`${ANSI.magenta}[plan]${ANSI.reset} ${event.message.text.replace(/\n/g, " | ")}`);
+        }
+        break;
+      }
+      case "messageRemove": {
+        if (event.id.startsWith("plan:")) {
+          this.clearPromptLine();
+          this.writeln(`${ANSI.dim}[plan cleared]${ANSI.reset}`);
+        }
+        break;
+      }
       case "assistantDelta": {
         if (this.activeAssistantId !== event.id) {
           this.activeAssistantId = event.id;

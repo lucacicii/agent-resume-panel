@@ -19,6 +19,7 @@ export interface AcpSessionStoreRecord {
 export interface AcpThreadStoreMessage {
   id: string;
   timestamp: number;
+  deleted?: boolean;
 }
 
 const LOCK_TIMEOUT_MS = 5_000;
@@ -131,7 +132,12 @@ export async function loadAcpThreadMessages<T extends AcpThreadStoreMessage>(
   const rows = await readJsonLines<T>(acpThreadPath(panelHome, sessionId));
   const byId = new Map<string, T>();
   for (const row of rows) {
-    if (row.id) {
+    if (!row.id) {
+      continue;
+    }
+    if (row.deleted) {
+      byId.delete(row.id);
+    } else {
       byId.set(row.id, row);
     }
   }
@@ -146,6 +152,21 @@ export async function appendAcpThreadMessage<T extends AcpThreadStoreMessage>(
   await withAcpStoreLock(panelHome, async () => {
     await ensureAcpStoreDirs(panelHome);
     await fs.appendFile(acpThreadPath(panelHome, sessionId), `${JSON.stringify(message)}\n`, "utf8");
+  });
+}
+
+export async function deleteAcpThreadMessage(
+  panelHome: string,
+  sessionId: string,
+  messageId: string
+): Promise<void> {
+  if (!messageId) {
+    return;
+  }
+  await appendAcpThreadMessage(panelHome, sessionId, {
+    id: messageId,
+    timestamp: Date.now(),
+    deleted: true
   });
 }
 

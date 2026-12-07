@@ -1,3 +1,8 @@
+export type {
+  AcpAgentCapabilitiesSummary,
+  AcpAuthMethodSummary
+} from "@agent-resume/acp-host";
+
 export type AcpAgentProvider = "codex" | "claude" | "agy" | "grok" | "opencode" | "pi" | "prime" | "omp";
 
 export interface AcpAgentLaunchConfig {

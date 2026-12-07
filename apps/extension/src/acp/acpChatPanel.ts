@@ -3,47 +3,38 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { expandHome } from "../history/pathUtils";
-import { agentUriIconPath, buildWebviewAgentIconMap } from "../icons/agentIcons";
-import { AcpAgentConnection, AcpPromptBlock, normalizeConfigOptionsArray } from "./agentConnection";
-import { sortConfigOptions } from "./configNormalization";
-import {
-  extractToolCallLocationsFromInput,
-  isPathInWorkspace,
-  parseFileReference,
-  resolveTargetFilePath
-} from "./fileNavigation";
 import {
   AcpHostSocketClient,
+  AcpSessionHost,
+  PROVIDER_LABELS,
+  type AcpAgentCapabilitiesSummary,
   type AcpHostEvent,
   type AcpHostSnapshot,
-  type AcpPendingPermission
+  type AcpMode,
+  type AcpPendingPermission,
+  type AcpPermissionOutcome
 } from "@agent-resume/acp-host";
+import { expandHome } from "../history/pathUtils";
+import { t } from "../i18n";
+import { agentUriIconPath, buildWebviewAgentIconMap } from "../icons/agentIcons";
+import type { AcpStatusTracker } from "../status/acpStatusTracker";
+import { getAcpChatUiStrings } from "../webview/uiStrings";
 import { autoApprovePermissions, loadAcpAgentLaunch } from "./config";
+import { parseFileReference, resolveTargetFilePath, isPathInWorkspace } from "./fileNavigation";
 import { ensureHerdrAcpHost } from "./herdrAcpHost";
-import { subscribeSessionUpdates, clearSessionUpdateListeners } from "./sessionUpdateBus";
 import {
-  appendAcpMessage,
   getAcpRecord,
   IncomingAcpImage,
   loadAcpMessages,
-  readAcpImageBase64,
-  saveAcpImageAttachments,
-  updateAcpRecord,
   validateIncomingImages
 } from "./store";
-import { getAcpChatUiStrings } from "../webview/uiStrings";
-import type { AcpStatusTracker } from "../status/acpStatusTracker";
 import {
-  AcpAgentProvider,
   AcpAvailableCommand,
   AcpChatMessage,
   AcpConfigOption,
   AcpImageAttachment,
-  AcpPlanEntry,
   AcpSessionRecord,
   AcpToolCallInfo,
-  AcpToolCallLocation,
   AcpToolCallStatus,
   AcpUsageInfo
 } from "./types";
@@ -70,38 +61,35 @@ interface WebviewSendPayload {
   column?: number;
 }
 
-interface AcpMode {
-  id: string;
-  name: string;
+interface AcpPanelHostBridge {
+  readonly isRemote: boolean;
+  sendMessage(text: string, images?: IncomingAcpImage[]): void;
+  cancel(): void;
+  setMode(modeId: string): void;
+  setConfigOption(params: {
+    configId: string;
+    value: string | boolean;
+    valueType?: "select" | "boolean";
+    source?: "configOption" | "mode" | "model";
+  }): void;
+  resolvePermission(requestId: string, outcome: AcpPermissionOutcome): void;
+  reconnect(): void;
+  close(): void;
 }
-
-interface ModesState {
-  currentModeId: string;
-  availableModes: AcpMode[];
-}
-
-const PROVIDER_LABELS: Record<AcpAgentProvider, string> = {
-  codex: "Codex",
-  claude: "Claude",
-  agy: "Antigravity",
-  grok: "Grok Build",
-  opencode: "OpenCode",
-  pi: "Pi",
-  prime: "Prime Agent",
-  omp: "OMP"
-};
 
 export class AcpChatPanel {
   private readonly panel: vscode.WebviewPanel;
   private readonly panelHome: string;
   private record: AcpSessionRecord;
   private messages: AcpChatMessage[] = [];
-  private connection?: AcpAgentConnection;
-  private hostClient?: AcpHostSocketClient;
+  private hostBridge?: AcpPanelHostBridge;
   private hostImageUpload = false;
+  private capabilities?: AcpAgentCapabilitiesSummary;
   private hostClosingGracefully = false;
-  private activePermissionQuickPick?: { requestId: string; quickPick: vscode.QuickPick<vscode.QuickPickItem & { optionId: string }> };
-  private abortController?: AbortController;
+  private activePermissionQuickPick?: {
+    requestId: string;
+    quickPick: vscode.QuickPick<vscode.QuickPickItem & { optionId: string }>;
+  };
   private isRunning = false;
   private isConnecting = false;
   private availableModes: AcpMode[] = [];
@@ -109,28 +97,16 @@ export class AcpChatPanel {
   private configOptions: AcpConfigOption[] = [];
   private availableCommands: AcpAvailableCommand[] = [];
   private usage?: AcpUsageInfo;
-  private unsubscribeSessionUpdates?: () => void;
-  private streamingAssistantId?: string;
-  private turnAssistantId?: string;
-  private turnPlanMessageId?: string;
-  private streamingText = "";
-  private streamingThinking = "";
-  private streamingAssistantMessage?: AcpChatMessage;
-  private pendingDeltaText = "";
-  private pendingDeltaThinking = "";
-  private pendingDeltaToolCalls = false;
-  private deltaFlushTimer?: ReturnType<typeof setTimeout>;
   private readonly relayDeltaTextById = new Map<string, string>();
   private activeAcpSessionId?: string;
-  private isReplayingLoadedHistory = false;
-  private historyReplayDone?: () => void;
-  private cancelledByUser = false;
   private readonly initialPrompt?: string;
   private initialPromptSent = false;
   private pendingExternalStoreRefresh = false;
+  private cwdFallbackNotice?: AcpChatMessage;
   private readonly statusTracker?: AcpStatusTracker;
   private statusTrackerSub?: { dispose(): void };
   private lastPermissionPending = false;
+  private disposed = false;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -238,22 +214,17 @@ export class AcpChatPanel {
   }
 
   dispose(): void {
-    this.resetDeltaBuffer();
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
     this.relayDeltaTextById.clear();
-    this.abortController?.abort();
     this.statusTrackerSub?.dispose();
     this.statusTrackerSub = undefined;
     this.statusTracker?.unregisterPanel(this.record.id);
-    if (this.activeAcpSessionId) {
-      clearSessionUpdateListeners(this.activeAcpSessionId);
-    }
-    this.unsubscribeSessionUpdates?.();
-    this.unsubscribeSessionUpdates = undefined;
     this.dismissActivePermissionQuickPick();
-    this.hostClient?.close();
-    this.hostClient = undefined;
-    this.connection?.dispose();
-    this.connection = undefined;
+    this.hostBridge?.close();
+    this.hostBridge = undefined;
     this.onDispose();
   }
 
@@ -284,7 +255,7 @@ export class AcpChatPanel {
   }
 
   private async ensureAgentSession(): Promise<void> {
-    if (this.isConnecting) {
+    if (this.isConnecting || this.disposed) {
       return;
     }
 
@@ -294,27 +265,18 @@ export class AcpChatPanel {
 
     try {
       const { cwd, fallbackFrom } = this.resolveWorkingDirectory();
-      if (fallbackFrom && !this.messages.some((entry) => entry.id === "system-cwd-fallback")) {
-        const notice: AcpChatMessage = {
-          id: "system-cwd-fallback",
-          role: "system",
-          text: `Project directory not found (${fallbackFrom}). Using ${cwd} instead.`,
-          timestamp: Date.now()
-        };
-        this.messages.push(notice);
-        this.post({ type: "message", message: this.enrichMessageForWebview(notice) });
-      }
+      this.cwdFallbackNotice = fallbackFrom
+        ? {
+            id: "system-cwd-fallback",
+            role: "system",
+            text: `Project directory not found (${fallbackFrom}). Using ${cwd} instead.`,
+            timestamp: Date.now()
+          }
+        : undefined;
 
-      if (this.activeAcpSessionId) {
-        clearSessionUpdateListeners(this.activeAcpSessionId);
-      }
-      this.unsubscribeSessionUpdates?.();
-      this.unsubscribeSessionUpdates = undefined;
       this.dismissActivePermissionQuickPick();
-      this.hostClient?.close();
-      this.hostClient = undefined;
-      this.connection?.dispose();
-      this.connection = undefined;
+      this.hostBridge?.close();
+      this.hostBridge = undefined;
 
       // Prefer attaching to (or launching) a persistent `arp-acp` host inside an `hc` terminal.
       const herdrEndpoint = await ensureHerdrAcpHost({
@@ -325,66 +287,28 @@ export class AcpChatPanel {
         launchConfig: loadAcpAgentLaunch(this.record.provider),
         autoApprove: autoApprovePermissions()
       });
+      if (this.disposed) {
+        return;
+      }
       if (herdrEndpoint) {
         const attached = await this.attachToHerdrHost(herdrEndpoint.socketPath);
         if (attached) {
-          await this.sendInitialPromptIfNeeded();
+          this.isConnecting = false;
+          if (!this.isRunning) {
+            await this.sendInitialPromptIfNeeded();
+          }
           return;
         }
       }
 
-      this.connection = new AcpAgentConnection(this.record.provider, cwd);
-      this.connection.setOnUnexpectedExit((detail) => {
-        this.isRunning = false;
-        this.statusTracker?.setError(this.record.id, detail);
-        this.post({
-          type: "error",
-          message: `${PROVIDER_LABELS[this.record.provider] || this.record.provider} agent disconnected: ${detail}`
-        });
-        this.post({ type: "status", status: "error", isRunning: false, isConnecting: false });
-      });
-
-      if (this.record.acpSessionId) {
-        const previousSessionId = this.record.acpSessionId;
-        this.activeAcpSessionId = previousSessionId;
-        this.isReplayingLoadedHistory = false;
-        try {
-          const result = await this.connection.restoreSession(previousSessionId, cwd);
-          if (result.sessionId !== previousSessionId) {
-            clearSessionUpdateListeners(previousSessionId);
-            this.record.acpSessionId = result.sessionId;
-            this.activeAcpSessionId = result.sessionId;
-            this.record.updatedAt = Date.now();
-            await updateAcpRecord(this.panelHome, this.record);
-          }
-          this.applySessionConfig(result.modes, result.configOptions);
-          if (result.method === "load") {
-            this.isReplayingLoadedHistory = true;
-            this.setupSessionUpdates();
-            await this.waitForHistoryReplay();
-          }
-        } finally {
-          this.isReplayingLoadedHistory = false;
-          this.historyReplayDone = undefined;
-        }
-      } else {
-        const result = await this.connection.startSession(cwd);
-        this.record.acpSessionId = result.sessionId;
-        this.activeAcpSessionId = result.sessionId;
-        this.applySessionConfig(result.modes, result.configOptions);
-        this.record.updatedAt = Date.now();
-        await updateAcpRecord(this.panelHome, this.record);
+      if (this.disposed) {
+        return;
       }
 
-      this.setupSessionUpdates();
-      if (this.activeAcpSessionId) {
-        this.statusTracker?.bindAcpSession(this.record.id, this.activeAcpSessionId);
-      }
-
-      this.statusTracker?.setReady(this.record.id);
-      this.post({ type: "status", status: "ready", isRunning: false, isConnecting: false });
-      await this.sendInitialPromptIfNeeded();
+      // Fall back to an in-process `AcpSessionHost` sharing the exact same event & snapshot contract.
+      await this.startInProcessHost(cwd);
     } catch (error) {
+      this.isConnecting = false;
       const errorText = formatError(error);
       this.statusTracker?.setError(this.record.id, errorText);
       this.post({
@@ -392,10 +316,66 @@ export class AcpChatPanel {
         message: `Failed to connect to ${PROVIDER_LABELS[this.record.provider] || this.record.provider} agent: ${errorText}`
       });
       this.post({ type: "status", status: "error", isRunning: false, isConnecting: false });
-    } finally {
-      this.isConnecting = false;
       await this.flushExternalStoreRefresh();
     }
+  }
+
+  private async startInProcessHost(cwd: string): Promise<void> {
+    const host = new AcpSessionHost({
+      panelHome: this.panelHome,
+      chatId: this.record.id,
+      provider: this.record.provider,
+      projectPath: cwd,
+      title: this.record.title,
+      launchConfig: loadAcpAgentLaunch(this.record.provider),
+      autoApprovePermissions: autoApprovePermissions(),
+      clientName: "agent-resume-panel",
+      useHc: false,
+      recordSource: "acp",
+      onStderr: (text) => console.error(`[ACP ${this.record.provider}]`, text)
+    });
+
+    await host.prepare();
+    if (this.disposed) {
+      host.dispose();
+      return;
+    }
+
+    const onEvent = (event: AcpHostEvent) => this.handleHostEvent(event);
+    host.on("event", onEvent);
+
+    this.hostBridge = {
+      isRemote: false,
+      sendMessage: (text, images) => {
+        void host.sendMessage(text, images);
+      },
+      cancel: () => {
+        void host.cancel();
+      },
+      setMode: (modeId) => {
+        void host.setMode(modeId).catch((error) => {
+          this.post({ type: "error", message: `Mode switch failed: ${formatError(error)}` });
+        });
+      },
+      setConfigOption: (params) => {
+        void host.setConfigOption(params).catch((error) => {
+          this.post({ type: "error", message: `Config switch failed: ${formatError(error)}` });
+        });
+      },
+      resolvePermission: (requestId, outcome) => {
+        host.resolvePermission(requestId, outcome);
+      },
+      reconnect: () => {
+        void host.reconnect();
+      },
+      close: () => {
+        host.off("event", onEvent);
+        host.dispose();
+      }
+    };
+
+    this.applyHostSnapshot(host.getSnapshot());
+    void host.connectAgent();
   }
 
   private async reloadExternalStore(): Promise<void> {
@@ -404,6 +384,7 @@ export class AcpChatPanel {
       this.record = latestRecord;
     }
     this.messages = migrateLegacyToolMessages(await loadAcpMessages(this.panelHome, this.record.id));
+    this.appendCwdFallbackNoticeIfMissing();
     this.postHistory();
     this.postInit();
   }
@@ -416,440 +397,13 @@ export class AcpChatPanel {
     await this.reloadExternalStore();
   }
 
-  private waitForHistoryReplay(): Promise<void> {
-    return new Promise((resolve) => {
-      const timer = setTimeout(resolve, 3000);
-      this.historyReplayDone = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-    });
-  }
-
-  private applyModes(modes: ModesState | null | undefined): void {
-    if (!modes) {
-      return;
+  private appendCwdFallbackNoticeIfMissing(): void {
+    if (
+      this.cwdFallbackNotice &&
+      !this.messages.some((entry) => entry.id === this.cwdFallbackNotice!.id)
+    ) {
+      this.messages.push(this.cwdFallbackNotice);
     }
-    this.availableModes = modes.availableModes ?? [];
-    this.currentModeId = modes.currentModeId ?? this.availableModes[0]?.id;
-    if (this.currentModeId) {
-      this.record.currentModeId = this.currentModeId;
-    }
-  }
-
-  private applySessionConfig(
-    modes: ModesState | null | undefined,
-    configOptions: AcpConfigOption[]
-  ): void {
-    this.applyModes(modes);
-    this.configOptions = configOptions;
-  }
-
-  private setupSessionUpdates(): void {
-    if (!this.activeAcpSessionId) {
-      return;
-    }
-
-    this.unsubscribeSessionUpdates?.();
-    this.unsubscribeSessionUpdates = subscribeSessionUpdates(this.activeAcpSessionId, (payload) => {
-      this.handleSessionUpdate(payload.update);
-    });
-  }
-
-  private handleSessionUpdate(update: Record<string, unknown>): void {
-    const kind = update.sessionUpdate;
-    if (typeof kind !== "string") {
-      return;
-    }
-
-    if (this.isReplayingLoadedHistory) {
-      if (kind === "available_commands_update") {
-        this.handleAvailableCommandsUpdate(update);
-        this.historyReplayDone?.();
-        return;
-      }
-      if (
-        kind === "user_message_chunk" ||
-        kind === "agent_message_chunk" ||
-        kind === "agent_thought_chunk" ||
-        kind === "tool_call" ||
-        kind === "tool_call_update" ||
-        kind === "plan" ||
-        kind === "plan_update"
-      ) {
-        return;
-      }
-    }
-
-    switch (kind) {
-      case "agent_message_chunk":
-        this.statusTracker?.setTurnActivity(this.record.id, { phase: "replying" });
-        this.handleAgentChunk(update, "text");
-        break;
-      case "agent_thought_chunk":
-        this.statusTracker?.setTurnActivity(this.record.id, { phase: "thinking" });
-        this.handleAgentChunk(update, "thinking");
-        break;
-      case "tool_call": {
-        const info = parseToolCallFromUpdate(update, "pending");
-        if (info.status === "pending" || info.status === "in_progress") {
-          this.statusTracker?.setTurnActivity(this.record.id, {
-            phase: "tool",
-            detail: info.title || info.kind
-          });
-        }
-        this.upsertTurnToolCall(info);
-        break;
-      }
-      case "tool_call_update": {
-        const info = parseToolCallFromUpdate(update);
-        if (info.status === "pending" || info.status === "in_progress") {
-          this.statusTracker?.setTurnActivity(this.record.id, {
-            phase: "tool",
-            detail: info.title || info.kind
-          });
-        }
-        this.upsertTurnToolCall(info);
-        break;
-      }
-      case "plan":
-      case "plan_update":
-        this.handlePlan(update);
-        break;
-      case "available_commands_update":
-        this.handleAvailableCommandsUpdate(update);
-        break;
-      case "config_option_update":
-        this.handleConfigOptionUpdate(update);
-        break;
-      case "current_mode_update":
-        if (typeof update.currentModeId === "string") {
-          this.syncCurrentMode(update.currentModeId);
-          void updateAcpRecord(this.panelHome, this.record);
-          this.postInit();
-        }
-        break;
-      case "session_info_update":
-        if (typeof update.title === "string" && update.title.trim()) {
-          this.record.title = truncate(update.title.trim(), 72);
-          this.record.updatedAt = Date.now();
-          this.statusTracker?.updatePanelMeta(this.record.id, { title: this.record.title });
-          void updateAcpRecord(this.panelHome, this.record);
-          this.postInit();
-          void this.reloadTree();
-        }
-        break;
-      case "usage_update":
-        this.handleUsageUpdate(update);
-        break;
-    }
-  }
-
-  private handleAvailableCommandsUpdate(update: Record<string, unknown>): void {
-    const raw = update.availableCommands;
-    if (!Array.isArray(raw)) {
-      return;
-    }
-
-    const commands: AcpAvailableCommand[] = [];
-    for (const item of raw) {
-      if (!item || typeof item !== "object") {
-        continue;
-      }
-      const entry = item as { name?: unknown; description?: unknown; input?: { hint?: unknown } };
-      if (typeof entry.name !== "string" || !entry.name.trim()) {
-        continue;
-      }
-      const cmd: AcpAvailableCommand = {
-        name: entry.name.trim(),
-        description: typeof entry.description === "string" ? entry.description : ""
-      };
-      if (entry.input && typeof entry.input.hint === "string" && entry.input.hint) {
-        cmd.inputHint = entry.input.hint;
-      }
-      commands.push(cmd);
-    }
-
-    this.availableCommands = commands;
-    this.post({ type: "commands", commands: this.availableCommands });
-  }
-
-  private handleConfigOptionUpdate(update: Record<string, unknown>): void {
-    const incoming = normalizeConfigOptionsArray(update.configOptions);
-    if (!incoming.length && !Array.isArray(update.configOptions)) {
-      return;
-    }
-
-    const hasMode = incoming.some((opt) => opt.category === "mode" || opt.id === "mode");
-    const hasModel = incoming.some((opt) => opt.category === "model" || opt.id === "model");
-
-    const preservedLegacy = this.configOptions.filter((opt) => {
-      if (opt.source === "mode") {
-        return !hasMode;
-      }
-      if (opt.source === "model") {
-        return !hasModel;
-      }
-      return false;
-    });
-
-    this.configOptions = sortConfigOptions([...incoming, ...preservedLegacy]);
-    const modeOpt = this.configOptions.find(
-      (opt): opt is Extract<AcpConfigOption, { type: "select" }> =>
-        opt.type === "select" && (opt.category === "mode" || opt.id === "mode")
-    );
-    if (modeOpt && modeOpt.currentValue) {
-      this.currentModeId = modeOpt.currentValue;
-      this.record.currentModeId = modeOpt.currentValue;
-    }
-    this.postInit();
-  }
-
-  private handleUsageUpdate(update: Record<string, unknown>): void {
-    const used = typeof update.used === "number" ? update.used : undefined;
-    const size = typeof update.size === "number" ? update.size : undefined;
-    const cost = update.cost as { amount?: unknown; currency?: unknown } | null | undefined;
-    const costAmount = typeof cost?.amount === "number" ? cost.amount : undefined;
-    const costCurrency = typeof cost?.currency === "string" ? cost.currency : undefined;
-
-    if (used === undefined && size === undefined && costAmount === undefined) {
-      return;
-    }
-
-    this.usage = {
-      ...(used !== undefined ? { used } : {}),
-      ...(size !== undefined ? { size } : {}),
-      ...(costAmount !== undefined ? { costAmount } : {}),
-      ...(costCurrency ? { costCurrency } : {})
-    };
-    this.post({ type: "usage", usage: this.usage });
-  }
-
-  private syncCurrentMode(modeId: string): void {
-    this.currentModeId = modeId;
-    this.record.currentModeId = modeId;
-    const hasExplicitModeOption = this.configOptions.some(
-      (opt) => opt.type === "select" && (opt.category === "mode" || opt.id === "mode")
-    );
-    this.configOptions = this.configOptions.map((opt) => {
-      if (opt.type !== "select") {
-        return opt;
-      }
-      if (opt.category === "mode" || opt.id === "mode") {
-        return { ...opt, currentValue: modeId };
-      }
-      if (
-        !hasExplicitModeOption &&
-        opt.category === "thought_level" &&
-        opt.options.some((choice) => choice.value === modeId)
-      ) {
-        return { ...opt, currentValue: modeId };
-      }
-      return opt;
-    });
-  }
-
-  private handleAgentChunk(update: Record<string, unknown>, channel: "text" | "thinking"): void {
-    const delta = extractTextFromContent(update.content);
-    if (!delta || !this.turnAssistantId) {
-      return;
-    }
-
-    if (!this.streamingAssistantId) {
-      this.streamingAssistantId = this.turnAssistantId;
-      this.streamingText = "";
-      this.streamingThinking = "";
-    }
-
-    if (channel === "thinking") {
-      this.streamingThinking += delta;
-      this.pendingDeltaThinking += delta;
-    } else {
-      this.streamingText += delta;
-      this.pendingDeltaText += delta;
-    }
-
-    this.scheduleDeltaFlush();
-  }
-
-  /** Coalesce streaming chunks (~20ms) and ship only the suffix; full text rides once on assistantDone. */
-  private scheduleDeltaFlush(): void {
-    if (this.deltaFlushTimer) {
-      return;
-    }
-    this.deltaFlushTimer = setTimeout(() => {
-      this.deltaFlushTimer = undefined;
-      this.flushDelta();
-    }, 20);
-  }
-
-  private flushDelta(): void {
-    const id = this.streamingAssistantId;
-    if (!id) {
-      return;
-    }
-    if (!this.pendingDeltaText && !this.pendingDeltaThinking && !this.pendingDeltaToolCalls) {
-      return;
-    }
-    const payload: Record<string, unknown> = {
-      type: "assistantDelta",
-      id,
-      streaming: true
-    };
-    if (this.pendingDeltaText) {
-      payload.deltaText = this.pendingDeltaText;
-      this.pendingDeltaText = "";
-    }
-    if (this.pendingDeltaThinking) {
-      payload.deltaThinking = this.pendingDeltaThinking;
-      this.pendingDeltaThinking = "";
-    }
-    if (this.pendingDeltaToolCalls) {
-      payload.toolCalls = this.streamingAssistantMessage?.toolCalls ?? [];
-      this.pendingDeltaToolCalls = false;
-    }
-    this.post(payload);
-  }
-
-  private resetDeltaBuffer(): void {
-    if (this.deltaFlushTimer) {
-      clearTimeout(this.deltaFlushTimer);
-      this.deltaFlushTimer = undefined;
-    }
-    this.pendingDeltaText = "";
-    this.pendingDeltaThinking = "";
-    this.pendingDeltaToolCalls = false;
-  }
-
-  private getAssistantMessage(id: string): AcpChatMessage {
-    const existing = this.messages.find((entry) => entry.id === id);
-    if (existing) {
-      if (id === this.streamingAssistantId) {
-        return {
-          ...existing,
-          text: this.streamingText || existing.text,
-          thinking: this.streamingThinking || existing.thinking
-        };
-      }
-      return existing;
-    }
-    return {
-      id,
-      role: "assistant",
-      text: id === this.streamingAssistantId ? this.streamingText : "",
-      thinking: id === this.streamingAssistantId && this.streamingThinking ? this.streamingThinking : undefined,
-      timestamp: Date.now(),
-      toolCalls: []
-    };
-  }
-
-  private ensureTurnAssistantMessage(): AcpChatMessage {
-    const turnId = this.turnAssistantId;
-    if (!turnId) {
-      throw new Error("No active assistant turn.");
-    }
-
-    if (!this.streamingAssistantId) {
-      this.streamingAssistantId = turnId;
-    }
-
-    const index = this.messages.findIndex((entry) => entry.id === turnId);
-    if (index >= 0) {
-      this.streamingAssistantMessage = this.messages[index];
-      return this.messages[index];
-    }
-
-    const stub: AcpChatMessage = {
-      id: turnId,
-      role: "assistant",
-      text: "",
-      timestamp: Date.now(),
-      toolCalls: []
-    };
-    this.messages.push(stub);
-    this.streamingAssistantMessage = stub;
-    return stub;
-  }
-
-  private upsertTurnToolCall(incoming: AcpToolCallInfo): void {
-    if (!this.turnAssistantId) {
-      return;
-    }
-
-    const assistant = this.ensureTurnAssistantMessage();
-    const toolCalls = [...(assistant.toolCalls ?? [])];
-    const index = toolCalls.findIndex((entry) => entry.toolCallId === incoming.toolCallId);
-    if (index >= 0) {
-      toolCalls[index] = mergeToolCallInfo(toolCalls[index], incoming);
-    } else {
-      toolCalls.push(incoming);
-    }
-
-    assistant.toolCalls = toolCalls;
-    if (this.streamingAssistantId === assistant.id) {
-      if (this.streamingText) {
-        assistant.text = this.streamingText;
-      }
-      if (this.streamingThinking) {
-        assistant.thinking = this.streamingThinking;
-      }
-      this.pendingDeltaToolCalls = true;
-      this.scheduleDeltaFlush();
-      return;
-    }
-
-    const messageIndex = this.messages.findIndex((entry) => entry.id === assistant.id);
-    if (messageIndex >= 0) {
-      this.messages[messageIndex] = assistant;
-    }
-
-    this.postAssistantUpdate(assistant);
-  }
-
-  private postAssistantUpdate(assistant: AcpChatMessage): void {
-    this.post({ type: "messageUpdate", message: this.enrichMessageForWebview(assistant) });
-  }
-
-  private handlePlan(update: Record<string, unknown>): void {
-    const planEntries = parsePlanEntries(update);
-    const text = formatPlanText(update);
-    if (!planEntries.length && !text) {
-      return;
-    }
-
-    if (planEntries.length > 0) {
-      const completed = planEntries.filter((entry) => entry.status === "completed").length;
-      this.statusTracker?.setTurnActivity(this.record.id, {
-        progress: { completed, total: planEntries.length }
-      });
-    }
-
-    const planId =
-      typeof update.planId === "string" && update.planId
-        ? `plan:${update.planId}`
-        : (this.turnPlanMessageId ??= crypto.randomUUID());
-
-    const existing = this.messages.find((entry) => entry.id === planId);
-    const message: AcpChatMessage = {
-      id: planId,
-      role: "plan",
-      text,
-      ...(planEntries.length ? { planEntries } : {}),
-      timestamp: existing?.timestamp ?? Date.now()
-    };
-    this.upsertMessage(message);
-  }
-
-  private upsertMessage(message: AcpChatMessage): void {
-    const index = this.messages.findIndex((entry) => entry.id === message.id);
-    if (index >= 0) {
-      this.messages[index] = message;
-      this.post({ type: "messageUpdate", message: this.enrichMessageForWebview(message) });
-    } else {
-      this.messages.push(message);
-      this.post({ type: "message", message: this.enrichMessageForWebview(message) });
-    }
-    void appendAcpMessage(this.panelHome, this.record.id, message);
   }
 
   private async handleMessage(message: WebviewSendPayload): Promise<void> {
@@ -868,33 +422,17 @@ export class AcpChatPanel {
         await this.sendMessage(message.text ?? "", message.images ?? []);
         return;
       case "stop":
-        if (this.hostClient) {
-          this.hostClient.cancel();
-          return;
-        }
-        this.cancelledByUser = true;
-        if (this.activeAcpSessionId && this.connection) {
-          try {
-            await this.connection.cancel(this.activeAcpSessionId);
-          } catch {
-            // Best-effort cancel notification.
-          }
-        }
-        this.abortController?.abort();
-        this.isRunning = false;
-        this.finalizeStreamingAssistant();
-        this.statusTracker?.setTurnCompleted(this.record.id, "cancelled");
-        this.post({ type: "status", status: "ready", isRunning: false, isConnecting: false });
+        this.hostBridge?.cancel();
         return;
       case "setMode":
-        await this.setMode(message.modeId ?? "");
+        this.setMode(message.modeId ?? "");
         return;
       case "setConfigOption":
-        await this.setConfigOption(message);
+        this.setConfigOption(message);
         return;
       case "reconnect":
-        if (this.hostClient) {
-          this.hostClient.reconnect();
+        if (this.hostBridge) {
+          this.hostBridge.reconnect();
           return;
         }
         await this.ensureAgentSession();
@@ -1011,120 +549,30 @@ export class AcpChatPanel {
     }
   }
 
-  private async setMode(modeId: string): Promise<void> {
-    if (this.hostClient) {
-      if (!modeId || this.isRunning) {
-        return;
-      }
-      this.hostClient.setMode(modeId);
+  private setMode(modeId: string): void {
+    if (!this.hostBridge || !modeId || this.isRunning) {
       return;
     }
-    if (!modeId || !this.connection || !this.activeAcpSessionId || this.isRunning) {
-      return;
-    }
-
-    try {
-      await this.connection.setMode(this.activeAcpSessionId, modeId);
-      this.syncCurrentMode(modeId);
-      this.record.updatedAt = Date.now();
-      await updateAcpRecord(this.panelHome, this.record);
-      this.postInit();
-    } catch (error) {
-      this.post({ type: "error", message: `Mode switch failed: ${formatError(error)}` });
-    }
+    this.hostBridge.setMode(modeId);
   }
 
-  private async setConfigOption(payload: WebviewSendPayload): Promise<void> {
+  private setConfigOption(payload: WebviewSendPayload): void {
     const configId = payload.configId;
-    if (this.hostClient) {
-      if (!configId || payload.value === undefined || this.isRunning) {
-        return;
-      }
-      this.hostClient.setConfigOption({
-        configId,
-        value: payload.value,
-        valueType: payload.valueType === "boolean" ? "boolean" : "select",
-        source: payload.source
-      });
+    if (!this.hostBridge || !configId || payload.value === undefined || this.isRunning) {
       return;
     }
-    if (!configId || payload.value === undefined || !this.connection || !this.activeAcpSessionId || this.isRunning) {
-      return;
-    }
-
-    if (payload.source === "mode") {
-      await this.setMode(String(payload.value));
-      return;
-    }
-
-    const valueType = payload.valueType === "boolean" ? "boolean" : "select";
-
-    try {
-      let updated: AcpConfigOption[] | null = null;
-      if (payload.source === "model") {
-        try {
-          updated = await this.connection.setConfigOption(
-            this.activeAcpSessionId,
-            configId,
-            payload.value,
-            "select"
-          );
-        } catch {
-          await this.connection.setMode(this.activeAcpSessionId, String(payload.value));
-        }
-      } else {
-        updated = await this.connection.setConfigOption(
-          this.activeAcpSessionId,
-          configId,
-          payload.value,
-          valueType
-        );
-      }
-
-      if (updated) {
-        const hasMode = updated.some((opt) => opt.category === "mode" || opt.id === "mode");
-        const hasModel = updated.some((opt) => opt.category === "model" || opt.id === "model");
-        const preservedLegacy = this.configOptions.filter(
-          (opt) => (opt.source === "mode" && !hasMode) || (opt.source === "model" && !hasModel)
-        );
-        this.configOptions = sortConfigOptions([...updated, ...preservedLegacy]);
-      } else {
-        this.configOptions = this.configOptions.map((opt) => {
-          if (opt.id !== configId) {
-            return opt;
-          }
-          if (opt.type === "boolean" && valueType === "boolean") {
-            return { ...opt, currentValue: Boolean(payload.value) };
-          }
-          if (opt.type === "select" && valueType === "select") {
-            return { ...opt, currentValue: String(payload.value) };
-          }
-          return opt;
-        });
-      }
-
-      const modeOpt = this.configOptions.find(
-        (opt): opt is Extract<AcpConfigOption, { type: "select" }> =>
-          opt.type === "select" && (opt.category === "mode" || opt.id === "mode")
-      );
-      if (modeOpt && modeOpt.currentValue) {
-        this.currentModeId = modeOpt.currentValue;
-        this.record.currentModeId = modeOpt.currentValue;
-      }
-
-      this.record.updatedAt = Date.now();
-      await updateAcpRecord(this.panelHome, this.record);
-      this.postInit();
-    } catch (error) {
-      this.post({ type: "error", message: `Config switch failed: ${formatError(error)}` });
-    }
+    this.hostBridge.setConfigOption({
+      configId,
+      value: payload.value,
+      valueType: payload.valueType === "boolean" ? "boolean" : "select",
+      source: payload.source
+    });
   }
 
   private async sendInitialPromptIfNeeded(): Promise<void> {
     if (!this.initialPrompt || this.initialPromptSent || this.isRunning || this.isConnecting) {
       return;
     }
-
     this.initialPromptSent = true;
     await this.sendMessage(this.initialPrompt);
   }
@@ -1132,202 +580,22 @@ export class AcpChatPanel {
   private async sendMessage(rawText: string, rawImages: IncomingAcpImage[] = []): Promise<void> {
     const text = rawText.trim();
     const images = rawImages.filter((image) => image.data);
-
-    if (this.hostClient) {
-      if ((!text && !images.length) || this.isRunning || this.isConnecting) {
-        return;
-      }
-      if (images.length) {
-        const validationError = validateIncomingImages(images);
-        if (validationError) {
-          this.post({ type: "error", message: validationError });
-          return;
-        }
-        if (!this.hostImageUpload) {
-          this.post({ type: "error", message: `${this.record.provider} does not support image uploads.` });
-          return;
-        }
-      }
-      this.hostClient.sendMessage(text, images);
+    if (!this.hostBridge || (!text && !images.length) || this.isRunning || this.isConnecting) {
       return;
     }
-
-    if ((!text && !images.length) || this.isRunning || this.isConnecting || !this.connection || !this.activeAcpSessionId) {
-      return;
-    }
-
     if (images.length) {
       const validationError = validateIncomingImages(images);
       if (validationError) {
         this.post({ type: "error", message: validationError });
         return;
       }
-      if (!this.connection.supportsImageUpload()) {
+      const imageUploadEnabled = this.capabilities?.imageUpload ?? this.hostImageUpload;
+      if (!imageUploadEnabled) {
         this.post({ type: "error", message: `${this.record.provider} does not support image uploads.` });
         return;
       }
     }
-
-    const messageId = crypto.randomUUID();
-    const savedImages = images.length
-      ? await saveAcpImageAttachments(this.panelHome, this.record.id, messageId, images)
-      : undefined;
-
-    const userMessage: AcpChatMessage = {
-      id: messageId,
-      role: "user",
-      text,
-      timestamp: Date.now(),
-      images: savedImages
-    };
-
-    this.messages.push(userMessage);
-    await appendAcpMessage(this.panelHome, this.record.id, userMessage);
-    this.post({ type: "message", message: this.enrichMessageForWebview(userMessage) });
-
-    if (this.record.title === "New ACP Chat") {
-      const titleSource = text || savedImages?.[0]?.fileName || "Image message";
-      this.record.title = truncate(titleSource, 48);
-      this.statusTracker?.updatePanelMeta(this.record.id, { title: this.record.title });
-    }
-    this.record.messageCount += 1;
-    this.record.updatedAt = Date.now();
-    await updateAcpRecord(this.panelHome, this.record);
-    this.postInit();
-
-    this.isRunning = true;
-    this.cancelledByUser = false;
-    this.resetDeltaBuffer();
-    this.abortController = new AbortController();
-    this.turnAssistantId = crypto.randomUUID();
-    this.turnPlanMessageId = undefined;
-    this.streamingAssistantId = undefined;
-    this.streamingAssistantMessage = undefined;
-    this.streamingText = "";
-    this.streamingThinking = "";
-    this.statusTracker?.setTurnStarted(this.record.id);
-    this.post({ type: "status", status: "thinking", isRunning: true, isConnecting: false });
-
-    const turnId = this.turnAssistantId;
-    let hadErrorStatus = false;
-    try {
-      const blocks = await this.buildPromptBlocks(text, savedImages);
-      const promptResult = await this.connection.prompt(this.activeAcpSessionId, blocks);
-      await this.drainSessionUpdates();
-      this.finalizeStreamingAssistant();
-      const stopReason = promptResult?.stopReason;
-      if (
-        stopReason === "refusal" ||
-        stopReason === "max_tokens" ||
-        stopReason === "max_turn_requests"
-      ) {
-        hadErrorStatus = true;
-        const providerName = PROVIDER_LABELS[this.record.provider] || this.record.provider;
-        this.post({
-          type: "error",
-          message: `${providerName} stopped with reason: ${stopReason}`
-        });
-        this.statusTracker?.setTurnCompleted(this.record.id, stopReason);
-      } else if (
-        !this.cancelledByUser &&
-        turnId &&
-        !this.messages.some((entry) => entry.role === "assistant" && entry.id === turnId)
-      ) {
-        const providerName = PROVIDER_LABELS[this.record.provider] || this.record.provider;
-        this.post({
-          type: "error",
-          message: `${providerName} returned an empty response. Try again or check agent permissions.`
-        });
-        this.statusTracker?.setTurnCompleted(this.record.id, stopReason ?? "end_turn");
-      } else {
-        this.statusTracker?.setTurnCompleted(
-          this.record.id,
-          this.cancelledByUser ? "cancelled" : stopReason ?? "end_turn"
-        );
-      }
-      this.record.updatedAt = Date.now();
-      await updateAcpRecord(this.panelHome, this.record);
-      await this.reloadTree();
-    } catch (error) {
-      if (this.abortController.signal.aborted || this.cancelledByUser) {
-        this.finalizeStreamingAssistant();
-        this.statusTracker?.setTurnCompleted(this.record.id, "cancelled");
-        this.post({ type: "status", status: "stopped", isRunning: false, isConnecting: false });
-        return;
-      }
-      hadErrorStatus = true;
-      const errorText = formatError(error);
-      this.statusTracker?.setError(this.record.id, errorText);
-      this.post({ type: "error", message: errorText });
-    } finally {
-      this.resetDeltaBuffer();
-      this.streamingAssistantId = undefined;
-      this.streamingAssistantMessage = undefined;
-      this.isRunning = false;
-      this.abortController = undefined;
-      this.turnPlanMessageId = undefined;
-      this.post({
-        type: "status",
-        status: hadErrorStatus ? "error" : "ready",
-        isRunning: false,
-        isConnecting: false
-      });
-      await this.flushExternalStoreRefresh();
-    }
-  }
-
-  private finalizeStreamingAssistant(): void {
-    const turnId = this.streamingAssistantId ?? this.turnAssistantId;
-    if (!turnId) {
-      this.streamingText = "";
-      this.streamingThinking = "";
-      return;
-    }
-
-    const index = this.messages.findIndex((entry) => entry.id === turnId);
-    const existing = index >= 0 ? this.messages[index] : undefined;
-    const text = this.streamingText.trim() || existing?.text?.trim() || "";
-    const thinking = this.streamingThinking.trim() || existing?.thinking?.trim() || "";
-    const toolCalls = existing?.toolCalls;
-
-    if (!text && !thinking && !toolCalls?.length) {
-      if (index >= 0) {
-        this.messages.splice(index, 1);
-      }
-      this.resetDeltaBuffer();
-      this.relayDeltaTextById.clear();
-      this.streamingAssistantId = undefined;
-      this.turnAssistantId = undefined;
-      this.streamingAssistantMessage = undefined;
-      this.streamingText = "";
-      this.streamingThinking = "";
-      return;
-    }
-
-    const assistantMessage: AcpChatMessage = {
-      id: turnId,
-      role: "assistant",
-      text,
-      ...(thinking ? { thinking } : {}),
-      timestamp: existing?.timestamp ?? Date.now(),
-      toolCalls: toolCalls?.length ? toolCalls : undefined
-    };
-
-    if (index >= 0) {
-      this.messages[index] = assistantMessage;
-    } else {
-      this.messages.push(assistantMessage);
-    }
-
-    void appendAcpMessage(this.panelHome, this.record.id, assistantMessage);
-    this.resetDeltaBuffer();
-    this.relayDeltaTextById.clear();
-    this.post({ type: "assistantDone", message: this.enrichMessageForWebview(assistantMessage), streaming: false });
-    this.streamingAssistantId = undefined;
-    this.turnAssistantId = undefined;
-    this.streamingAssistantMessage = undefined;
-    this.streamingText = "";
-    this.streamingThinking = "";
+    this.hostBridge.sendMessage(text, images);
   }
 
   private postInit(): void {
@@ -1350,7 +618,8 @@ export class AcpChatPanel {
         isRunning: this.isRunning,
         isConnecting: this.isConnecting,
         status: this.isConnecting ? "connecting" : this.isRunning ? "running" : "ready",
-        imageUpload: this.hostClient ? this.hostImageUpload : (this.connection?.supportsImageUpload() ?? false),
+        imageUpload: this.capabilities?.imageUpload ?? this.hostImageUpload,
+        capabilities: this.capabilities,
         uiStrings: getAcpChatUiStrings()
       }
     });
@@ -1361,16 +630,32 @@ export class AcpChatPanel {
     const client = new AcpHostSocketClient(socketPath);
     try {
       const snapshot = await client.connect();
-      this.hostClient = client;
+      if (this.disposed) {
+        client.close();
+        return false;
+      }
       this.hostClosingGracefully = false;
-      this.applyHerdrSnapshot(snapshot);
-      client.on("event", (event: AcpHostEvent) => this.handleHerdrHostEvent(event));
+
+      const bridge: AcpPanelHostBridge = {
+        isRemote: true,
+        sendMessage: (text, images) => client.sendMessage(text, images),
+        cancel: () => client.cancel(),
+        setMode: (modeId) => client.setMode(modeId),
+        setConfigOption: (params) => client.setConfigOption(params),
+        resolvePermission: (requestId, outcome) => client.resolvePermission(requestId, outcome),
+        reconnect: () => client.reconnect(),
+        close: () => client.close()
+      };
+      this.hostBridge = bridge;
+
+      this.applyHostSnapshot(snapshot);
+      client.on("event", (event: AcpHostEvent) => this.handleHostEvent(event));
       client.on("close", () => {
-        if (this.hostClient !== client) {
+        if (this.hostBridge !== bridge) {
           return;
         }
         const graceful = this.hostClosingGracefully;
-        this.hostClient = undefined;
+        this.hostBridge = undefined;
         this.hostClosingGracefully = false;
         this.relayDeltaTextById.clear();
         this.isRunning = false;
@@ -1391,10 +676,11 @@ export class AcpChatPanel {
     }
   }
 
-  private applyHerdrSnapshot(snapshot: AcpHostSnapshot): void {
+  private applyHostSnapshot(snapshot: AcpHostSnapshot): void {
     this.record = snapshot.record;
     this.activeAcpSessionId = snapshot.record.acpSessionId;
     this.messages = migrateLegacyToolMessages(snapshot.messages);
+    this.appendCwdFallbackNoticeIfMissing();
     this.availableModes = snapshot.modes;
     this.currentModeId = snapshot.modeId;
     this.configOptions = snapshot.configOptions;
@@ -1403,6 +689,7 @@ export class AcpChatPanel {
     this.isRunning = snapshot.isRunning;
     this.isConnecting = snapshot.isConnecting;
     this.hostImageUpload = snapshot.imageUpload;
+    this.capabilities = snapshot.capabilities;
 
     if (this.activeAcpSessionId) {
       this.statusTracker?.bindAcpSession(this.record.id, this.activeAcpSessionId);
@@ -1432,15 +719,18 @@ export class AcpChatPanel {
       this.post({ type: "usage", usage: snapshot.usage });
     }
     if (snapshot.pendingPermission) {
-      this.presentHerdrPermissionPrompt(snapshot.pendingPermission);
+      this.presentPermissionPrompt(snapshot.pendingPermission);
     }
   }
 
-  private handleHerdrHostEvent(event: AcpHostEvent): void {
+  private handleHostEvent(event: AcpHostEvent): void {
     switch (event.type) {
       case "record":
         this.record = event.record;
         this.activeAcpSessionId = event.record.acpSessionId;
+        if (this.activeAcpSessionId) {
+          this.statusTracker?.bindAcpSession(this.record.id, this.activeAcpSessionId);
+        }
         this.statusTracker?.updatePanelMeta(this.record.id, { title: this.record.title });
         this.postInit();
         void this.reloadTree();
@@ -1464,6 +754,14 @@ export class AcpChatPanel {
           this.messages.push(event.message);
         }
         this.post({ type: "messageUpdate", message: this.enrichMessageForWebview(event.message) });
+        break;
+      }
+      case "messageRemove": {
+        const idx = this.messages.findIndex((m) => m.id === event.id);
+        if (idx >= 0) {
+          this.messages.splice(idx, 1);
+        }
+        this.post({ type: "messageRemove", id: event.id });
         break;
       }
       case "assistantDelta": {
@@ -1572,6 +870,12 @@ export class AcpChatPanel {
           isRunning: event.isRunning,
           isConnecting: event.isConnecting
         });
+        if (event.status === "ready" && !this.isConnecting && !this.isRunning) {
+          void this.sendInitialPromptIfNeeded();
+          void this.flushExternalStoreRefresh();
+        } else if (!this.isConnecting && !this.isRunning) {
+          void this.flushExternalStoreRefresh();
+        }
         break;
       }
       case "commands":
@@ -1583,6 +887,7 @@ export class AcpChatPanel {
         this.currentModeId = event.modeId;
         this.configOptions = event.configOptions;
         this.hostImageUpload = event.imageUpload;
+        this.capabilities = event.capabilities;
         this.postInit();
         break;
       case "usage":
@@ -1590,7 +895,7 @@ export class AcpChatPanel {
         this.post({ type: "usage", usage: event.usage });
         break;
       case "permissionRequest":
-        this.presentHerdrPermissionPrompt(event.permission);
+        this.presentPermissionPrompt(event.permission);
         break;
       case "permissionResolved":
         if (this.activePermissionQuickPick?.requestId === event.requestId) {
@@ -1606,11 +911,15 @@ export class AcpChatPanel {
     }
   }
 
-  private presentHerdrPermissionPrompt(permission: AcpPendingPermission): void {
+  private presentPermissionPrompt(permission: AcpPendingPermission): void {
     this.dismissActivePermissionQuickPick();
+    const isRemote = this.hostBridge?.isRemote === true;
+    const titleText = permission.title || t("quickpick.acpPermissionDefaultTitle");
     const quickPick = vscode.window.createQuickPick<vscode.QuickPickItem & { optionId: string }>();
-    quickPick.title = `ACP Permission: ${permission.title}`;
-    quickPick.placeholder = "Select an option (or approve in Herdr terminal)";
+    quickPick.title = t("quickpick.acpPermissionTitle", titleText);
+    quickPick.placeholder = isRemote
+      ? "Select an option (or approve in Herdr terminal)"
+      : t("quickpick.acpPermissionPlaceHolder");
     quickPick.items = permission.options.map((option) => ({
       label: option.name,
       description: option.kind,
@@ -1627,12 +936,12 @@ export class AcpChatPanel {
       this.activePermissionQuickPick = undefined;
       quickPick.dispose();
       if (selected) {
-        this.hostClient?.resolvePermission(permission.requestId, {
+        this.hostBridge?.resolvePermission(permission.requestId, {
           outcome: "selected",
           optionId: selected.optionId
         });
       } else {
-        this.hostClient?.resolvePermission(permission.requestId, { outcome: "cancelled" });
+        this.hostBridge?.resolvePermission(permission.requestId, { outcome: "cancelled" });
       }
     });
 
@@ -1643,6 +952,11 @@ export class AcpChatPanel {
         this.activePermissionQuickPick = undefined;
       }
       quickPick.dispose();
+      // In remote Herdr mode, dismissing QuickPick leaves approval open in the Herdr terminal;
+      // in in-process mode there is no terminal UI, so cancel explicitly to avoid hanging.
+      if (!isRemote) {
+        this.hostBridge?.resolvePermission(permission.requestId, { outcome: "cancelled" });
+      }
     });
 
     quickPick.show();
@@ -1680,28 +994,6 @@ export class AcpChatPanel {
         .toString()
     }));
     return enriched;
-  }
-
-  private async drainSessionUpdates(): Promise<void> {
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-
-  private async buildPromptBlocks(text: string, images?: AcpImageAttachment[]): Promise<AcpPromptBlock[]> {
-    const blocks: AcpPromptBlock[] = [];
-
-    for (const image of images ?? []) {
-      blocks.push({
-        type: "image",
-        mimeType: image.mimeType,
-        data: await readAcpImageBase64(this.panelHome, image)
-      });
-    }
-
-    if (text) {
-      blocks.push({ type: "text", text });
-    }
-
-    return blocks;
   }
 
   private title(): string {
@@ -1807,17 +1099,6 @@ export class AcpChatPanel {
   }
 }
 
-function extractTextFromContent(content: unknown): string {
-  if (!content || typeof content !== "object") {
-    return "";
-  }
-  const block = content as { type?: string; text?: string };
-  if (block.type === "text" && typeof block.text === "string") {
-    return block.text;
-  }
-  return "";
-}
-
 function migrateLegacyToolMessages(messages: AcpChatMessage[]): AcpChatMessage[] {
   const result: AcpChatMessage[] = [];
 
@@ -1890,56 +1171,6 @@ function normalizeToolStatus(value: unknown): AcpToolCallStatus {
   return "in_progress";
 }
 
-function parseLocations(value: unknown): AcpToolCallLocation[] | undefined {
-  if (!Array.isArray(value)) {
-    return undefined;
-  }
-
-  const locations: AcpToolCallLocation[] = [];
-  for (const item of value) {
-    if (!item || typeof item !== "object") {
-      continue;
-    }
-    const location = item as { path?: string; line?: number };
-    if (typeof location.path !== "string") {
-      continue;
-    }
-    const entry: AcpToolCallLocation = { path: location.path };
-    if (typeof location.line === "number") {
-      entry.line = location.line;
-    }
-    locations.push(entry);
-  }
-
-  return locations.length ? locations : undefined;
-}
-
-function parseToolCallFromUpdate(
-  update: Record<string, unknown>,
-  defaultStatus?: AcpToolCallStatus
-): AcpToolCallInfo {
-  const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : crypto.randomUUID();
-  const title = typeof update.title === "string" ? update.title : "Tool";
-  const kind = typeof update.kind === "string" ? update.kind : "other";
-  const status = normalizeToolStatus(
-    typeof update.status === "string" ? update.status : defaultStatus ?? "in_progress"
-  );
-
-  const locations =
-    parseLocations(update.locations) ?? extractToolCallLocationsFromInput(update.rawInput);
-
-  return {
-    toolCallId,
-    title,
-    kind,
-    status,
-    locations,
-    content: Array.isArray(update.content) ? update.content : undefined,
-    rawInput: update.rawInput,
-    rawOutput: update.rawOutput
-  };
-}
-
 function mergeToolCallInfo(existing: AcpToolCallInfo, incoming: AcpToolCallInfo): AcpToolCallInfo {
   return {
     toolCallId: incoming.toolCallId || existing.toolCallId,
@@ -1953,59 +1184,13 @@ function mergeToolCallInfo(existing: AcpToolCallInfo, incoming: AcpToolCallInfo)
   };
 }
 
-function parsePlanEntries(update: Record<string, unknown>): AcpPlanEntry[] {
-  if (!Array.isArray(update.entries)) {
-    return [];
-  }
-
-  const entries: AcpPlanEntry[] = [];
-  for (const item of update.entries) {
-    if (!item || typeof item !== "object") {
-      continue;
-    }
-    const step = item as { content?: unknown; status?: unknown; priority?: unknown };
-    const content = typeof step.content === "string" ? step.content.trim() : "";
-    if (!content) {
-      continue;
-    }
-    const status =
-      step.status === "completed" || step.status === "in_progress" ? step.status : "pending";
-    const entry: AcpPlanEntry = { content, status };
-    if (typeof step.priority === "string" && step.priority) {
-      entry.priority = step.priority;
-    }
-    entries.push(entry);
-  }
-  return entries;
-}
-
-function formatPlanText(update: Record<string, unknown>): string {
-  const entries = update.entries;
-  if (!Array.isArray(entries) || !entries.length) {
-    return typeof update.title === "string" ? update.title : "";
-  }
-
-  return entries
-    .map((entry, index) => {
-      if (!entry || typeof entry !== "object") {
-        return "";
-      }
-      const step = entry as { content?: string; status?: string };
-      const content = typeof step.content === "string" ? step.content : "Step";
-      const status = typeof step.status === "string" ? ` [${step.status}]` : "";
-      return `${index + 1}. ${content}${status}`;
-    })
-    .filter(Boolean)
-    .join("\n");
-}
-
 function truncate(value: string, maxLength: number): string {
   return value.length <= maxLength ? value : `${value.slice(0, maxLength - 1)}…`;
 }
 
 function isExistingDirectory(dirPath: string): boolean {
   try {
-    return fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory();
+    return Boolean(dirPath) && fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory();
   } catch {
     return false;
   }

@@ -54,9 +54,12 @@ export function buildHcCommandArgv(
  * ACP `terminal/*` handler that delegates to `hc` child terminals when running inside
  * herdr-core (`$HC_TERMINAL_ID`), and falls back to local `child_process.spawn` otherwise.
  */
-export function createHcBackedTerminalHandler(defaultCwd?: string): AcpTerminalHandler {
+export function createHcBackedTerminalHandler(
+  defaultCwd?: string,
+  options?: { useHc?: boolean }
+): AcpTerminalHandler {
   const entries = new Map<string, TerminalEntry>();
-  const useHc = Boolean(getHcTerminalId());
+  const useHc = options?.useHc === false ? false : Boolean(getHcTerminalId());
 
   return {
     async createTerminal(params) {

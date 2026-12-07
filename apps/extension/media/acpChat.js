@@ -1901,6 +1901,17 @@
       case "messageUpdate":
         updateMessage(message.message);
         break;
+      case "messageRemove": {
+        if (message.id) {
+          const row = rowById.get(message.id);
+          if (row) {
+            row.remove();
+            rowById.delete(message.id);
+          }
+          renderEmptyState();
+        }
+        break;
+      }
       case "assistantDelta":
         scheduleDelta(message);
         break;

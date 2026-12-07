@@ -1,5 +1,6 @@
 export * from "./types.js";
 export * from "./agentRegistry.js";
+export * from "./providerHooks.js";
 export * from "./configNormalization.js";
 export * from "./resolveCommand.js";
 export * from "./sdk.js";

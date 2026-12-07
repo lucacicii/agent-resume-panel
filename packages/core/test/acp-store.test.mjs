@@ -7,6 +7,7 @@ import {
   acpStoreLockPath,
   appendAcpThreadMessage,
   deleteAcpSessionRecord,
+  deleteAcpThreadMessage,
   insertAcpSessionRecord,
   loadAcpSessionRecords,
   loadAcpThreadMessages,
@@ -79,6 +80,32 @@ test("ACP store reclaims a stale cross-process lock", async () => {
 
     await insertAcpSessionRecord(panelHome, record("recovered", 1));
     assert.equal((await loadAcpSessionRecords(panelHome))[0]?.id, "recovered");
+  } finally {
+    await fs.rm(panelHome, { recursive: true, force: true });
+  }
+});
+
+test("ACP thread message tombstone deletes and allows later re-append", async () => {
+  const panelHome = await fs.mkdtemp(path.join(os.tmpdir(), "agent-resume-acp-tombstone-"));
+  try {
+    await appendAcpThreadMessage(panelHome, "chat-tomb", { id: "m1", timestamp: 10 });
+    await appendAcpThreadMessage(panelHome, "chat-tomb", { id: "plan:p1", timestamp: 20 });
+    assert.deepEqual(
+      (await loadAcpThreadMessages(panelHome, "chat-tomb")).map((m) => m.id),
+      ["m1", "plan:p1"]
+    );
+
+    await deleteAcpThreadMessage(panelHome, "chat-tomb", "plan:p1");
+    assert.deepEqual(
+      (await loadAcpThreadMessages(panelHome, "chat-tomb")).map((m) => m.id),
+      ["m1"]
+    );
+
+    await appendAcpThreadMessage(panelHome, "chat-tomb", { id: "plan:p1", timestamp: 30 });
+    assert.deepEqual(
+      (await loadAcpThreadMessages(panelHome, "chat-tomb")).map((m) => m.id),
+      ["m1", "plan:p1"]
+    );
   } finally {
     await fs.rm(panelHome, { recursive: true, force: true });
   }
