@@ -5,26 +5,35 @@ import {
   type CatalogArchiveScope,
   GTD_STATUSES,
   type GtdStatus,
+  type NoteFrontmatter,
   type NoteOwner,
   type NoteRecord,
   NotesStore,
+  TASK_KNOWLEDGE_BEGIN,
+  TASK_KNOWLEDGE_END,
   absFromRelMdPath,
   archiveNoteDirectories,
   archiveNotes,
   archiveProjectInCatalog,
   archiveSessionsInCatalog,
+  buildNoteDocument,
   clearNotesGtdByStatus,
   clearNotesGtdStatus,
   clearSessionGtdByStatus,
   clearSessionsGtdStatus,
   ensureExtensionCatalogSchema,
+  ensureTaskKnowledgeRegion,
+  expandHome,
+  fileMtimeMs,
   findExistingCatalogSessionKeys,
   getCatalogSessionDetail,
   getNoteById,
   getNoteByRelPath,
   getNoteSubtree,
   getParentLink,
+  getProjectById,
   isArchivableRelDir,
+  isTaskFrontmatter,
   listAllNoteDirectories,
   listAllNotes,
   listChildLinks,
@@ -34,7 +43,10 @@ import {
   listProjects,
   listSessionNotes,
   listTasks,
+  normalizeNoteFilename,
+  normalizeProjectPath,
   normalizeRelDir,
+  normalizeTaskDocument,
   ownerRelDirWithSubPath,
   parseNoteDocument,
   queryCatalogSessions,
@@ -45,7 +57,11 @@ import {
   resetSearchIndexSchemaCache,
   resolveIndexedProjectId,
   setNotesGtdStatus,
+  setProjectAliasById,
+  setProjectPinnedInCatalog,
+  setSessionSummaryInCatalog,
   setSessionsGtdStatus,
+  setUserTitleInCatalog,
   syncAgentSessions,
   syncSearchIndex,
   unarchiveNoteDirectories,
@@ -513,6 +529,67 @@ function filterNoteRecords(
   return filtered.slice(0, limit);
 }
 
+function withAbsPath(panelHome: string, note: NoteRecord) {
+  return {
+    ...note,
+    absPath: absFromRelMdPath(panelHome, note.relMdPath)
+  };
+}
+
+function applyTaskKnowledgeBody(
+  existingBody: string,
+  content: string,
+  mode: "replace" | "append"
+): string {
+  const ensured = ensureTaskKnowledgeRegion(existingBody);
+  const beginIdx = ensured.indexOf(TASK_KNOWLEDGE_BEGIN);
+  const endIdx = ensured.indexOf(TASK_KNOWLEDGE_END);
+  if (beginIdx < 0 || endIdx <= beginIdx) {
+    return mode === "replace"
+      ? content
+      : existingBody.trim()
+        ? `${existingBody.trimEnd()}\n\n${content}`
+        : content;
+  }
+  const before = ensured.slice(0, beginIdx + TASK_KNOWLEDGE_BEGIN.length);
+  const inner = ensured.slice(beginIdx + TASK_KNOWLEDGE_BEGIN.length, endIdx).trim();
+  const after = ensured.slice(endIdx);
+  const trimmedContent = content.trim();
+  const nextInner =
+    mode === "replace"
+      ? trimmedContent
+      : inner
+        ? `${inner}\n\n${trimmedContent}`
+        : trimmedContent;
+  return nextInner ? `${before}\n\n${nextInner}\n\n${after}` : `${before}\n\n${after}`;
+}
+
+function applyBodyPatches(
+  body: string,
+  edits: Array<{ oldText: string; newText: string; replaceAll?: boolean }>
+): { body?: string; error?: string } {
+  let current = body;
+  for (let i = 0; i < edits.length; i += 1) {
+    const edit = edits[i];
+    if (!edit.oldText) {
+      return { error: `Patch edit #${i + 1} failed: oldText must be non-empty.` };
+    }
+    const occurrences = current.split(edit.oldText).length - 1;
+    if (occurrences === 0) {
+      return { error: `Patch edit #${i + 1} failed: oldText not found in note body.` };
+    }
+    if (occurrences > 1 && !edit.replaceAll) {
+      return {
+        error: `Patch edit #${i + 1} matched ${occurrences} occurrences; provide more surrounding context or set replaceAll=true.`
+      };
+    }
+    current = edit.replaceAll
+      ? current.split(edit.oldText).join(edit.newText)
+      : current.replace(edit.oldText, () => edit.newText);
+  }
+  return { body: current };
+}
+
 export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
   const server = new McpServer({
     name: MCP_SERVER_NAME,
@@ -523,6 +600,31 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
   let lastSearchSyncMs = 0;
   let lastSyncedAtIso: string | undefined;
   let activeFreshSync: Promise<void> | undefined;
+  let notesStorePromise: Promise<NotesStore> | undefined;
+
+  async function getNotesStore(): Promise<NotesStore> {
+    if (!notesStorePromise) {
+      notesStorePromise = (async () => {
+        await ensureExtensionCatalogSchema(paths.catalogDbPath);
+        const store = new NotesStore(paths.catalogDbPath, paths.panelHome);
+        await store.initialize();
+        return store;
+      })().catch((error) => {
+        notesStorePromise = undefined;
+        throw error;
+      });
+    }
+    return notesStorePromise;
+  }
+
+  async function syncSearchIndexAfterWrite(): Promise<void> {
+    if (!(await fileExists(paths.searchIndexDbPath))) {
+      return;
+    }
+    await syncSearchIndexIfPresent(paths);
+    lastSearchSyncMs = Date.now();
+    lastSyncedAtIso = new Date(lastSearchSyncMs).toISOString();
+  }
 
   async function ensureFreshSearchIndex(forceRefresh = false): Promise<string | undefined> {
     const startSync = (mode: {
@@ -1627,10 +1729,6 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       }
     },
     async ({ name, parentRelDir: parentRelInput, scope, projectPath, provider, sessionId, subPath }) => {
-      await ensureExtensionCatalogSchema(paths.catalogDbPath);
-      const store = new NotesStore(paths.catalogDbPath, paths.panelHome);
-      await store.initialize();
-
       const resolved = resolveNoteDirectoryInput({
         relDir: parentRelInput,
         scope,
@@ -1644,6 +1742,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       }
 
       try {
+        const store = await getNotesStore();
         const created = await store.createDirectory(
           resolved.owner && !resolved.subPath ? resolved.owner : { relDir: resolved.relDir },
           name
@@ -2090,6 +2189,850 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         matchedCount: existingIds.length,
         notFound
       });
+    }
+  );
+
+  server.registerTool(
+    "create_note",
+    {
+      title: "Create Markdown Note",
+      description:
+        "Create a new Markdown note in library, a project directory, a session directory, an existing relDir, or as a linked child note under an existing project note or task.",
+      inputSchema: {
+        parentNoteId: z
+          .string()
+          .optional()
+          .describe("Create as a linked child note under this project note or task. Mutually exclusive with relDir/scope."),
+        relDir: z
+          .string()
+          .optional()
+          .describe("Existing relative directory under notes/ (e.g. 'library', 'library/specs')."),
+        scope: z
+          .enum(["library", "project", "session"])
+          .optional()
+          .describe("Owner scope when relDir and parentNoteId are omitted."),
+        projectPath: z.string().optional().describe("Project path when scope='project' (optional for scope='session')."),
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
+        sessionId: z.string().optional().describe("Session ID when scope='session'."),
+        subPath: z.string().optional().describe("Optional nested subpath under the owner directory."),
+        title: z
+          .string()
+          .optional()
+          .describe("Optional note title. Prepended as an H1 heading if body does not already start with '# '."),
+        filename: z
+          .string()
+          .optional()
+          .describe("Optional custom Markdown filename (e.g. 'api-design.md')."),
+        body: z.string().optional().describe("Markdown body content (without YAML frontmatter)."),
+        gtdStatus: z.enum(GTD_STATUSES).optional().describe("Optional initial GTD status tag.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async ({
+      parentNoteId,
+      relDir,
+      scope,
+      projectPath,
+      provider,
+      sessionId,
+      subPath,
+      title,
+      filename,
+      body,
+      gtdStatus
+    }) => {
+      const trimmedParentId = parentNoteId?.trim();
+      if (trimmedParentId && (relDir?.trim() || scope !== undefined)) {
+        return errorToolResult("parentNoteId is mutually exclusive with relDir and scope.");
+      }
+
+      const trimmedFilename = filename?.trim();
+      if (trimmedFilename && !normalizeNoteFilename(trimmedFilename)) {
+        return errorToolResult(`Invalid note filename: '${filename}'.`);
+      }
+
+      let initialBody = body ?? "";
+      const trimmedTitle = title?.trim();
+      if (trimmedTitle && !/^\s*#\s+/.test(initialBody)) {
+        initialBody = initialBody.trim() ? `# ${trimmedTitle}\n\n${initialBody}` : `# ${trimmedTitle}\n`;
+      }
+
+      try {
+        const store = await getNotesStore();
+        let record: NoteRecord;
+        if (trimmedParentId) {
+          record = await store.createLinkedChildNote(trimmedParentId, initialBody);
+        } else {
+          const resolved = resolveNoteDirectoryInput({
+            relDir,
+            scope,
+            projectPath,
+            provider,
+            sessionId,
+            subPath
+          });
+          if (resolved.error || !resolved.relDir) {
+            return errorToolResult(resolved.error ?? "Invalid note destination.");
+          }
+          record = resolved.owner
+            ? await store.createNote(resolved.owner, initialBody, resolved.subPath)
+            : await store.createNoteInDir(resolved.relDir, initialBody);
+        }
+
+        if (trimmedFilename) {
+          try {
+            record = await store.renameNote(record.noteId, trimmedFilename);
+          } catch (renameError) {
+            await store.deleteNote(record.noteId).catch(() => {});
+            throw renameError;
+          }
+        }
+
+        if (gtdStatus) {
+          record = await store.setNoteGtdStatus(record.noteId, gtdStatus);
+        }
+
+        await syncSearchIndexAfterWrite();
+        return jsonToolResult({
+          note: withAbsPath(paths.panelHome, record),
+          ...(trimmedParentId ? { parentNoteId: trimmedParentId } : {})
+        });
+      } catch (error) {
+        return errorToolResult(error instanceof Error ? error.message : String(error));
+      }
+    }
+  );
+
+  server.registerTool(
+    "create_task",
+    {
+      title: "Create Task Note",
+      description:
+        "Create a library-scoped task note (work: true) with structured task frontmatter, filename synchronized to title, and a task-knowledge region.",
+      inputSchema: {
+        title: z.string().min(1).describe("Task title (also used for the heading and filename)."),
+        body: z
+          .string()
+          .optional()
+          .describe("Optional Markdown content placed inside the task-knowledge region."),
+        next: z.string().optional().describe("Concrete next action for the task."),
+        decision: z.string().optional().describe("Pending decision owed for this task."),
+        sessions: z
+          .array(z.string().min(1))
+          .max(100)
+          .optional()
+          .describe("Linked catalog session keys (e.g. ['codex:sess-123'])."),
+        projects: z
+          .array(z.string().min(1))
+          .max(100)
+          .optional()
+          .describe("Referenced project directory paths."),
+        primaryProject: z.string().optional().describe("Default project path for new sessions on this task."),
+        gtdStatus: z.enum(GTD_STATUSES).optional().describe("Optional initial GTD status tag.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async ({ title, body, next, decision, sessions, projects, primaryProject, gtdStatus }) => {
+      const trimmedTitle = title.trim();
+      if (!trimmedTitle) {
+        return errorToolResult("Task title must be non-empty.");
+      }
+      try {
+        const store = await getNotesStore();
+        let record = await store.createTask({
+          title: trimmedTitle,
+          next: next?.trim() || undefined,
+          decision: decision?.trim() || undefined,
+          sessions,
+          projects,
+          primaryProject: primaryProject?.trim() || undefined
+        });
+
+        if (body !== undefined && body.trim() !== "") {
+          const absPath = absFromRelMdPath(paths.panelHome, record.relMdPath);
+          const raw = await readNoteFile(absPath);
+          const doc = parseNoteDocument(raw);
+          const nextBody = applyTaskKnowledgeBody(doc.body, body, "replace");
+          record = await store.writeValidatedNoteContent(
+            record.noteId,
+            buildNoteDocument(doc.frontmatter, nextBody)
+          );
+        }
+
+        if (gtdStatus) {
+          record = await store.setNoteGtdStatus(record.noteId, gtdStatus);
+        }
+
+        await syncSearchIndexAfterWrite();
+        return jsonToolResult({
+          note: withAbsPath(paths.panelHome, record)
+        });
+      } catch (error) {
+        return errorToolResult(error instanceof Error ? error.message : String(error));
+      }
+    }
+  );
+
+  server.registerTool(
+    "update_note",
+    {
+      title: "Update Note or Task",
+      description:
+        "Update a note or task's Markdown body (replace, append, or patch) and/or metadata while preserving system frontmatter. Supports optimistic concurrency via expectedUpdatedAtMs.",
+      inputSchema: {
+        noteId: z.string().optional().describe("Target note UUID."),
+        relMdPath: z
+          .string()
+          .optional()
+          .describe("Target relative Markdown path under panelHome (e.g. notes/library/xxx.md)."),
+        mode: z
+          .enum(["replace", "append", "patch"])
+          .optional()
+          .describe("Body edit mode: 'replace', 'append', or 'patch'."),
+        body: z.string().optional().describe("Markdown body for mode='replace' or mode='append'."),
+        appendTarget: z
+          .enum(["knowledge", "end"])
+          .optional()
+          .describe("For mode='append' on task notes: 'knowledge' (default, inside task-knowledge markers) or 'end' (end of file)."),
+        edits: z
+          .array(
+            z.object({
+              oldText: z.string().min(1).describe("Exact substring to find in the note body."),
+              newText: z.string().describe("Replacement text."),
+              replaceAll: z.boolean().optional().describe("Replace all occurrences when true (default false).")
+            })
+          )
+          .min(1)
+          .max(50)
+          .optional()
+          .describe("Targeted text replacements for mode='patch'."),
+        title: z
+          .string()
+          .nullable()
+          .optional()
+          .describe("Update title (syncs heading and filename for tasks; pass null to clear on normal notes)."),
+        filename: z
+          .string()
+          .optional()
+          .describe("Rename Markdown file (normal notes only; task filenames automatically follow title)."),
+        gtdStatus: z
+          .enum(GTD_STATUSES)
+          .nullable()
+          .optional()
+          .describe("Set GTD status, or pass null to clear."),
+        next: z.string().nullable().optional().describe("Task-only: set next action, or null to clear."),
+        decision: z.string().nullable().optional().describe("Task-only: set pending decision, or null to clear."),
+        sessions: z
+          .array(z.string().min(1))
+          .max(200)
+          .optional()
+          .describe("Task-only: replace linked session keys (mutually exclusive with addSessions/removeSessions)."),
+        addSessions: z
+          .array(z.string().min(1))
+          .max(200)
+          .optional()
+          .describe("Task-only: append linked session keys."),
+        removeSessions: z
+          .array(z.string().min(1))
+          .max(200)
+          .optional()
+          .describe("Task-only: remove linked session keys."),
+        projects: z
+          .array(z.string().min(1))
+          .max(200)
+          .optional()
+          .describe("Task-only: replace referenced project paths."),
+        primaryProject: z
+          .string()
+          .nullable()
+          .optional()
+          .describe("Task-only: set primary project path, or null to clear."),
+        expectedUpdatedAtMs: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Optional optimistic concurrency guard (from read_note's note.updatedAtMs).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async ({
+      noteId,
+      relMdPath,
+      mode,
+      body,
+      appendTarget,
+      edits,
+      title,
+      filename,
+      gtdStatus,
+      next,
+      decision,
+      sessions,
+      addSessions,
+      removeSessions,
+      projects,
+      primaryProject,
+      expectedUpdatedAtMs
+    }) => {
+      if (!noteId?.trim() && !relMdPath?.trim()) {
+        return errorToolResult("Provide either noteId or relMdPath.");
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+
+      const effectiveMode = mode ?? (edits !== undefined ? "patch" : undefined);
+      if (effectiveMode === undefined && body !== undefined) {
+        return errorToolResult("Specify mode ('replace' or 'append') when providing body.");
+      }
+      if (effectiveMode === "patch" && (!edits || edits.length === 0)) {
+        return errorToolResult("edits is required when mode='patch'.");
+      }
+      if ((effectiveMode === "replace" || effectiveMode === "append") && body === undefined) {
+        return errorToolResult(`body is required when mode='${effectiveMode}'.`);
+      }
+      if (sessions !== undefined && (addSessions !== undefined || removeSessions !== undefined)) {
+        return errorToolResult("sessions is mutually exclusive with addSessions/removeSessions.");
+      }
+
+      const hasTaskFieldInput =
+        next !== undefined ||
+        decision !== undefined ||
+        sessions !== undefined ||
+        addSessions !== undefined ||
+        removeSessions !== undefined ||
+        projects !== undefined ||
+        primaryProject !== undefined;
+      const hasAnyMutation =
+        effectiveMode !== undefined ||
+        title !== undefined ||
+        filename !== undefined ||
+        gtdStatus !== undefined ||
+        hasTaskFieldInput;
+      if (!hasAnyMutation) {
+        return errorToolResult("No update fields provided.");
+      }
+
+      try {
+        const store = await getNotesStore();
+        const note = noteId?.trim()
+          ? await getNoteById(paths.catalogDbPath, noteId.trim())
+          : await getNoteByRelPath(paths.catalogDbPath, relMdPath!.trim());
+        if (!note) {
+          return errorToolResult("Note not found.");
+        }
+
+        const absPath = absFromRelMdPath(paths.panelHome, note.relMdPath);
+        if (expectedUpdatedAtMs !== undefined) {
+          const currentFsMtimeMs = await fileMtimeMs(absPath);
+          if (expectedUpdatedAtMs !== note.updatedAtMs && expectedUpdatedAtMs !== currentFsMtimeMs) {
+            return errorToolResult(
+              `Concurrency conflict: expectedUpdatedAtMs=${expectedUpdatedAtMs}, but note has updatedAtMs=${note.updatedAtMs} (fsMtimeMs=${currentFsMtimeMs}). Re-read the note before updating.`
+            );
+          }
+        }
+
+        const raw = await readNoteFile(absPath);
+        const doc = parseNoteDocument(raw);
+        const isTask = isTaskFrontmatter(doc.frontmatter);
+
+        if (!isTask && hasTaskFieldInput) {
+          return errorToolResult(
+            "Task-only fields (next, decision, sessions, addSessions, removeSessions, projects, primaryProject) can only be updated on task notes (work: true)."
+          );
+        }
+        if (isTask && filename !== undefined) {
+          return errorToolResult(
+            "Cannot set filename directly on a task note; update title instead and the filename will follow automatically."
+          );
+        }
+        if (isTask && title === null) {
+          return errorToolResult("Task title cannot be cleared to null.");
+        }
+        if (isTask && title !== undefined && title !== null && !title.trim()) {
+          return errorToolResult("Task title must be non-empty.");
+        }
+
+        let nextFm: NoteFrontmatter = { ...doc.frontmatter };
+        let nextBody = doc.body;
+        let contentChanged = false;
+        const updatedFields: string[] = [];
+
+        if (effectiveMode === "replace") {
+          nextBody = body!;
+          contentChanged = true;
+          updatedFields.push("body");
+        } else if (effectiveMode === "append") {
+          if (isTask && appendTarget !== "end") {
+            nextBody = applyTaskKnowledgeBody(nextBody, body!, "append");
+          } else {
+            nextBody = nextBody.trim() ? `${nextBody.trimEnd()}\n\n${body!}` : body!;
+          }
+          contentChanged = true;
+          updatedFields.push("body");
+        } else if (effectiveMode === "patch") {
+          const patched = applyBodyPatches(nextBody, edits!);
+          if (patched.error || patched.body === undefined) {
+            return errorToolResult(patched.error ?? "Failed to apply patch edits.");
+          }
+          nextBody = patched.body;
+          contentChanged = true;
+          updatedFields.push("body");
+        }
+
+        if (title !== undefined) {
+          if (title === null || !title.trim()) {
+            delete nextFm.title;
+          } else {
+            nextFm.title = title.trim();
+          }
+          contentChanged = true;
+          updatedFields.push("title");
+        }
+
+        if (isTask) {
+          if (next !== undefined) {
+            const trimmed = next?.trim();
+            if (trimmed) nextFm.next = trimmed;
+            else delete nextFm.next;
+            contentChanged = true;
+            updatedFields.push("next");
+          }
+          if (decision !== undefined) {
+            const trimmed = decision?.trim();
+            if (trimmed) nextFm.decision = trimmed;
+            else delete nextFm.decision;
+            contentChanged = true;
+            updatedFields.push("decision");
+          }
+          if (sessions !== undefined) {
+            const cleaned = [...new Set(sessions.map((s) => s.trim()).filter(Boolean))];
+            if (cleaned.length > 0) nextFm.sessions = cleaned;
+            else delete nextFm.sessions;
+            contentChanged = true;
+            updatedFields.push("sessions");
+          } else if (addSessions !== undefined || removeSessions !== undefined) {
+            const set = new Set(nextFm.sessions ?? []);
+            for (const item of addSessions ?? []) {
+              const trimmed = item.trim();
+              if (trimmed) set.add(trimmed);
+            }
+            for (const item of removeSessions ?? []) {
+              set.delete(item.trim());
+            }
+            const merged = [...set];
+            if (merged.length > 0) nextFm.sessions = merged;
+            else delete nextFm.sessions;
+            contentChanged = true;
+            updatedFields.push("sessions");
+          }
+          if (projects !== undefined) {
+            const cleaned = [
+              ...new Set(projects.map((p) => normalizeProjectPath(p.trim())).filter(Boolean))
+            ];
+            if (cleaned.length > 0) nextFm.projects = cleaned;
+            else delete nextFm.projects;
+            contentChanged = true;
+            updatedFields.push("projects");
+          }
+          if (primaryProject !== undefined) {
+            const trimmed = primaryProject?.trim();
+            if (trimmed) nextFm.primaryProject = normalizeProjectPath(trimmed);
+            else delete nextFm.primaryProject;
+            contentChanged = true;
+            updatedFields.push("primaryProject");
+          }
+
+          if (contentChanged && title !== undefined && title !== null) {
+            const normalized = normalizeTaskDocument(nextFm, nextBody, { name: title.trim() });
+            nextFm = normalized.frontmatter;
+            nextBody = normalized.body;
+          }
+        }
+
+        let record: NoteRecord = note;
+        if (contentChanged) {
+          record = await store.writeValidatedNoteContent(
+            record.noteId,
+            buildNoteDocument(nextFm, nextBody)
+          );
+        }
+
+        if (filename !== undefined) {
+          record = await store.renameNote(record.noteId, filename.trim());
+          updatedFields.push("filename");
+        }
+
+        if (gtdStatus !== undefined) {
+          record =
+            gtdStatus === null
+              ? await store.clearNoteGtdStatus(record.noteId)
+              : await store.setNoteGtdStatus(record.noteId, gtdStatus);
+          updatedFields.push("gtdStatus");
+        }
+
+        await syncSearchIndexAfterWrite();
+        const finalAbsPath = absFromRelMdPath(paths.panelHome, record.relMdPath);
+        const finalParsed = parseNoteDocument(await readNoteFile(finalAbsPath));
+
+        return jsonToolResult({
+          note: withAbsPath(paths.panelHome, record),
+          frontmatter: finalParsed.frontmatter,
+          updatedFields
+        });
+      } catch (error) {
+        return errorToolResult(error instanceof Error ? error.message : String(error));
+      }
+    }
+  );
+
+  server.registerTool(
+    "move_note",
+    {
+      title: "Move Note",
+      description:
+        "Move a note (and its .assets folder) to another directory or scope (library, project, session, or relDir). Updates frontmatter ownership and unarchives target ancestor directories.",
+      inputSchema: {
+        noteId: z.string().min(1).describe("Note UUID to move."),
+        relDir: z
+          .string()
+          .optional()
+          .describe("Target relative directory under notes/ (e.g. 'library/specs')."),
+        scope: z
+          .enum(["library", "project", "session"])
+          .optional()
+          .describe("Target owner scope when relDir is omitted."),
+        projectPath: z.string().optional().describe("Project path when scope='project'."),
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
+        sessionId: z.string().optional().describe("Session ID when scope='session'."),
+        subPath: z.string().optional().describe("Optional nested subpath under the target owner directory.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ noteId, relDir, scope, projectPath, provider, sessionId, subPath }) => {
+      const resolved = resolveNoteDirectoryInput({
+        relDir,
+        scope,
+        projectPath,
+        provider,
+        sessionId,
+        subPath
+      });
+      if (resolved.error || !resolved.relDir) {
+        return errorToolResult(resolved.error ?? "Invalid destination directory.");
+      }
+
+      try {
+        const store = await getNotesStore();
+        const moved = await store.moveNote(
+          noteId.trim(),
+          resolved.owner && !resolved.subPath ? resolved.owner : { relDir: resolved.relDir }
+        );
+        await syncSearchIndexAfterWrite();
+        return jsonToolResult({
+          note: withAbsPath(paths.panelHome, moved)
+        });
+      } catch (error) {
+        return errorToolResult(error instanceof Error ? error.message : String(error));
+      }
+    }
+  );
+
+  server.registerTool(
+    "set_note_parent",
+    {
+      title: "Set Note Parent Link",
+      description:
+        "Link a note under a parent project note or task, or pass parentNoteId=null to unlink it. Enforces cycle detection and scope rules.",
+      inputSchema: {
+        noteId: z.string().min(1).describe("Child note UUID."),
+        parentNoteId: z
+          .string()
+          .nullable()
+          .describe("Parent project note or task UUID, or null to clear the parent link.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ noteId, parentNoteId }) => {
+      const trimmedChild = noteId.trim();
+      const trimmedParent = parentNoteId === null ? null : parentNoteId.trim();
+      if (parentNoteId !== null && !trimmedParent) {
+        return errorToolResult("parentNoteId must be a non-empty string or null.");
+      }
+
+      try {
+        const store = await getNotesStore();
+        await store.setNoteParent(trimmedChild, trimmedParent);
+        await syncSearchIndexAfterWrite();
+        const [parent, children] = await Promise.all([
+          getParentLink(paths.catalogDbPath, trimmedChild),
+          listChildLinks(paths.catalogDbPath, trimmedChild)
+        ]);
+        return jsonToolResult({
+          noteId: trimmedChild,
+          parentNoteId: trimmedParent,
+          links: {
+            parent: parent ?? null,
+            children
+          }
+        });
+      } catch (error) {
+        return errorToolResult(error instanceof Error ? error.message : String(error));
+      }
+    }
+  );
+
+  server.registerTool(
+    "import_notes",
+    {
+      title: "Import Local Markdown Notes",
+      description:
+        "Import one or more local .md files (and any sibling .assets directories) into library, a project directory, a session directory, or an existing relDir.",
+      inputSchema: {
+        sourcePaths: z
+          .array(z.string().min(1))
+          .min(1)
+          .max(100)
+          .describe("Local paths to .md files to import (supports '~' home expansion)."),
+        relDir: z
+          .string()
+          .optional()
+          .describe("Target relative directory under notes/ (e.g. 'library/specs')."),
+        scope: z
+          .enum(["library", "project", "session"])
+          .optional()
+          .describe("Target owner scope when relDir is omitted."),
+        projectPath: z.string().optional().describe("Project path when scope='project'."),
+        provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
+        sessionId: z.string().optional().describe("Session ID when scope='session'."),
+        subPath: z.string().optional().describe("Optional nested subpath under the target owner directory."),
+        gtdStatus: z
+          .enum(GTD_STATUSES)
+          .optional()
+          .describe("Optional GTD status tag applied to all successfully imported notes.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async ({ sourcePaths, relDir, scope, projectPath, provider, sessionId, subPath, gtdStatus }) => {
+      const resolved = resolveNoteDirectoryInput({
+        relDir,
+        scope,
+        projectPath,
+        provider,
+        sessionId,
+        subPath
+      });
+      if (resolved.error || !resolved.relDir) {
+        return errorToolResult(resolved.error ?? "Invalid destination directory.");
+      }
+
+      const expandedPaths = sourcePaths.map((p) => expandHome(p.trim()));
+      try {
+        const store = await getNotesStore();
+        const result = resolved.owner
+          ? await store.importMarkdownFiles(resolved.owner, expandedPaths, resolved.subPath)
+          : await store.importMarkdownFilesToDir(resolved.relDir, expandedPaths);
+
+        let records = result.records;
+        if (gtdStatus && records.length > 0) {
+          await setNotesGtdStatus(
+            paths.catalogDbPath,
+            records.map((r) => r.noteId),
+            gtdStatus
+          );
+          records = records.map((r) => ({ ...r, gtdStatus }));
+        }
+
+        if (result.imported > 0) {
+          await syncSearchIndexAfterWrite();
+        }
+
+        return jsonToolResult({
+          imported: result.imported,
+          skipped: result.skipped,
+          errors: result.errors,
+          notes: records.map((r) => withAbsPath(paths.panelHome, r))
+        });
+      } catch (error) {
+        return errorToolResult(error instanceof Error ? error.message : String(error));
+      }
+    }
+  );
+
+  server.registerTool(
+    "rename_note_directory",
+    {
+      title: "Rename Note Directory",
+      description:
+        "Rename a custom nested note subdirectory and update all indexed notes and subdirectories inside it. Root owner directories cannot be renamed.",
+      inputSchema: {
+        relDir: z.string().min(1).describe("Current relative directory under notes/ (e.g. 'library/old-name')."),
+        newName: z.string().min(1).describe("New folder name (single directory segment).")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async ({ relDir, newName }) => {
+      try {
+        const store = await getNotesStore();
+        const directory = await store.renameDirectory(relDir.trim(), newName.trim());
+        await syncSearchIndexAfterWrite();
+        return jsonToolResult({ directory });
+      } catch (error) {
+        return errorToolResult(error instanceof Error ? error.message : String(error));
+      }
+    }
+  );
+
+  server.registerTool(
+    "update_session_metadata",
+    {
+      title: "Update Session Metadata",
+      description:
+        "Update a session's custom display title (userTitle) and/or summary in Agent Resume Panel's catalog without modifying native agent transcripts.",
+      inputSchema: {
+        provider: z.enum(PROVIDER_VALUES).describe("Agent provider."),
+        sessionId: z.string().min(1).describe("Agent session ID."),
+        userTitle: z.string().min(1).optional().describe("Custom user-facing session title."),
+        summary: z.string().min(1).optional().describe("Session summary text."),
+        summaryLanguage: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional BCP-47 language tag for summary (default 'auto').")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ provider, sessionId, userTitle, summary, summaryLanguage }) => {
+      if (userTitle === undefined && summary === undefined) {
+        return errorToolResult("Provide at least one of userTitle or summary.");
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+
+      try {
+        await ensureExtensionCatalogSchema(paths.catalogDbPath);
+        const trimmedSessionId = sessionId.trim();
+        if (userTitle !== undefined) {
+          await setUserTitleInCatalog(paths.catalogDbPath, provider, trimmedSessionId, userTitle);
+        }
+        if (summary !== undefined) {
+          await setSessionSummaryInCatalog(
+            paths.catalogDbPath,
+            provider,
+            trimmedSessionId,
+            summaryLanguage?.trim() || "auto",
+            summary
+          );
+        }
+        await syncSearchIndexAfterWrite();
+        const detail = await getCatalogSessionDetail(paths.catalogDbPath, provider, trimmedSessionId);
+        return jsonToolResult({
+          session: detail?.session ?? null,
+          nativeHistoryModified: false
+        });
+      } catch (error) {
+        return errorToolResult(error instanceof Error ? error.message : String(error));
+      }
+    }
+  );
+
+  server.registerTool(
+    "update_project",
+    {
+      title: "Update Indexed Project",
+      description:
+        "Update an indexed project's display alias and/or pinned state in Agent Resume Panel's catalog.",
+      inputSchema: {
+        projectId: z.string().optional().describe("Logical project ID (e.g. 'proj_...')."),
+        projectPath: z.string().optional().describe("Indexed project directory path."),
+        alias: z.string().optional().describe("New project display alias (pass empty string to clear)."),
+        pinned: z.boolean().optional().describe("Pin or unpin the project.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ projectId, projectPath, alias, pinned }) => {
+      const target = resolveProjectTargetInput({ projectId, projectPath });
+      if (!target) {
+        return errorToolResult("Provide either projectId or projectPath.");
+      }
+      if (alias === undefined && pinned === undefined) {
+        return errorToolResult("Provide at least one of alias or pinned.");
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+
+      try {
+        await ensureExtensionCatalogSchema(paths.catalogDbPath);
+        const resolvedProjectId = await resolveIndexedProjectId(paths.catalogDbPath, target);
+        if (!resolvedProjectId) {
+          return errorToolResult(`Indexed project not found for '${target}'.`);
+        }
+        if (alias !== undefined) {
+          await setProjectAliasById(paths.catalogDbPath, resolvedProjectId, alias);
+        }
+        if (pinned !== undefined) {
+          await setProjectPinnedInCatalog(paths.catalogDbPath, resolvedProjectId, pinned);
+        }
+        await syncSearchIndexAfterWrite();
+        const project = await getProjectById(paths.catalogDbPath, resolvedProjectId);
+        return jsonToolResult({ project });
+      } catch (error) {
+        return errorToolResult(error instanceof Error ? error.message : String(error));
+      }
     }
   );
 

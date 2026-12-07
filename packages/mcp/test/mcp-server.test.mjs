@@ -142,20 +142,29 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
         "archive_session",
         "clear_note_gtd_status",
         "clear_session_gtd_status",
+        "create_note",
         "create_note_directory",
+        "create_task",
         "get_session",
+        "import_notes",
         "list_note_directories",
         "list_notes",
         "list_projects",
         "list_sessions",
+        "move_note",
         "read_note",
+        "rename_note_directory",
         "search_agent_resume",
         "set_note_gtd_status",
+        "set_note_parent",
         "set_session_gtd_status",
         "unarchive_note",
         "unarchive_note_directory",
         "unarchive_project",
-        "unarchive_session"
+        "unarchive_session",
+        "update_note",
+        "update_project",
+        "update_session_metadata"
       ]);
 
       const notesRes = parseToolJson(
@@ -599,7 +608,7 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
     await stdioClient.connect(stdioTransport);
     try {
       const stdioTools = await stdioClient.listTools();
-      assert.equal(stdioTools.tools.length, 20);
+      assert.equal(stdioTools.tools.length, 29);
       const stdioNotes = parseToolJson(
         await stdioClient.callTool({ name: "list_notes", arguments: { scope: "all" } })
       );
@@ -618,6 +627,302 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
       });
     } finally {
       await stdioClient.close();
+    }
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("MCP server write and update tools (notes, tasks, directories, imports, sessions, projects)", async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "agent-resume-mcp-write-test-"));
+  const panelHome = path.join(tmpRoot, "panel-home");
+  const dbPath = catalogDbPath(panelHome);
+  const idxPath = searchIndexDbPath(panelHome);
+  const projectDir = path.join(tmpRoot, "repo-alpha");
+
+  try {
+    await ensureExtensionCatalogSchema(dbPath);
+    const transcriptFile = path.join(tmpRoot, "codex-write-test.jsonl");
+    const transcriptOriginal = JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "Original transcript line." }]
+      }
+    });
+    await fs.writeFile(transcriptFile, transcriptOriginal, "utf8");
+    const refsJson = JSON.stringify({ kind: "jsonl", paths: [transcriptFile] }).replaceAll("'", "''");
+    await runSqlite(
+      dbPath,
+      `INSERT INTO sessions (
+         provider, agent_session_id, title, project_path, updated_at_ms,
+         archived, message_count, model, branch, source, hidden,
+         transcript_kind, transcript_refs, session_summary, native_project_path
+       ) VALUES (
+         'codex', 'sess-w1', 'Initial Session Title', '${projectDir.replaceAll("'", "''")}', 1700000000000,
+         0, 1, 'gpt-5', 'main', 'cli', 0,
+         'jsonl', '${refsJson}', '', '${projectDir.replaceAll("'", "''")}'
+       );`
+    );
+    await reconcileProjectsFromSessions(dbPath);
+
+    const server = createAgentResumeMcpServer({
+      panelHome,
+      catalogDbPath: dbPath,
+      searchIndexDbPath: idxPath,
+      antigravityHome: path.join(tmpRoot, "agy"),
+      opencodeHome: path.join(tmpRoot, "opencode")
+    });
+    const client = new Client({ name: "write-test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      // Prime search index so write operations sync into it
+      parseToolJson(await client.callTool({ name: "search_agent_resume", arguments: { query: "Initial" } }));
+
+      // 1. create_note in library with title, filename, body, gtdStatus
+      const createdNote = parseToolJson(
+        await client.callTool({
+          name: "create_note",
+          arguments: {
+            scope: "library",
+            title: "Architecture Spec",
+            filename: "arch-spec.md",
+            body: "Initial design for quantum-widget.",
+            gtdStatus: "next"
+          }
+        })
+      );
+      assert.equal(createdNote.note.filename, "arch-spec.md");
+      assert.equal(createdNote.note.gtdStatus, "next");
+      assert.ok(createdNote.note.absPath.endsWith("arch-spec.md"));
+
+      const searchNewNote = parseToolJson(
+        await client.callTool({ name: "search_agent_resume", arguments: { query: "quantum-widget" } })
+      );
+      assert.equal(searchNewNote.total, 1);
+
+      // 2. update_note: patch + optimistic concurrency check + rename + clear GTD
+      const conflictRes = await client.callTool({
+        name: "update_note",
+        arguments: {
+          noteId: createdNote.note.noteId,
+          mode: "append",
+          body: "Should fail",
+          expectedUpdatedAtMs: 12345
+        }
+      });
+      assert.equal(conflictRes.isError, true);
+
+      const patchedNote = parseToolJson(
+        await client.callTool({
+          name: "update_note",
+          arguments: {
+            noteId: createdNote.note.noteId,
+            mode: "patch",
+            edits: [{ oldText: "quantum-widget", newText: "hyper-widget" }],
+            filename: "arch-spec-v2.md",
+            gtdStatus: null,
+            expectedUpdatedAtMs: createdNote.note.updatedAtMs
+          }
+        })
+      );
+      assert.equal(patchedNote.note.filename, "arch-spec-v2.md");
+      assert.equal(patchedNote.note.gtdStatus, undefined);
+      assert.equal(patchedNote.frontmatter.id, createdNote.note.noteId);
+      assert.equal(patchedNote.frontmatter.scope, "library");
+
+      const readPatched = parseToolJson(
+        await client.callTool({ name: "read_note", arguments: { noteId: createdNote.note.noteId } })
+      );
+      assert.match(readPatched.body, /hyper-widget/);
+
+      // 3. create_task + update_note (append inside task-knowledge, title rename, sessions)
+      const createdTask = parseToolJson(
+        await client.callTool({
+          name: "create_task",
+          arguments: {
+            title: "Ship MCP Writes",
+            body: "Step A: design schema.",
+            next: "Implement tools",
+            decision: "No delete tools",
+            sessions: ["codex:sess-w1"],
+            projects: [projectDir],
+            gtdStatus: "next"
+          }
+        })
+      );
+      assert.equal(createdTask.note.filename, "Ship MCP Writes.md");
+      assert.equal(createdTask.note.gtdStatus, "next");
+
+      const updatedTask = parseToolJson(
+        await client.callTool({
+          name: "update_note",
+          arguments: {
+            noteId: createdTask.note.noteId,
+            mode: "append",
+            body: "Step B: add tests.",
+            title: "Ship MCP Write Suite",
+            next: "Run verification",
+            addSessions: ["claude:sess-w2"],
+            removeSessions: ["codex:sess-w1"]
+          }
+        })
+      );
+      assert.equal(updatedTask.note.filename, "Ship MCP Write Suite.md");
+      assert.equal(updatedTask.frontmatter.work, true);
+      assert.equal(updatedTask.frontmatter.title, "Ship MCP Write Suite");
+      assert.equal(updatedTask.frontmatter.next, "Run verification");
+      assert.deepEqual(updatedTask.frontmatter.sessions, ["claude:sess-w2"]);
+
+      const readTask = parseToolJson(
+        await client.callTool({ name: "read_note", arguments: { noteId: createdTask.note.noteId } })
+      );
+      assert.match(readTask.body, /# Ship MCP Write Suite/);
+      const endMarkerIdx = readTask.body.indexOf("<!-- agent-resume:end task-knowledge -->");
+      const stepBIdx = readTask.body.indexOf("Step B: add tests.");
+      assert.ok(stepBIdx > 0 && stepBIdx < endMarkerIdx, "Task append must land inside task-knowledge markers");
+
+      // 4. create_note with parentNoteId + set_note_parent (unlink & re-link & cycle check)
+      const childNote = parseToolJson(
+        await client.callTool({
+          name: "create_note",
+          arguments: {
+            parentNoteId: createdTask.note.noteId,
+            title: "Child Sub-Note",
+            body: "Detailed breakdown."
+          }
+        })
+      );
+      assert.equal(childNote.parentNoteId, createdTask.note.noteId);
+
+      const unlinked = parseToolJson(
+        await client.callTool({
+          name: "set_note_parent",
+          arguments: { noteId: childNote.note.noteId, parentNoteId: null }
+        })
+      );
+      assert.equal(unlinked.links.parent, null);
+
+      const relinked = parseToolJson(
+        await client.callTool({
+          name: "set_note_parent",
+          arguments: { noteId: childNote.note.noteId, parentNoteId: createdTask.note.noteId }
+        })
+      );
+      assert.equal(relinked.links.parent.parentNoteId, createdTask.note.noteId);
+
+      const selfCycle = await client.callTool({
+        name: "set_note_parent",
+        arguments: { noteId: createdTask.note.noteId, parentNoteId: createdTask.note.noteId }
+      });
+      assert.equal(selfCycle.isError, true);
+
+      // 5. move_note + create_note_directory + rename_note_directory
+      const movedNote = parseToolJson(
+        await client.callTool({
+          name: "move_note",
+          arguments: {
+            noteId: createdNote.note.noteId,
+            scope: "project",
+            projectPath: projectDir
+          }
+        })
+      );
+      assert.equal(movedNote.note.scope, "project");
+      assert.equal(movedNote.note.projectPath, projectDir);
+
+      const createdDir = parseToolJson(
+        await client.callTool({
+          name: "create_note_directory",
+          arguments: { parentRelDir: "library", name: "drafts" }
+        })
+      );
+      assert.equal(createdDir.directory.relDir, "library/drafts");
+
+      const dirNote = parseToolJson(
+        await client.callTool({
+          name: "create_note",
+          arguments: { relDir: "library/drafts", title: "Draft One", body: "Draft body." }
+        })
+      );
+      assert.equal(dirNote.note.relDir, "library/drafts");
+
+      const renamedDir = parseToolJson(
+        await client.callTool({
+          name: "rename_note_directory",
+          arguments: { relDir: "library/drafts", newName: "specs" }
+        })
+      );
+      assert.equal(renamedDir.directory.relDir, "library/specs");
+
+      const readAfterDirRename = parseToolJson(
+        await client.callTool({ name: "read_note", arguments: { noteId: dirNote.note.noteId } })
+      );
+      assert.equal(readAfterDirRename.note.relDir, "library/specs");
+
+      // 6. import_notes
+      const importSrcDir = path.join(tmpRoot, "external-md");
+      await fs.mkdir(path.join(importSrcDir, "guide.assets"), { recursive: true });
+      const externalMd = path.join(importSrcDir, "guide.md");
+      await fs.writeFile(externalMd, "# Imported Guide\n\nContains nebula-import-token.\n![img](guide.assets/pic.png)\n", "utf8");
+      await fs.writeFile(path.join(importSrcDir, "guide.assets", "pic.png"), "fake-png", "utf8");
+
+      const importedRes = parseToolJson(
+        await client.callTool({
+          name: "import_notes",
+          arguments: {
+            sourcePaths: [externalMd],
+            relDir: "library/specs",
+            gtdStatus: "reference"
+          }
+        })
+      );
+      assert.equal(importedRes.imported, 1);
+      assert.equal(importedRes.skipped, 0);
+      assert.equal(importedRes.notes[0].gtdStatus, "reference");
+      assert.equal(importedRes.notes[0].relDir, "library/specs");
+
+      const searchImported = parseToolJson(
+        await client.callTool({ name: "search_agent_resume", arguments: { query: "nebula-import-token" } })
+      );
+      assert.equal(searchImported.total, 1);
+
+      // 7. update_session_metadata (must not modify native transcript file)
+      const updatedSession = parseToolJson(
+        await client.callTool({
+          name: "update_session_metadata",
+          arguments: {
+            provider: "codex",
+            sessionId: "sess-w1",
+            userTitle: "Custom Renamed Session",
+            summary: "Summarized MCP write design.",
+            summaryLanguage: "en"
+          }
+        })
+      );
+      assert.equal(updatedSession.nativeHistoryModified, false);
+      assert.equal(updatedSession.session.title, "Custom Renamed Session");
+      assert.equal(updatedSession.session.sessionSummary, "Summarized MCP write design.");
+      assert.equal(await fs.readFile(transcriptFile, "utf8"), transcriptOriginal);
+
+      // 8. update_project
+      const updatedProject = parseToolJson(
+        await client.callTool({
+          name: "update_project",
+          arguments: {
+            projectPath: projectDir,
+            alias: "Alpha Workspace",
+            pinned: true
+          }
+        })
+      );
+      assert.equal(updatedProject.project.alias, "Alpha Workspace");
+      assert.equal(updatedProject.project.pinned, true);
+    } finally {
+      await Promise.all([client.close(), server.close()]);
     }
   } finally {
     await fs.rm(tmpRoot, { recursive: true, force: true });

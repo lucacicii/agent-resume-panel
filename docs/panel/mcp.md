@@ -16,7 +16,7 @@ Once enabled, any MCP-compatible coding agent on your machine can query your loc
 - **Pick up GTD work immediately**: *"List my `@next` GTD tasks and read any linked notes for this project."*
 - **Onboard an agent to project context**: *"Read the project notes and latest conversation transcript for `my-repo` before drafting the implementation plan."*
 
-All **query tools** are **local-first and read-only**. The **archive / unarchive** and **note directory** tools are non-destructive and reversible — they only update Agent Resume Panel's `catalog.db` (and sync `search_index.db` if present) and never delete native coding-agent transcripts or files, working even when VS Code is closed.
+All **query tools** are **local-first and read-only**. The **write / update / import**, **archive / unarchive**, and **note directory** tools are non-destructive — they update Agent Resume Panel's `notes/` and `catalog.db` (and sync `search_index.db` if present), never hard-delete notes or directories, and never modify or delete native coding-agent transcripts or files, working even when VS Code is closed.
 
 ### Supported Clients
 
@@ -61,8 +61,15 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 | `search_agent_resume` | Full-text and fuzzy search across sessions, ACP chats, and notes/tasks |
 | `list_notes` | List notes or GTD tasks filtered by scope (`library` / `project` / `session`), `relDir`, project, session, `archiveScope`, or GTD status |
 | `read_note` | Read full Markdown content, parsed frontmatter, and parent/child note links |
+| `create_note` | Create a new Markdown note in `library`, a project, a session, an existing `relDir`, or as a linked child under a project note or task |
+| `create_task` | Create a library-scoped task note (`work: true`) with structured task frontmatter and a `task-knowledge` region |
+| `update_note` | Update a note or task's body (`replace` / `append` / `patch`), title, filename, task fields, or GTD status with optional optimistic concurrency (`expectedUpdatedAtMs`) |
+| `move_note` | Move a note (and its `.assets` folder) to another directory or scope |
+| `set_note_parent` | Link a note under a parent project note or task, or pass `null` to unlink |
+| `import_notes` | Import one or more local `.md` files (and sibling `.assets` folders) into a target note directory |
 | `list_note_directories` | List note directories (project folders, session folders, and custom nested subdirectories) with `archiveScope` |
 | `create_note_directory` | Create a custom nested subdirectory under `library`, a project, a session, or an existing `parentRelDir` |
+| `rename_note_directory` | Rename a custom nested note subdirectory and update all indexed notes inside it |
 | `archive_note` | Archive one or more notes by `noteId` without deleting Markdown files on disk |
 | `unarchive_note` | Restore archived notes (and any archived ancestor note directories) back to active lists |
 | `archive_note_directory` | Archive a note directory and its nested subdirectories and notes without deleting files on disk |
@@ -74,6 +81,8 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 | `unarchive_session` | Restore archived sessions (and any archived parent project) back to active lists |
 | `archive_project` | Archive an indexed project and its sessions cleanly (auto-unarchives if a new session starts in that directory) |
 | `unarchive_project` | Restore an archived project and optionally its archived sessions (`restoreSessions`, default `true`) |
+| `update_session_metadata` | Update a session's custom display title (`userTitle`) and/or summary in `catalog.db` without touching native transcripts |
+| `update_project` | Update an indexed project's display alias and/or pinned state |
 | `set_session_gtd_status` | Set a GTD status (`inbox` / `next` / `waiting` / `someday` / `reference` / `done`) on one or more CLI sessions |
 | `clear_session_gtd_status` | Clear GTD status tags on specific sessions or in bulk by `status` (e.g. `done`, with optional `projectPath`) |
 | `set_note_gtd_status` | Set a GTD status (`inbox` / `next` / `waiting` / `someday` / `reference` / `done`) on one or more notes by `noteId` |
@@ -93,7 +102,7 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 - **直接承接 GTD 待办**：*“列出我当前项目的 `@next` GTD 任务，并读取关联笔记。”*
 - **快速对齐项目背景**：*“先读取这个项目的笔记和最近一次对话内容，再帮我制定改动方案。”*
 
-所有**查询类工具**均为**纯本地只读**；**归档 / 恢复**与**目录管理**工具均为非破坏性可逆操作，仅更新 Agent Resume Panel 的 `catalog.db` 状态（并同步已存在的 `search_index.db`），**绝不删除任何原生会话文件或笔记文件**，且同样不依赖 VS Code 处于打开状态。
+所有**查询类工具**均为**纯本地只读**；**写入 / 更新 / 导入**、**归档 / 恢复**与**目录管理**工具均为非破坏性操作，仅更新 Agent Resume Panel 的 `notes/` 与 `catalog.db`（并同步已存在的 `search_index.db`），**不提供物理删除能力，也绝不修改或删除任何原生会话文件**，且同样不依赖 VS Code 处于打开状态。
 
 ### 支持的客户端
 
@@ -138,8 +147,15 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 | `search_agent_resume` | 跨会话、ACP 对话与笔记/任务的全文及模糊搜索 |
 | `list_notes` | 按范围（独立/项目/会话）、`relDir`、项目路径、会话、`archiveScope` 或 GTD 状态列出笔记或任务 |
 | `read_note` | 读取指定笔记的完整 Markdown 正文、Frontmatter 与父子关联链接 |
+| `create_note` | 在笔记库、项目、会话、已有 `relDir` 下创建新笔记，或直接创建挂在项目笔记/任务下的关联子笔记 |
+| `create_task` | 创建任务笔记（`work: true`），自动维护结构化 Frontmatter、文件名同步与 `task-knowledge` 知识区 |
+| `update_note` | 更新笔记或任务的正文（`replace` / `append` / `patch`）、标题、文件名、任务字段或 GTD 状态，支持 `expectedUpdatedAtMs` 并发校验 |
+| `move_note` | 将笔记（及 `.assets` 目录）移动到其他目录或归属范围 |
+| `set_note_parent` | 为笔记设置父项目笔记/任务关联，或传 `null` 解除关联 |
+| `import_notes` | 将本地一个或多个 `.md` 文件（及同级 `.assets` 目录）导入到指定笔记目录 |
 | `list_note_directories` | 列出笔记目录（项目目录、会话目录及自定义嵌套子目录）与归档状态 |
 | `create_note_directory` | 在笔记库、项目、会话或已有目录下创建自定义嵌套子目录 |
+| `rename_note_directory` | 重命名自定义嵌套子目录，并同步更新其下所有已索引笔记的路径 |
 | `archive_note` | 按 `noteId` 归档单篇或批量笔记，不删除磁盘 Markdown 文件 |
 | `unarchive_note` | 取消归档单篇或批量笔记（若祖先目录处于归档状态会联动恢复） |
 | `archive_note_directory` | 归档笔记目录及其子目录和现有笔记，不删除磁盘文件 |
@@ -151,6 +167,8 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 | `unarchive_session` | 取消归档指定单条或批量会话（若所属项目处于归档状态会联动恢复） |
 | `archive_project` | 归档已索引项目及其会话（后续同一目录新增会话时会自动取消项目归档） |
 | `unarchive_project` | 恢复已归档项目，并可选是否连带恢复其下已归档会话（`restoreSessions`，默认 `true`） |
+| `update_session_metadata` | 更新会话在面板目录中的自定义标题（`userTitle`）与摘要，不修改原生会话文件 |
+| `update_project` | 更新已索引项目的显示别名（`alias`）或置顶状态（`pinned`） |
 | `set_session_gtd_status` | 为单条或批量 CLI 会话设置 GTD 状态（`inbox` / `next` / `waiting` / `someday` / `reference` / `done`） |
 | `clear_session_gtd_status` | 清除指定会话的 GTD 状态，或按 `status` 批量清除（如清空 `done`，支持可选 `projectPath` 过滤） |
 | `set_note_gtd_status` | 按 `noteId` 为单篇或批量笔记设置 GTD 状态（`inbox` / `next` / `waiting` / `someday` / `reference` / `done`） |
