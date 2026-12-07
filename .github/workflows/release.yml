@@ -33,7 +33,7 @@ jobs:
         run: pnpm run build:all
 
       - name: Run checks
-        run: pnpm run test:menus && pnpm run test:manifest && pnpm run test:core && pnpm run i18n:check
+        run: pnpm run lint:invariants && pnpm run test:invariants && pnpm run test:menus && pnpm run test:manifest && pnpm run test:core && pnpm run test:mcp && pnpm run test:acp-host && pnpm run i18n:check
 
       - name: Publish to VS Code Marketplace (OIDC Trusted Publishing / PAT fallback)
         env:

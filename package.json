@@ -33,7 +33,10 @@
     "i18n:check": "pnpm --filter agent-resume-panel run i18n:check",
     "i18n:check:translations": "pnpm --filter agent-resume-panel run i18n:check:translations",
     "i18n:apply-patches": "node scripts/apply-i18n-patches.mjs",
-    "patch:menus": "node apps/extension/scripts/patch-project-menu-package.mjs"
+    "patch:menus": "node apps/extension/scripts/patch-project-menu-package.mjs",
+    "lint:invariants": "node scripts/check-invariants.mjs",
+    "test:invariants": "node --test scripts/check-invariants.test.mjs",
+    "check": "pnpm run lint:invariants && pnpm run test:invariants && pnpm run compile && pnpm run test:core && pnpm run test:mcp && pnpm run test:acp-host && pnpm run test:menus && pnpm run test:manifest && pnpm run i18n:check"
   },
   "devDependencies": {
     "@types/node": "^24.13.1",

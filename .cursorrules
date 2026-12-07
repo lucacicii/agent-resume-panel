@@ -1,3 +1,0 @@
-Follow AGENTS.md. This monorepo ships the Agent Resume Panel VS Code extension (apps/extension) and its core library (packages/core).
-
-For feature requests without a concrete path or searchable identifier, consult .agents/menus-index.md and then only the matching .agents/menus detail file. Load .agents/extended references only when their subject is relevant.
