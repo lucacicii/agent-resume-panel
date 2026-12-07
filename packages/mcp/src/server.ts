@@ -22,6 +22,7 @@ import {
   clearSessionGtdByStatus,
   clearSessionsGtdStatus,
   ensureExtensionCatalogSchema,
+  ensureOwnerDir,
   ensureTaskKnowledgeRegion,
   expandHome,
   fileMtimeMs,
@@ -501,6 +502,11 @@ function filterNoteRecords(
     includeArchived?: boolean;
     archiveScope?: CatalogArchiveScope;
     relDir?: string;
+    createdSinceMs?: number;
+    createdUntilMs?: number;
+    updatedSinceMs?: number;
+    updatedUntilMs?: number;
+    sortBy?: "updatedAt" | "createdAt";
     limit?: number;
   }
 ): NoteRecord[] {
@@ -525,6 +531,24 @@ function filterNoteRecords(
   } else if (options.gtdStatus) {
     filtered = filtered.filter((n) => n.gtdStatus === options.gtdStatus);
   }
+  if (options.createdSinceMs !== undefined) {
+    filtered = filtered.filter((n) => n.createdAtMs >= options.createdSinceMs!);
+  }
+  if (options.createdUntilMs !== undefined) {
+    filtered = filtered.filter((n) => n.createdAtMs <= options.createdUntilMs!);
+  }
+  if (options.updatedSinceMs !== undefined) {
+    filtered = filtered.filter((n) => n.updatedAtMs >= options.updatedSinceMs!);
+  }
+  if (options.updatedUntilMs !== undefined) {
+    filtered = filtered.filter((n) => n.updatedAtMs <= options.updatedUntilMs!);
+  }
+  const sortKey = options.sortBy ?? "updatedAt";
+  filtered = [...filtered].sort((a, b) =>
+    sortKey === "createdAt"
+      ? b.createdAtMs - a.createdAtMs || b.updatedAtMs - a.updatedAtMs
+      : b.updatedAtMs - a.updatedAtMs || b.createdAtMs - a.createdAtMs
+  );
   const limit = Math.max(1, Math.min(options.limit ?? 50, 200));
   return filtered.slice(0, limit);
 }
@@ -532,7 +556,9 @@ function filterNoteRecords(
 function withAbsPath(panelHome: string, note: NoteRecord) {
   return {
     ...note,
-    absPath: absFromRelMdPath(panelHome, note.relMdPath)
+    absPath: absFromRelMdPath(panelHome, note.relMdPath),
+    createdAtIso: new Date(note.createdAtMs).toISOString(),
+    updatedAtIso: new Date(note.updatedAtMs).toISOString()
   };
 }
 
@@ -624,6 +650,52 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     await syncSearchIndexIfPresent(paths);
     lastSearchSyncMs = Date.now();
     lastSyncedAtIso = new Date(lastSearchSyncMs).toISOString();
+  }
+
+  async function resolveNoteDestination(input: {
+    relDir?: string;
+    scope?: "library" | "project" | "session";
+    projectId?: string;
+    projectPath?: string;
+    provider?: AgentProvider;
+    sessionId?: string;
+    subPath?: string;
+  }): Promise<{ relDir?: string; owner?: NoteOwner; subPath?: string; error?: string }> {
+    let projectPath = input.projectPath?.trim() || undefined;
+    let scope = input.scope;
+    const trimmedProjectId = input.projectId?.trim();
+    if (trimmedProjectId && !projectPath) {
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return {
+          error: `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        };
+      }
+      await ensureExtensionCatalogSchema(paths.catalogDbPath);
+      const project = await getProjectById(paths.catalogDbPath, trimmedProjectId);
+      if (!project) {
+        return { error: `Indexed project not found for projectId '${trimmedProjectId}'.` };
+      }
+      let resolvedLocalPath = project.localPath?.trim() || undefined;
+      if (!resolvedLocalPath) {
+        const variants = await listProjectPathVariants(paths.catalogDbPath, project.projectId);
+        resolvedLocalPath = variants[0]?.absolutePath?.trim() || undefined;
+      }
+      if (!resolvedLocalPath) {
+        return { error: `Indexed project '${project.projectId}' has no localPath on this machine.` };
+      }
+      projectPath = resolvedLocalPath;
+      if (!input.relDir?.trim() && !scope) {
+        scope = "project";
+      }
+    }
+    return resolveNoteDirectoryInput({
+      relDir: input.relDir,
+      scope,
+      projectPath,
+      provider: input.provider,
+      sessionId: input.sessionId,
+      subPath: input.subPath
+    });
   }
 
   async function ensureFreshSearchIndex(forceRefresh = false): Promise<string | undefined> {
@@ -968,16 +1040,20 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     {
       title: "List Notes & Tasks",
       description:
-        "List Agent Resume Panel Markdown notes or GTD tasks filtered by scope (library/project/session), project path, session, or GTD status.",
+        "List Agent Resume Panel Markdown notes or GTD tasks filtered by scope (library/project/session), projectId/projectPath, session, GTD status, or creation/update time (e.g. find notes created yesterday with createdSince/createdUntil + sortBy='createdAt'). Each returned note includes createdAtIso, updatedAtIso, and contentPreview.",
       inputSchema: {
         scope: z
           .enum(["all", "library", "project", "session"])
           .optional()
           .describe("Note scope filter (default 'all')."),
+        projectId: z
+          .string()
+          .optional()
+          .describe("Optional logical project ID (from list_projects) resolved to projectPath."),
         projectPath: z
           .string()
           .optional()
-          .describe("Project path (required when scope='project', optional filter otherwise)."),
+          .describe("Project path (required when scope='project' unless projectId is provided; optional filter otherwise)."),
         provider: z
           .enum(PROVIDER_VALUES)
           .optional()
@@ -995,6 +1071,26 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .string()
           .optional()
           .describe("Optional relative directory prefix under notes/ (e.g. 'library/specs')."),
+        createdSince: z
+          .string()
+          .optional()
+          .describe("Filter notes created at or after this time (e.g. '24h', '48h', '2026-12-06T00:00:00+08:00', or ISO-8601)."),
+        createdUntil: z
+          .string()
+          .optional()
+          .describe("Filter notes created at or before this time (relative duration or ISO-8601)."),
+        updatedSince: z
+          .string()
+          .optional()
+          .describe("Filter notes updated at or after this time (relative duration or ISO-8601)."),
+        updatedUntil: z
+          .string()
+          .optional()
+          .describe("Filter notes updated at or before this time (relative duration or ISO-8601)."),
+        sortBy: z
+          .enum(["updatedAt", "createdAt"])
+          .optional()
+          .describe("Sort descending by 'updatedAt' (default) or 'createdAt'."),
         includeArchived: z
           .boolean()
           .optional()
@@ -1018,11 +1114,55 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         openWorldHint: false
       }
     },
-    async ({ scope, projectPath, provider, sessionId, gtdStatus, tasksOnly, relDir, includeArchived, archiveScope, limit }) => {
+    async ({
+      scope,
+      projectId,
+      projectPath,
+      provider,
+      sessionId,
+      gtdStatus,
+      tasksOnly,
+      relDir,
+      createdSince,
+      createdUntil,
+      updatedSince,
+      updatedUntil,
+      sortBy,
+      includeArchived,
+      archiveScope,
+      limit
+    }) => {
+      const nowMs = Date.now();
+      const createdSinceParsed = parseTimeFilterMs(createdSince, nowMs);
+      if (createdSinceParsed.error) return errorToolResult(createdSinceParsed.error);
+      const createdUntilParsed = parseTimeFilterMs(createdUntil, nowMs);
+      if (createdUntilParsed.error) return errorToolResult(createdUntilParsed.error);
+      const updatedSinceParsed = parseTimeFilterMs(updatedSince, nowMs);
+      if (updatedSinceParsed.error) return errorToolResult(updatedSinceParsed.error);
+      const updatedUntilParsed = parseTimeFilterMs(updatedUntil, nowMs);
+      if (updatedUntilParsed.error) return errorToolResult(updatedUntilParsed.error);
+
       if (!(await fileExists(paths.catalogDbPath))) {
         return jsonToolResult({ notes: [], total: 0 });
       }
       await ensureExtensionCatalogSchema(paths.catalogDbPath);
+
+      let resolvedProjectPath = projectPath?.trim() || undefined;
+      if (projectId?.trim() && !resolvedProjectPath) {
+        const proj = await getProjectById(paths.catalogDbPath, projectId.trim());
+        if (!proj) {
+          return errorToolResult(`Indexed project not found for projectId '${projectId.trim()}'.`);
+        }
+        let projLocalPath = proj.localPath?.trim() || undefined;
+        if (!projLocalPath) {
+          const variants = await listProjectPathVariants(paths.catalogDbPath, proj.projectId);
+          projLocalPath = variants[0]?.absolutePath?.trim() || undefined;
+        }
+        if (!projLocalPath) {
+          return errorToolResult(`Indexed project '${proj.projectId}' has no localPath on this machine.`);
+        }
+        resolvedProjectPath = projLocalPath;
+      }
 
       let notes: NoteRecord[];
       if (tasksOnly) {
@@ -1030,22 +1170,21 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         if (scope && scope !== "all") {
           notes = notes.filter((n) => n.scope === scope);
         }
-        if (projectPath?.trim()) {
-          const target = projectPath.trim();
+        if (resolvedProjectPath) {
           notes = notes.filter(
             (n) =>
-              n.projectPath === target ||
-              n.work?.primaryProject === target ||
-              Boolean(n.work?.projects?.includes(target))
+              n.projectPath === resolvedProjectPath ||
+              n.work?.primaryProject === resolvedProjectPath ||
+              Boolean(n.work?.projects?.includes(resolvedProjectPath!))
           );
         }
       } else if (scope === "library") {
         notes = await listLibraryNotes(paths.catalogDbPath);
       } else if (scope === "project") {
-        if (!projectPath?.trim()) {
-          return errorToolResult("projectPath is required when scope='project'.");
+        if (!resolvedProjectPath) {
+          return errorToolResult("projectPath or projectId is required when scope='project'.");
         }
-        notes = await listProjectNotes(paths.catalogDbPath, projectPath.trim());
+        notes = await listProjectNotes(paths.catalogDbPath, resolvedProjectPath);
       } else if (scope === "session") {
         if (!provider || !sessionId?.trim()) {
           return errorToolResult("provider and sessionId are required when scope='session'.");
@@ -1053,9 +1192,12 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         notes = await listSessionNotes(paths.catalogDbPath, provider, sessionId.trim());
       } else {
         notes = await listAllNotes(paths.catalogDbPath, 500);
-        if (projectPath?.trim()) {
-          const target = projectPath.trim();
-          notes = notes.filter((n) => n.projectPath === target || n.projectPath?.startsWith(`${target}/`));
+        if (resolvedProjectPath) {
+          notes = notes.filter(
+            (n) =>
+              n.projectPath === resolvedProjectPath ||
+              n.projectPath?.startsWith(`${resolvedProjectPath}/`)
+          );
         }
         if (provider) {
           notes = notes.filter((n) => n.provider === provider);
@@ -1079,14 +1221,16 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         includeArchived,
         archiveScope,
         relDir: normalizedRelDir,
+        createdSinceMs: createdSinceParsed.ms,
+        createdUntilMs: createdUntilParsed.ms,
+        updatedSinceMs: updatedSinceParsed.ms,
+        updatedUntilMs: updatedUntilParsed.ms,
+        sortBy,
         limit
       });
       return jsonToolResult({
         total: filtered.length,
-        notes: filtered.map((note) => ({
-          ...note,
-          absPath: absFromRelMdPath(paths.panelHome, note.relMdPath)
-        }))
+        notes: filtered.map((note) => withAbsPath(paths.panelHome, note))
       });
     }
   );
@@ -1137,10 +1281,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       ]);
 
       return jsonToolResult({
-        note: {
-          ...note,
-          absPath
-        },
+        note: withAbsPath(paths.panelHome, note),
         frontmatter: parsed.frontmatter,
         body: parsed.body,
         rawContent,
@@ -1318,10 +1459,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       return jsonToolResult({
         session: detail.session,
         transcriptKind: detail.transcriptKind,
-        linkedNotes: linkedNotes.map((n) => ({
-          ...n,
-          absPath: absFromRelMdPath(paths.panelHome, n.relMdPath)
-        })),
+        linkedNotes: linkedNotes.map((n) => withAbsPath(paths.panelHome, n)),
         ...(slice
           ? {
               transcript: slice.transcript,
@@ -1630,7 +1768,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     {
       title: "List Note Directories",
       description:
-        "List indexed note directories (project folders, session folders, and custom nested subdirectories) with archive state.",
+        "List indexed note directories (project folders, session folders, and custom nested subdirectories) with archive state. Pair with list_projects and move_note when organizing notes into workspace/project or library folders.",
       inputSchema: {
         scope: z
           .enum(["all", "library", "project", "session"])
@@ -1716,6 +1854,10 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .enum(["library", "project", "session"])
           .optional()
           .describe("Owner scope when parentRelDir is omitted."),
+        projectId: z
+          .string()
+          .optional()
+          .describe("Logical project ID (from list_projects) resolved to projectPath (defaults scope='project')."),
         projectPath: z.string().optional().describe("Project path when scope='project'."),
         provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
         sessionId: z.string().optional().describe("Session ID when scope='session'."),
@@ -1728,10 +1870,11 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         openWorldHint: false
       }
     },
-    async ({ name, parentRelDir: parentRelInput, scope, projectPath, provider, sessionId, subPath }) => {
-      const resolved = resolveNoteDirectoryInput({
+    async ({ name, parentRelDir: parentRelInput, scope, projectId, projectPath, provider, sessionId, subPath }) => {
+      const resolved = await resolveNoteDestination({
         relDir: parentRelInput,
         scope,
+        projectId,
         projectPath,
         provider,
         sessionId,
@@ -1743,6 +1886,9 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
 
       try {
         const store = await getNotesStore();
+        if (resolved.owner && resolved.subPath) {
+          await ensureOwnerDir(paths.panelHome, resolved.owner);
+        }
         const created = await store.createDirectory(
           resolved.owner && !resolved.subPath ? resolved.owner : { relDir: resolved.relDir },
           name
@@ -2211,6 +2357,10 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .enum(["library", "project", "session"])
           .optional()
           .describe("Owner scope when relDir and parentNoteId are omitted."),
+        projectId: z
+          .string()
+          .optional()
+          .describe("Logical project ID (from list_projects) resolved to projectPath (defaults scope='project')."),
         projectPath: z.string().optional().describe("Project path when scope='project' (optional for scope='session')."),
         provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
         sessionId: z.string().optional().describe("Session ID when scope='session'."),
@@ -2237,6 +2387,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       parentNoteId,
       relDir,
       scope,
+      projectId,
       projectPath,
       provider,
       sessionId,
@@ -2247,8 +2398,8 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       gtdStatus
     }) => {
       const trimmedParentId = parentNoteId?.trim();
-      if (trimmedParentId && (relDir?.trim() || scope !== undefined)) {
-        return errorToolResult("parentNoteId is mutually exclusive with relDir and scope.");
+      if (trimmedParentId && (relDir?.trim() || scope !== undefined || projectId?.trim())) {
+        return errorToolResult("parentNoteId is mutually exclusive with relDir, scope, and projectId.");
       }
 
       const trimmedFilename = filename?.trim();
@@ -2268,9 +2419,10 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         if (trimmedParentId) {
           record = await store.createLinkedChildNote(trimmedParentId, initialBody);
         } else {
-          const resolved = resolveNoteDirectoryInput({
+          const resolved = await resolveNoteDestination({
             relDir,
             scope,
+            projectId,
             projectPath,
             provider,
             sessionId,
@@ -2709,7 +2861,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     {
       title: "Move Note",
       description:
-        "Move a note (and its .assets folder) to another directory or scope (library, project, session, or relDir). Updates frontmatter ownership and unarchives target ancestor directories.",
+        "Relocate a note (and its .assets folder) to another directory or workspace/project scope — this is a native move (no duplicate left behind, no delete needed). Automatically creates missing target project directories and nested subPath folders (no need to call create_note_directory first). Accepts projectId (from list_projects), projectPath (with scope='project' and optional subPath), scope='library' + subPath, or an existing relDir.",
       inputSchema: {
         noteId: z.string().min(1).describe("Note UUID to move."),
         relDir: z
@@ -2719,11 +2871,15 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         scope: z
           .enum(["library", "project", "session"])
           .optional()
-          .describe("Target owner scope when relDir is omitted."),
+          .describe("Target owner scope when relDir is omitted (auto-defaults to 'project' when projectId is provided)."),
+        projectId: z
+          .string()
+          .optional()
+          .describe("Target logical project ID (from list_projects); automatically resolves localPath and creates the project note directory if needed."),
         projectPath: z.string().optional().describe("Project path when scope='project'."),
         provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
         sessionId: z.string().optional().describe("Session ID when scope='session'."),
-        subPath: z.string().optional().describe("Optional nested subpath under the target owner directory.")
+        subPath: z.string().optional().describe("Optional nested subpath under the target owner directory (auto-created if missing).")
       },
       annotations: {
         readOnlyHint: false,
@@ -2732,10 +2888,11 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         openWorldHint: false
       }
     },
-    async ({ noteId, relDir, scope, projectPath, provider, sessionId, subPath }) => {
-      const resolved = resolveNoteDirectoryInput({
+    async ({ noteId, relDir, scope, projectId, projectPath, provider, sessionId, subPath }) => {
+      const resolved = await resolveNoteDestination({
         relDir,
         scope,
+        projectId,
         projectPath,
         provider,
         sessionId,
@@ -2747,6 +2904,9 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
 
       try {
         const store = await getNotesStore();
+        if (resolved.owner && resolved.subPath) {
+          await ensureOwnerDir(paths.panelHome, resolved.owner);
+        }
         const moved = await store.moveNote(
           noteId.trim(),
           resolved.owner && !resolved.subPath ? resolved.owner : { relDir: resolved.relDir }
@@ -2830,6 +2990,10 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .enum(["library", "project", "session"])
           .optional()
           .describe("Target owner scope when relDir is omitted."),
+        projectId: z
+          .string()
+          .optional()
+          .describe("Logical project ID (from list_projects) resolved to projectPath (defaults scope='project')."),
         projectPath: z.string().optional().describe("Project path when scope='project'."),
         provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
         sessionId: z.string().optional().describe("Session ID when scope='session'."),
@@ -2846,10 +3010,11 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         openWorldHint: false
       }
     },
-    async ({ sourcePaths, relDir, scope, projectPath, provider, sessionId, subPath, gtdStatus }) => {
-      const resolved = resolveNoteDirectoryInput({
+    async ({ sourcePaths, relDir, scope, projectId, projectPath, provider, sessionId, subPath, gtdStatus }) => {
+      const resolved = await resolveNoteDestination({
         relDir,
         scope,
+        projectId,
         projectPath,
         provider,
         sessionId,

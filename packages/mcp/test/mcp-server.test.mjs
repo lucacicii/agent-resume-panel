@@ -22,7 +22,7 @@ import {
 import { createAgentResumeMcpServer } from "../dist/index.js";
 
 function parseToolJson(result) {
-  assert.equal(result.isError, undefined);
+  assert.equal(result.isError, undefined, result.content?.[0]?.text);
   assert.ok(Array.isArray(result.content) && result.content.length > 0);
   return JSON.parse(result.content[0].text);
 }
@@ -921,6 +921,37 @@ test("MCP server write and update tools (notes, tasks, directories, imports, ses
       );
       assert.equal(updatedProject.project.alias, "Alpha Workspace");
       assert.equal(updatedProject.project.pinned, true);
+
+      // 9. list_notes time filtering + sortBy='createdAt' + ISO timestamps + move_note by projectId with auto-created nested subPath
+      const listedByCreated = parseToolJson(
+        await client.callTool({
+          name: "list_notes",
+          arguments: {
+            createdSince: "1h",
+            sortBy: "createdAt"
+          }
+        })
+      );
+      assert.ok(listedByCreated.total >= 3);
+      assert.ok(typeof listedByCreated.notes[0].createdAtIso === "string" && listedByCreated.notes[0].createdAtIso.includes("T"));
+      assert.ok(typeof listedByCreated.notes[0].updatedAtIso === "string" && listedByCreated.notes[0].updatedAtIso.includes("T"));
+      assert.ok(listedByCreated.notes[0].createdAtMs >= listedByCreated.notes[listedByCreated.notes.length - 1].createdAtMs);
+
+      const oldPathBeforeMove = dirNote.note.absPath;
+      const movedByProjectId = parseToolJson(
+        await client.callTool({
+          name: "move_note",
+          arguments: {
+            noteId: dirNote.note.noteId,
+            projectId: updatedProject.project.projectId,
+            subPath: "work-items/sub"
+          }
+        })
+      );
+      assert.equal(movedByProjectId.note.scope, "project");
+      assert.equal(movedByProjectId.note.projectPath, projectDir);
+      assert.ok(movedByProjectId.note.relDir.endsWith("/work-items/sub"));
+      await assert.rejects(() => fs.access(oldPathBeforeMove));
     } finally {
       await Promise.all([client.close(), server.close()]);
     }
