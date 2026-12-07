@@ -8,6 +8,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.35.0]
+
+#### 新增
+
+- **本地 MCP 新增 9 个非破坏性写入、更新与导入工具**：在保持不暴露物理删除、不修改原生 Agent 转录文件的安全边界下，新增 `create_note`、`create_task`、`update_note`（支持 `replace`/`append`/`patch`、任务 `task-knowledge` 区域追加及 `expectedUpdatedAtMs` 乐观并发校验）、`move_note`、`set_note_parent`、`import_notes`、`rename_note_directory`、`update_session_metadata` 与 `update_project`；所有写入复用 `@agent-resume/core` 并在落盘后实时同步搜索索引。
+
 ### [2.34.2]
 
 #### 修复
@@ -853,6 +859,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.35.0]
+
+#### Added
+
+- **9 Non-Destructive Write, Update & Import Tools for Local MCP**: Added `create_note`, `create_task`, `update_note` (supporting `replace`/`append`/`patch`, task `task-knowledge` region appends, and `expectedUpdatedAtMs` optimistic concurrency checks), `move_note`, `set_note_parent`, `import_notes`, `rename_note_directory`, `update_session_metadata`, and `update_project` — keeping hard deletes out of scope, never modifying native agent transcripts, and syncing the search index immediately after writes.
 
 ### [2.34.2]
 
