@@ -8,6 +8,7 @@ import {
   type AcpSessionRecord
 } from "@agent-resume/acp-host";
 import { deriveSpaceNameFromFolder } from "../herdr/naming";
+import { extractHerdrAcpTerminalMeta } from "../status/types";
 import { getHerdrSessionTracker, notifyHerdrUsed } from "../terminal/herdrTerminal";
 import { acpHerdrHostMode } from "./config";
 
@@ -30,19 +31,21 @@ export async function findLiveHerdrAcpSocket(
   const tracker = getHerdrSessionTracker();
 
   if (tracker?.isDaemonAvailable()) {
-    const match = tracker
-      .getTerminals()
-      .find(
-        (term) =>
-          term.state === "live" &&
-          term.labels?.["arp.acp.chat_id"] === chatId &&
-          typeof term.labels?.["arp.acp.sock"] === "string" &&
-          term.labels["arp.acp.sock"].trim().length > 0
-      );
-    if (match?.labels?.["arp.acp.sock"]) {
-      const sock = match.labels["arp.acp.sock"].trim();
-      if (await probeAcpHostSocket(sock)) {
-        return { socketPath: sock, terminalAddress: match.address };
+    for (const term of tracker.getTerminals()) {
+      if (term.state !== "live") {
+        continue;
+      }
+      const meta = extractHerdrAcpTerminalMeta(term);
+      if (meta?.chatId !== chatId) {
+        continue;
+      }
+      const sock = meta.socketPath?.trim();
+      if (sock && (await probeAcpHostSocket(sock))) {
+        return { socketPath: sock, terminalAddress: term.address };
+      }
+      const defaultSockForMatch = acpHostSocketPath(meta.panelHome || panelHome, chatId);
+      if (defaultSockForMatch !== sock && (await probeAcpHostSocket(defaultSockForMatch))) {
+        return { socketPath: defaultSockForMatch, terminalAddress: term.address };
       }
     }
   }

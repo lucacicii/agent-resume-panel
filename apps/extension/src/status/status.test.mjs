@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AcpStatusTracker } from "../../out/status/acpStatusTracker.js";
 import {
+  extractHerdrAcpTerminalMeta,
   formatProgressText,
   herdrAcpTerminalToRuntimeStatus,
   herdrMatchToRuntimeStatus,
@@ -137,4 +138,55 @@ test("herdrAcpTerminalToRuntimeStatus maps background Herdr-hosted ACP status fo
     assert.equal(blocked.sourceMeta.acpSessionId, "acp-99");
     assert.equal(blocked.sourceMeta.panelVisible, false);
   }
+});
+
+test("extractHerdrAcpTerminalMeta recovers real chatId/provider/sock/cwd from arp-acp argv when labels were overwritten", () => {
+  const meta = extractHerdrAcpTerminalMeta({
+    argv: [
+      "node",
+      "/ext/out/arp-acp.cjs",
+      "--chat-id",
+      "48433bec-bf73-4ea8-a7de-dd772148014b",
+      "--provider",
+      "omp",
+      "--cwd",
+      "/Users/lucas/wz/GitHub/agent-resume-panel",
+      "--panel-home",
+      "/Users/lucas/.agent-resume-panel",
+      "--socket",
+      "/Users/lucas/.agent-resume-panel/acp/run/48433bec-bf73-4ea8-a7de-dd772148014b.sock"
+    ],
+    labels: {
+      "arp.acp.chat_id": "real-chat-1",
+      "arp.acp.provider": "codex",
+      "arp.acp.session_id": "real-sess-1",
+      "arp.acp.sock": "/tmp/fake/real-chat-1.sock"
+    }
+  });
+  assert.deepEqual(meta, {
+    chatId: "48433bec-bf73-4ea8-a7de-dd772148014b",
+    provider: "omp",
+    socketPath: "/Users/lucas/.agent-resume-panel/acp/run/48433bec-bf73-4ea8-a7de-dd772148014b.sock",
+    acpSessionId: undefined,
+    panelHome: "/Users/lucas/.agent-resume-panel",
+    cwd: "/Users/lucas/wz/GitHub/agent-resume-panel"
+  });
+
+  const labelFallback = extractHerdrAcpTerminalMeta({
+    argv: ["/bin/zsh"],
+    labels: {
+      "arp.acp.chat_id": "chat-from-label",
+      "arp.acp.provider": "claude",
+      "arp.acp.session_id": "sess-9",
+      "arp.acp.sock": "/tmp/chat-from-label.sock"
+    }
+  });
+  assert.deepEqual(labelFallback, {
+    chatId: "chat-from-label",
+    provider: "claude",
+    socketPath: "/tmp/chat-from-label.sock",
+    acpSessionId: "sess-9"
+  });
+
+  assert.equal(extractHerdrAcpTerminalMeta({ argv: ["omp"], labels: {} }), undefined);
 });

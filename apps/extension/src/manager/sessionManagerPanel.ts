@@ -16,6 +16,9 @@ import { CatalogArchiveScope } from "../catalog/query";
 import { t } from "../i18n";
 import { getSessionManagerUiStrings } from "../webview/uiStrings";
 import { getLlmOutputLanguage } from "../llm/config";
+import { AcpChatManager } from "../acp/acpChatManager";
+import { panelHomeFromConfig } from "../acp/config";
+import { findAcpRecordByNativeSession, getAcpRecordByIdOrSessionId } from "../acp/store";
 import { openSessionResume } from "../terminal/resumeTerminal";
 import { GTD_STATUSES } from "../catalog/gtd";
 import { gtdStatusLabel } from "../gtd/gtdTree";
@@ -62,7 +65,8 @@ export async function openSessionManagerPanel(
   context: vscode.ExtensionContext,
   tree: SessionTreeProvider,
   buildLoadOptions: () => HistoryLoadOptions,
-  refreshTree: () => Promise<void>
+  refreshTree: () => Promise<void>,
+  acpChatManager?: AcpChatManager
 ): Promise<void> {
   const column = vscode.window.activeTextEditor?.viewColumn ?? vscode.ViewColumn.One;
   if (managerPanel) {
@@ -89,7 +93,7 @@ export async function openSessionManagerPanel(
     }
   );
 
-  attachSessionManagerPanel(panel, context, tree, buildLoadOptions, refreshTree);
+  attachSessionManagerPanel(panel, context, tree, buildLoadOptions, refreshTree, acpChatManager);
 }
 
 export async function restoreSessionManagerPanel(
@@ -97,7 +101,8 @@ export async function restoreSessionManagerPanel(
   context: vscode.ExtensionContext,
   tree: SessionTreeProvider,
   buildLoadOptions: () => HistoryLoadOptions,
-  refreshTree: () => Promise<void>
+  refreshTree: () => Promise<void>,
+  acpChatManager?: AcpChatManager
 ): Promise<void> {
   if (managerPanel) {
     panel.dispose();
@@ -112,7 +117,7 @@ export async function restoreSessionManagerPanel(
       vscode.Uri.joinPath(context.extensionUri, "resources", "agents")
     ]
   };
-  attachSessionManagerPanel(panel, context, tree, buildLoadOptions, refreshTree);
+  attachSessionManagerPanel(panel, context, tree, buildLoadOptions, refreshTree, acpChatManager);
 }
 
 function attachSessionManagerPanel(
@@ -120,7 +125,8 @@ function attachSessionManagerPanel(
   context: vscode.ExtensionContext,
   tree: SessionTreeProvider,
   buildLoadOptions: () => HistoryLoadOptions,
-  refreshTree: () => Promise<void>
+  refreshTree: () => Promise<void>,
+  acpChatManager?: AcpChatManager
 ): void {
   managerPanel = panel;
   activeManagerTree = tree;
@@ -168,6 +174,24 @@ function attachSessionManagerPanel(
     if (message.type === "resume" && message.provider && message.id) {
       const session = await resolveSessionById(tree, message.provider, message.id);
       if (session) {
+        if (session.provider === "chat" && acpChatManager) {
+          const record = await getAcpRecordByIdOrSessionId(panelHomeFromConfig(), session.id);
+          if (record) {
+            managerPanel?.dispose();
+            acpChatManager.open(record);
+          } else {
+            vscode.window.showWarningMessage(t("notification.acpChatNotFound"));
+          }
+          return;
+        }
+        if (acpChatManager) {
+          const acpRecord = await findAcpRecordByNativeSession(panelHomeFromConfig(), session.provider, session.id);
+          if (acpRecord) {
+            managerPanel?.dispose();
+            acpChatManager.open(acpRecord);
+            return;
+          }
+        }
         managerPanel?.dispose();
         openSessionResume(session, context);
       }

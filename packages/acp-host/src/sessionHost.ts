@@ -115,7 +115,7 @@ export class AcpSessionHost extends EventEmitter {
     super();
     this.panelHome = options.panelHome ?? defaultPanelHome();
     this.socketPath = options.socketPath;
-    this.terminalAddress = options.useHc === false ? undefined : getHcTerminalId();
+    this.terminalAddress = options.useHc === true ? getHcTerminalId() : undefined;
   }
 
   getRecord(): AcpSessionRecord {
@@ -322,7 +322,7 @@ export class AcpSessionHost extends EventEmitter {
         projectPath: cwd,
         launchConfig: this.options.launchConfig,
         clientName: this.options.clientName,
-        useHc: this.options.useHc,
+        useHc: Boolean(this.terminalAddress),
         onPermissionRequest: (params) => this.handlePermissionRequest(params),
         onSessionUpdate: (payload) => {
           if (payload.sessionId === this.activeAcpSessionId) {
