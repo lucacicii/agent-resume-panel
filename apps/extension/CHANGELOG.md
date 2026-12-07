@@ -8,6 +8,16 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.36.0]
+
+#### 新增
+
+- **统一所有 Agent 的子代理（Subagent）可见性配置**：新增 `showSubagentOmp`、`showSubagentPi`、`showSubagentPrime`、`showSubagentClaude`、`showSubagentOpenCode` 设置项，所有 Agent 的子代理会话均默认隐藏（`false`）；当开关关闭时，即使 `stalePolicy` 为 `off`，同步也会自动清理目录中已存在的子代理记录。
+
+#### 修复与改进
+
+- **后台自动重命名**：不再因不可靠的 `message_count` 漏掉候选会话，并新增可配置的空闲等待时间设置。
+
 ### [2.35.1]
 
 #### 改进
@@ -873,6 +883,16 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.36.0]
+
+#### Added
+
+- **Unified Subagent Visibility Settings Across All Agents**: Added `showSubagentOmp`, `showSubagentPi`, `showSubagentPrime`, `showSubagentClaude`, and `showSubagentOpenCode` settings, with all agent subagent sessions hidden by default (`false`). Disabling any subagent toggle now also cleans up previously synced subagent rows from `catalog.db` even when `stalePolicy` is `off`.
+
+#### Fixed & Improved
+
+- **Background Auto-Rename**: Included sessions with unreliable `message_count` as rename candidates and added a configurable idle window setting.
 
 ### [2.35.1]
 
