@@ -8,6 +8,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.35.1]
+
+#### 改进
+
+- **增强本地 MCP 笔记时间筛选与项目目录移动体验**：`list_notes` 新增 `createdSince`/`createdUntil`、`updatedSince`/`updatedUntil` 时间过滤与 `sortBy`（`createdAt` / `updatedAt`）排序，所有笔记返回补充可读的 `createdAtIso`/`updatedAtIso`；`move_note`、`create_note`、`create_note_directory`、`import_notes` 与 `list_notes` 支持直接传 `projectId` 自动解析本地路径，且 `move_note` 目标项目或嵌套子目录不存在时自动初始化并创建。
+
 ### [2.35.0]
 
 #### 新增
@@ -859,6 +865,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.35.1]
+
+#### Improved
+
+- **Enhanced Local MCP Note Time Filtering & Project Move Ergonomics**: Added `createdSince`/`createdUntil`, `updatedSince`/`updatedUntil`, and `sortBy` (`createdAt` / `updatedAt`) to `list_notes`, with human-readable `createdAtIso`/`updatedAtIso` timestamps on all note responses; added direct `projectId` resolution to `move_note`, `create_note`, `create_note_directory`, `import_notes`, and `list_notes`, and ensured `move_note` automatically initializes missing target project directories and nested `subPath` folders.
 
 ### [2.35.0]
 
