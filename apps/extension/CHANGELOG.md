@@ -8,6 +8,14 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.34.0]
+
+#### 新增与改进
+
+- **本地 `herdr-core`（`hc`）守护进程自动拉起与安装引导**：新增 `hcDaemon` 探测与跨平台可执行文件查找（支持 `HC_BIN`、`PATH` 与 `~/.local/bin` 等常见路径），在启用 `agentResume.herdrAutoStartDaemon`（默认开启）或执行新建/恢复/交接/ACP 宿主启动时自动尝试拉起本地 `hc` 守护进程；新增 `agentResume.startHerdrDaemon`（启动守护进程）与 `agentResume.installHerdrCore`（终端一键安装引导）命令及未安装/离线交互提示。
+- **Herdr Core Bridge 伴随扩展推荐**：在用户实际通过 Herdr 启动或恢复会话后，提供一次性轻量的 `Herdr Core Bridge`（`lucacicii.herdr-core-bridge`）安装推荐并支持自动重连桥接。
+- **商店元数据更新**：更新扩展描述与关键词，明确涵盖 `Herdr`、`Herdr Core` 与 `Herdr Core Bridge` 的实时 Agent 终端联动能力。
+
 ### [2.33.1]
 
 #### 修复
@@ -831,6 +839,14 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.34.0]
+
+#### Added & Improved
+
+- **Auto-Start Local `herdr-core` (`hc`) Daemon & Install Guide**: Added `hc` binary discovery (supporting `HC_BIN`, `PATH`, and common locations such as `~/.local/bin`) and single-flight daemon auto-start when `agentResume.herdrAutoStartDaemon` (enabled by default) is active or when launching/resuming sessions, handoffs, or Herdr-hosted ACP chats; added `agentResume.startHerdrDaemon` and `agentResume.installHerdrCore` commands along with interactive install/start prompts when `hc` is missing or offline.
+- **One-Time Herdr Core Bridge Companion Recommendation**: Added a non-intrusive, one-time prompt recommending `Herdr Core Bridge` (`lucacicii.herdr-core-bridge`) after the user launches or resumes a session in local `herdr-core`, with automatic bridge reattachment upon install.
+- **Marketplace & Open VSX Metadata**: Updated extension description and keywords to highlight `Herdr`, `Herdr Core`, and `Herdr Core Bridge` live agent terminal integration.
 
 ### [2.33.1]
 
