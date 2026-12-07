@@ -165,6 +165,34 @@ export type AcpHostStatus =
 
 export type AcpTurnPhase = "thinking" | "replying" | "tool";
 
+export interface AcpAuthMethodSummary {
+  id: string;
+  name: string;
+  description?: string;
+  type?: "agent" | "env_var" | "terminal";
+}
+
+export interface AcpAgentCapabilitiesSummary {
+  loadSession: boolean;
+  resumeSession: boolean;
+  forkSession: boolean;
+  listSessions: boolean;
+  deleteSession: boolean;
+  closeSession: boolean;
+  additionalDirectories: boolean;
+  imageUpload: boolean;
+  audioUpload: boolean;
+  embeddedContext: boolean;
+  mcpHttp: boolean;
+  mcpSse: boolean;
+  mcpAcp: boolean;
+  authLogout: boolean;
+  authStatus: boolean;
+  authMethods: AcpAuthMethodSummary[];
+  providers: boolean;
+  steering: boolean;
+}
+
 export interface AcpHostSnapshot {
   record: AcpSessionRecord;
   messages: AcpChatMessage[];
@@ -178,6 +206,7 @@ export interface AcpHostSnapshot {
   isRunning: boolean;
   isConnecting: boolean;
   imageUpload: boolean;
+  capabilities?: AcpAgentCapabilitiesSummary;
   pendingPermission: AcpPendingPermission | null;
   terminalAddress?: string;
   socketPath?: string;
@@ -207,6 +236,7 @@ export type AcpHostEvent =
   | { type: "record"; record: AcpSessionRecord }
   | { type: "message"; message: AcpChatMessage }
   | { type: "messageUpdate"; message: AcpChatMessage }
+  | { type: "messageRemove"; id: string }
   | {
       type: "assistantDelta";
       id: string;
@@ -232,6 +262,7 @@ export type AcpHostEvent =
       modeId?: string;
       configOptions: AcpConfigOption[];
       imageUpload: boolean;
+      capabilities?: AcpAgentCapabilitiesSummary;
     }
   | { type: "usage"; usage: AcpUsageInfo }
   | { type: "permissionRequest"; permission: AcpPendingPermission }

@@ -16,9 +16,16 @@ import {
 } from "./configNormalization.js";
 import * as fsHandlers from "./handlers/fs.js";
 import { createHcBackedTerminalHandler, type AcpTerminalHandler } from "./handlers/hcTerminal.js";
-import { resolveExecutable, resolveSpawnCommand } from "./resolveCommand.js";
+import {
+  createDefaultCapabilitiesSummary,
+  extractCapabilitiesSummary,
+  getClientCapabilitiesMeta,
+  prepareProviderLaunch
+} from "./providerHooks.js";
+import { resolveSpawnCommand } from "./resolveCommand.js";
 import { getAcpSdk } from "./sdk.js";
 import type {
+  AcpAgentCapabilitiesSummary,
   AcpAgentLaunchConfig,
   AcpAgentProvider,
   AcpConfigOption,
@@ -49,6 +56,7 @@ export interface AcpConnectionOptions {
   onSessionUpdate: (payload: SessionUpdatePayload) => void;
   onStderr?: (text: string) => void;
   terminalHandler?: AcpTerminalHandler;
+  useHc?: boolean;
 }
 
 export class AcpAgentConnection {
@@ -57,6 +65,7 @@ export class AcpAgentConnection {
   private initialized = false;
   private disposing = false;
   private agentCapabilities?: AgentCapabilities;
+  private capabilitiesSummary: AcpAgentCapabilitiesSummary = createDefaultCapabilitiesSummary();
   private stderrBuffer = "";
   private onUnexpectedExit?: (detail: string) => void;
   private readonly terminalHandler: AcpTerminalHandler;
@@ -67,7 +76,9 @@ export class AcpAgentConnection {
       this.terminalHandler = options.terminalHandler;
       this.ownsTerminalHandler = false;
     } else {
-      this.terminalHandler = createHcBackedTerminalHandler(options.projectPath);
+      this.terminalHandler = createHcBackedTerminalHandler(options.projectPath, {
+        useHc: options.useHc
+      });
       this.ownsTerminalHandler = true;
     }
   }
@@ -85,14 +96,14 @@ export class AcpAgentConnection {
     const launch = this.options.launchConfig ?? DEFAULT_ACP_AGENT_LAUNCH[this.options.provider];
     const spawnSpec = resolveSpawnCommand(launch.command, process.env, launch.env);
     const command = spawnSpec.command;
-    const env = spawnSpec.env;
-    if (this.options.provider === "pi" && !env.PI_ACP_PI_COMMAND) {
-      const piExecutable = resolveExecutable("pi", env.PATH || "");
-      if (piExecutable) {
-        env.PI_ACP_PI_COMMAND = piExecutable;
-      }
-    }
-    const args = primeAgentLaunchArgs(this.options.provider, launch.args, this.options.projectPath);
+    const preparedLaunch = prepareProviderLaunch(
+      this.options.provider,
+      launch.args,
+      spawnSpec.env,
+      this.options.projectPath
+    );
+    const env = preparedLaunch.env;
+    const args = preparedLaunch.args;
     if (!spawnSpec.resolved && !path.isAbsolute(command) && !command.includes(path.sep)) {
       throw new Error(
         `Command not found: ${launch.command}. Install the agent CLI or configure an absolute path.`
@@ -179,12 +190,20 @@ export class AcpAgentConnection {
 
     let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
     try {
+      const clientMeta = getClientCapabilitiesMeta(this.options.provider);
       const initResponse = await Promise.race([
         this.connection.agent.request(acp.methods.agent.initialize, {
           protocolVersion: acp.PROTOCOL_VERSION,
           clientCapabilities: {
             fs: { readTextFile: true, writeTextFile: true },
-            terminal: true
+            terminal: true,
+            session: {
+              configOptions: {
+                boolean: {}
+              }
+            },
+            plan: {},
+            ...(clientMeta ? { _meta: clientMeta } : {})
           }
         }),
         new Promise<never>((_, reject) => {
@@ -199,6 +218,7 @@ export class AcpAgentConnection {
         })
       ]);
       this.agentCapabilities = initResponse.agentCapabilities;
+      this.capabilitiesSummary = extractCapabilitiesSummary(initResponse);
       handshakeComplete = true;
     } catch (error) {
       this.dispose();
@@ -262,7 +282,14 @@ export class AcpAgentConnection {
     };
   }
 
-  async restoreSession(acpSessionId: string, projectPath: string): Promise<RestoreSessionResult> {
+  async restoreSession(
+    acpSessionId: string,
+    projectPath: string,
+    hooks?: {
+      onBeforeRestoreMethod?: (method: "load" | "resume") => void;
+      onAfterRestoreMethod?: (method: "load" | "resume") => void;
+    }
+  ): Promise<RestoreSessionResult> {
     const cwd = assertExistingDirectory(projectPath);
     const agent = await this.connect();
     const acp = await getAcpSdk();
@@ -278,6 +305,7 @@ export class AcpAgentConnection {
 
     for (const method of restoreMethods) {
       try {
+        hooks?.onBeforeRestoreMethod?.(method);
         const response = await agent.request(
           method === "load" ? acp.methods.agent.session.load : acp.methods.agent.session.resume,
           params
@@ -294,6 +322,8 @@ export class AcpAgentConnection {
           `[ACP ${this.options.provider}] session/${method} failed for ${acpSessionId}:`,
           error instanceof Error ? error.message : error
         );
+      } finally {
+        hooks?.onAfterRestoreMethod?.(method);
       }
     }
 
@@ -309,8 +339,15 @@ export class AcpAgentConnection {
     };
   }
 
+  getCapabilities(): AcpAgentCapabilitiesSummary {
+    return {
+      ...this.capabilitiesSummary,
+      authMethods: [...this.capabilitiesSummary.authMethods]
+    };
+  }
+
   supportsImageUpload(): boolean {
-    return this.agentCapabilities?.promptCapabilities?.image === true;
+    return this.capabilitiesSummary.imageUpload;
   }
 
   async setMode(acpSessionId: string, modeId: string): Promise<void> {
@@ -319,6 +356,14 @@ export class AcpAgentConnection {
     await agent.request(acp.methods.agent.session.setMode, {
       sessionId: acpSessionId,
       modeId
+    });
+  }
+
+  async setModel(acpSessionId: string, modelId: string): Promise<void> {
+    const agent = await this.connect();
+    await agent.request("session/set_model", {
+      sessionId: acpSessionId,
+      modelId
     });
   }
 
@@ -389,6 +434,7 @@ export class AcpAgentConnection {
     }
     this.initialized = false;
     this.agentCapabilities = undefined;
+    this.capabilitiesSummary = createDefaultCapabilitiesSummary();
   }
 }
 
@@ -404,24 +450,6 @@ function assertExistingDirectory(projectPath: string): string {
     throw new Error(`Project directory does not exist: ${cwd}`);
   }
   return cwd;
-}
-
-function primeAgentLaunchArgs(
-  provider: AcpAgentProvider,
-  args: string[],
-  projectPath?: string
-): string[] {
-  if (provider !== "prime") {
-    return args;
-  }
-  if (!projectPath) {
-    throw new Error("Prime Agent ACP requires a project working directory.");
-  }
-  const cwd = path.resolve(projectPath);
-  if (args.some((arg) => arg === "--cwd" || arg.startsWith("--cwd="))) {
-    return args;
-  }
-  return [...args, "--cwd", cwd];
 }
 
 function supportsSessionResume(capabilities?: AgentCapabilities): boolean {

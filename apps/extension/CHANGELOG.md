@@ -8,6 +8,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.34.1]
+
+#### 改进与修复
+
+- **统一 ACP 会话引擎与能力协商底座**：将非 Herdr 直连模式收敛至进程内 `AcpSessionHost`，与 Herdr 托管模式共用同一套事件、快照与终端执行管线，移除冗余双份状态机与旧 VS Code 终端桩实现；新增轻量 `providerHooks`，补全 `initialize` 能力声明（`boolean` 配置项、`plan` 等）并向前端下发标准化 `capabilities` 摘要。
+- **ACP 协议细节与稳定性修复**：修复旧 `models` 切换错误回退到 `setMode` 的问题（改为回退 `session/set_model` 并保留原始错误）；修复 `session/load` 回放时机竞态并移除 3 秒阻塞等待；修复取消后迟到 `tool_call_update` 串入下一轮对话的问题；修复进程内模式丢弃工作区回退 `cwd` 与终端子进程在 `reconnect`/`dispose` 时泄漏的问题；支持 `plan_removed` 墓碑落盘持久化与 TUI 同步提示。
+
 ### [2.34.0]
 
 #### 新增与改进
@@ -839,6 +846,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.34.1]
+
+#### Improved & Fixed
+
+- **Unified ACP Session Engine & Capability Negotiation**: Consolidated non-Herdr ACP sessions onto an in-process `AcpSessionHost` sharing the exact event, snapshot, and terminal execution pipeline as Herdr-hosted sessions, removing the duplicated direct-mode state machine and stub terminal handlers; added lightweight `providerHooks`, expanded `initialize` client capabilities (`boolean` config options, `plan`), and surfaced normalized agent `capabilities` to the webview.
+- **ACP Protocol & Stability Fixes**: Fixed legacy `models` switching to fall back to `session/set_model` (preserving primary `set_config_option` errors) instead of `session/set_mode`; fixed `session/load` replay timing and removed the artificial 3-second wait; routed late post-cancel `tool_call_update` events back to the cancelled turn without leaking into the next turn; fixed in-process fallback `cwd` forwarding and terminal subprocess cleanup on `reconnect()`/`dispose()`; added tombstone persistence for `plan_removed` and synced TUI `messageUpdate`/`messageRemove` output.
 
 ### [2.34.0]
 

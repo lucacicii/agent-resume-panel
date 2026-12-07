@@ -9,6 +9,7 @@ import {
   catalogDbPath,
   deleteAcpSessionFromCatalog,
   deleteAcpSessionRecord,
+  deleteAcpThreadMessage,
   ensureAcpStoreDirs,
   ensureExtensionCatalogSchema,
   getAcpSessionRecord,
@@ -158,6 +159,14 @@ export async function appendAcpMessage(
   message: AcpChatMessage
 ): Promise<void> {
   await appendAcpThreadMessage(panelHome, sessionId, message);
+}
+
+export async function removeAcpMessage(
+  panelHome: string,
+  sessionId: string,
+  messageId: string
+): Promise<void> {
+  await deleteAcpThreadMessage(panelHome, sessionId, messageId);
 }
 
 export function acpAttachmentPath(

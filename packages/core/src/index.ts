@@ -133,7 +133,8 @@ export {
   updateAcpSessionRecord,
   deleteAcpSessionRecord,
   loadAcpThreadMessages,
-  appendAcpThreadMessage
+  appendAcpThreadMessage,
+  deleteAcpThreadMessage
 } from "./acp/store";
 export type { AcpSessionStoreRecord, AcpThreadStoreMessage } from "./acp/store";
 export {

@@ -19,6 +19,7 @@ import {
   getAcpRecord,
   loadAcpMessages,
   readAcpImageBase64,
+  removeAcpMessage,
   saveAcpImageAttachments,
   updateAcpRecord,
   validateIncomingImages
@@ -55,6 +56,9 @@ export interface AcpSessionHostOptions {
   launchConfig?: AcpAgentLaunchConfig;
   autoApprovePermissions?: boolean;
   socketPath?: string;
+  clientName?: string;
+  useHc?: boolean;
+  recordSource?: string;
   onStderr?: (text: string) => void;
 }
 
@@ -97,20 +101,21 @@ export class AcpSessionHost extends EventEmitter {
   private isConnecting = false;
   private activeAcpSessionId?: string;
   private isReplayingLoadedHistory = false;
-  private historyReplayDone?: () => void;
   private turnCounter = 0;
   private activeTurn?: ActiveTurn;
+  private readonly cancelledToolCallOwners = new Map<string, string>();
   private planProgress?: number;
   private planProgressCounts?: { completed: number; total: number };
   private pendingPermission?: PendingPermissionEntry;
   private prepared = false;
   private disposed = false;
+  private threadWriteQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: AcpSessionHostOptions) {
     super();
     this.panelHome = options.panelHome ?? defaultPanelHome();
     this.socketPath = options.socketPath;
-    this.terminalAddress = getHcTerminalId();
+    this.terminalAddress = options.useHc === false ? undefined : getHcTerminalId();
   }
 
   getRecord(): AcpSessionRecord {
@@ -135,6 +140,7 @@ export class AcpSessionHost extends EventEmitter {
       isRunning: this.isRunning,
       isConnecting: this.isConnecting,
       imageUpload: this.connection?.supportsImageUpload() ?? false,
+      capabilities: this.connection?.getCapabilities(),
       pendingPermission: this.pendingPermission ? { ...this.pendingPermission.permission } : null,
       terminalAddress: this.terminalAddress,
       socketPath: this.socketPath
@@ -159,7 +165,11 @@ export class AcpSessionHost extends EventEmitter {
           this.panelHome,
           this.options.projectPath,
           this.options.provider,
-          { id: this.options.chatId, title: this.options.title, source: "acp-herdr" }
+          {
+            id: this.options.chatId,
+            title: this.options.title,
+            source: this.options.recordSource ?? "acp-herdr"
+          }
         );
       }
     } else {
@@ -167,7 +177,10 @@ export class AcpSessionHost extends EventEmitter {
         this.panelHome,
         this.options.projectPath,
         this.options.provider,
-        { title: this.options.title, source: "acp-herdr" }
+        {
+          title: this.options.title,
+          source: this.options.recordSource ?? "acp-herdr"
+        }
       );
     }
     this.prepared = true;
@@ -283,7 +296,8 @@ export class AcpSessionHost extends EventEmitter {
       modes: [...this.availableModes],
       modeId: this.currentModeId,
       configOptions: [...this.configOptions],
-      imageUpload: this.connection?.supportsImageUpload() ?? false
+      imageUpload: this.connection?.supportsImageUpload() ?? false,
+      capabilities: this.connection?.getCapabilities()
     });
   }
 
@@ -297,13 +311,18 @@ export class AcpSessionHost extends EventEmitter {
     try {
       const cwd = isExistingDirectory(this.record.projectPath)
         ? this.record.projectPath
-        : process.cwd();
+        : isExistingDirectory(this.options.projectPath)
+          ? this.options.projectPath
+          : process.cwd();
 
+      this.cancelledToolCallOwners.clear();
       this.connection?.dispose();
       this.connection = new AcpAgentConnection({
         provider: this.record.provider,
         projectPath: cwd,
         launchConfig: this.options.launchConfig,
+        clientName: this.options.clientName,
+        useHc: this.options.useHc,
         onPermissionRequest: (params) => this.handlePermissionRequest(params),
         onSessionUpdate: (payload) => {
           if (payload.sessionId === this.activeAcpSessionId) {
@@ -329,7 +348,16 @@ export class AcpSessionHost extends EventEmitter {
         this.activeAcpSessionId = previousSessionId;
         this.isReplayingLoadedHistory = false;
         try {
-          const result = await this.connection.restoreSession(previousSessionId, cwd);
+          const result = await this.connection.restoreSession(previousSessionId, cwd, {
+            onBeforeRestoreMethod: (method) => {
+              if (method === "load") {
+                this.isReplayingLoadedHistory = true;
+              }
+            },
+            onAfterRestoreMethod: () => {
+              this.isReplayingLoadedHistory = false;
+            }
+          });
           this.applySessionConfig(result.modes, result.configOptions);
           if (result.sessionId !== previousSessionId) {
             this.activeAcpSessionId = result.sessionId;
@@ -338,13 +366,8 @@ export class AcpSessionHost extends EventEmitter {
               currentModeId: this.currentModeId
             });
           }
-          if (result.method === "load") {
-            this.isReplayingLoadedHistory = true;
-            await this.waitForHistoryReplay();
-          }
         } finally {
           this.isReplayingLoadedHistory = false;
-          this.historyReplayDone = undefined;
         }
       } else {
         const result = await this.connection.startSession(cwd);
@@ -529,7 +552,7 @@ export class AcpSessionHost extends EventEmitter {
       };
 
       this.messages.push(userMessage);
-      await appendAcpMessage(this.panelHome, this.record.id, userMessage);
+      await this.enqueueThreadWrite(() => appendAcpMessage(this.panelHome, this.record.id, userMessage));
       this.emitHostEvent({ type: "message", message: userMessage });
 
       const titleSource = text || savedImages?.[0]?.fileName || "Image message";
@@ -603,6 +626,17 @@ export class AcpSessionHost extends EventEmitter {
     }
     if (turn) {
       turn.cancelled = true;
+      const assistant = this.messages.find((entry) => entry.id === turn.assistantId);
+      for (const tc of assistant?.toolCalls ?? []) {
+        if (tc.status === "pending" || tc.status === "in_progress") {
+          this.cancelledToolCallOwners.set(tc.toolCallId, turn.assistantId);
+          while (this.cancelledToolCallOwners.size > 64) {
+            const oldestKey = this.cancelledToolCallOwners.keys().next().value;
+            if (oldestKey === undefined) break;
+            this.cancelledToolCallOwners.delete(oldestKey);
+          }
+        }
+      }
       this.finalizeTurnAssistant(turn);
       this.activeTurn = undefined;
     }
@@ -651,8 +685,12 @@ export class AcpSessionHost extends EventEmitter {
           params.value,
           "select"
         );
-      } catch {
-        await this.connection.setMode(this.activeAcpSessionId, String(params.value));
+      } catch (configError) {
+        try {
+          await this.connection.setModel(this.activeAcpSessionId, String(params.value));
+        } catch {
+          throw configError;
+        }
       }
     } else {
       updated = await this.connection.setConfigOption(
@@ -694,16 +732,6 @@ export class AcpSessionHost extends EventEmitter {
     }
     await this.persistRecord({ currentModeId: this.currentModeId });
     this.emitConfig();
-  }
-
-  private waitForHistoryReplay(): Promise<void> {
-    return new Promise((resolve) => {
-      const timer = setTimeout(resolve, 3000);
-      this.historyReplayDone = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-    });
   }
 
   private applySessionConfig(
@@ -749,7 +777,6 @@ export class AcpSessionHost extends EventEmitter {
     if (this.isReplayingLoadedHistory) {
       if (kind === "available_commands_update") {
         this.handleAvailableCommandsUpdate(update);
-        this.historyReplayDone?.();
         return;
       }
       if (
@@ -759,7 +786,8 @@ export class AcpSessionHost extends EventEmitter {
         kind === "tool_call" ||
         kind === "tool_call_update" ||
         kind === "plan" ||
-        kind === "plan_update"
+        kind === "plan_update" ||
+        kind === "plan_removed"
       ) {
         return;
       }
@@ -789,8 +817,14 @@ export class AcpSessionHost extends EventEmitter {
         break;
       }
       case "tool_call_update": {
-        if (this.activeTurn && !this.activeTurn.cancelled) {
-          const info = parseToolCallFromUpdate(update);
+        const info = parseToolCallFromUpdate(update);
+        const cancelledOwnerId = this.cancelledToolCallOwners.get(info.toolCallId);
+        if (cancelledOwnerId) {
+          this.applyTrailingCancelledToolUpdate(cancelledOwnerId, info);
+          if (info.status === "completed" || info.status === "failed") {
+            this.cancelledToolCallOwners.delete(info.toolCallId);
+          }
+        } else if (this.activeTurn && !this.activeTurn.cancelled) {
           if (info.status === "pending" || info.status === "in_progress") {
             this.setStatus("running", { phase: "tool", detail: info.title || info.kind });
           }
@@ -801,6 +835,9 @@ export class AcpSessionHost extends EventEmitter {
       case "plan":
       case "plan_update":
         this.handlePlan(update);
+        break;
+      case "plan_removed":
+        this.handlePlanRemoved(update);
         break;
       case "available_commands_update":
         this.handleAvailableCommandsUpdate(update);
@@ -955,9 +992,60 @@ export class AcpSessionHost extends EventEmitter {
     });
   }
 
+  private applyTrailingCancelledToolUpdate(assistantId: string, incoming: AcpToolCallInfo): void {
+    const idx = this.messages.findIndex((entry) => entry.id === assistantId);
+    if (idx < 0) {
+      return;
+    }
+    const existing = this.messages[idx];
+    const toolCalls = existing.toolCalls ? [...existing.toolCalls] : [];
+    const tcIdx = toolCalls.findIndex((entry) => entry.toolCallId === incoming.toolCallId);
+    if (tcIdx < 0) {
+      return;
+    }
+    toolCalls[tcIdx] = mergeToolCallInfo(toolCalls[tcIdx], incoming);
+    const updated: AcpChatMessage = { ...existing, toolCalls };
+    this.messages[idx] = updated;
+    void this.enqueueThreadWrite(() => appendAcpMessage(this.panelHome, this.record.id, updated));
+    this.emitHostEvent({ type: "messageUpdate", message: updated });
+  }
+
+  private handlePlanRemoved(update: Record<string, unknown>): void {
+    const planId =
+      typeof update.planId === "string" && update.planId
+        ? `plan:${update.planId}`
+        : this.activeTurn?.planMessageId;
+    if (!planId) {
+      return;
+    }
+    const idx = this.messages.findIndex((entry) => entry.id === planId);
+    if (idx < 0) {
+      return;
+    }
+    this.messages.splice(idx, 1);
+    this.planProgress = undefined;
+    this.planProgressCounts = undefined;
+    void this.enqueueThreadWrite(() => removeAcpMessage(this.panelHome, this.record.id, planId));
+    this.emitHostEvent({ type: "messageRemove", id: planId });
+  }
+
   private handlePlan(update: Record<string, unknown>): void {
-    const planEntries = parsePlanEntries(update);
-    const text = formatPlanText(update);
+    const nestedPlan =
+      update.plan && typeof update.plan === "object" && !Array.isArray(update.plan)
+        ? (update.plan as Record<string, unknown>)
+        : undefined;
+    const source = nestedPlan ?? update;
+    const rawPlanId =
+      typeof nestedPlan?.planId === "string" && nestedPlan.planId
+        ? nestedPlan.planId
+        : typeof update.planId === "string" && update.planId
+          ? update.planId
+          : undefined;
+    if (!rawPlanId && (!this.activeTurn || this.activeTurn.cancelled)) {
+      return;
+    }
+    const planEntries = parsePlanEntries(source);
+    const text = formatPlanText(source);
     if (!planEntries.length && !text) {
       return;
     }
@@ -969,10 +1057,9 @@ export class AcpSessionHost extends EventEmitter {
         this.setStatus(this.status, { progress: this.planProgressCounts });
       }
     }
-    const planId =
-      typeof update.planId === "string" && update.planId
-        ? `plan:${update.planId}`
-        : ((this.activeTurn ? (this.activeTurn.planMessageId ??= crypto.randomUUID()) : crypto.randomUUID()));
+    const planId = rawPlanId
+      ? `plan:${rawPlanId}`
+      : (this.activeTurn ? (this.activeTurn.planMessageId ??= crypto.randomUUID()) : crypto.randomUUID());
     const existing = this.messages.find((entry) => entry.id === planId);
     const message: AcpChatMessage = {
       id: planId,
@@ -989,7 +1076,7 @@ export class AcpSessionHost extends EventEmitter {
       this.messages.push(message);
       this.emitHostEvent({ type: "message", message });
     }
-    void appendAcpMessage(this.panelHome, this.record.id, message);
+    void this.enqueueThreadWrite(() => appendAcpMessage(this.panelHome, this.record.id, message));
   }
 
   private finalizeTurnAssistant(turn: ActiveTurn): void {
@@ -1026,8 +1113,14 @@ export class AcpSessionHost extends EventEmitter {
       this.messages.push(assistantMessage);
     }
 
-    void appendAcpMessage(this.panelHome, this.record.id, assistantMessage);
+    void this.enqueueThreadWrite(() => appendAcpMessage(this.panelHome, this.record.id, assistantMessage));
     this.emitHostEvent({ type: "assistantDone", message: assistantMessage, streaming: false });
+  }
+
+  private enqueueThreadWrite(op: () => Promise<void>): Promise<void> {
+    const next = this.threadWriteQueue.then(op, op);
+    this.threadWriteQueue = next.catch(() => undefined);
+    return next;
   }
 
   private async buildPromptBlocks(
@@ -1051,6 +1144,7 @@ export class AcpSessionHost extends EventEmitter {
     }
     this.disposed = true;
     this.activeTurn = undefined;
+    this.cancelledToolCallOwners.clear();
     this.isRunning = false;
     this.cancelPendingPermission();
     this.connection?.dispose();
@@ -1162,6 +1256,9 @@ function formatPlanText(update: Record<string, unknown>): string {
       })
       .filter(Boolean)
       .join("\n");
+  }
+  if (typeof update.uri === "string" && update.uri.trim()) {
+    return update.uri.trim();
   }
   return extractTextFromContent(update.content);
 }
