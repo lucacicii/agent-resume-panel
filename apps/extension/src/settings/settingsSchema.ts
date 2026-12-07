@@ -246,6 +246,13 @@ export function getSettingSections(): SettingSection[] {
           default: false
         },
         {
+          key: "showSubagentClaude",
+          label: t("settings.fieldShowSubagentClaudeLabel"),
+          description: t("settings.fieldShowSubagentClaudeDescription"),
+          type: "boolean",
+          default: false
+        },
+        {
           key: "showArchivedOpenCode",
           label: t("settings.fieldShowArchivedOpenCodeLabel"),
           description: t("settings.fieldShowArchivedOpenCodeDescription"),
@@ -253,9 +260,37 @@ export function getSettingSections(): SettingSection[] {
           default: false
         },
         {
+          key: "showSubagentOpenCode",
+          label: t("settings.fieldShowSubagentOpenCodeLabel"),
+          description: t("settings.fieldShowSubagentOpenCodeDescription"),
+          type: "boolean",
+          default: false
+        },
+        {
           key: "showSubagentGrok",
           label: t("settings.fieldShowSubagentGrokLabel"),
           description: t("settings.fieldShowSubagentGrokDescription"),
+          type: "boolean",
+          default: false
+        },
+        {
+          key: "showSubagentPi",
+          label: t("settings.fieldShowSubagentPiLabel"),
+          description: t("settings.fieldShowSubagentPiDescription"),
+          type: "boolean",
+          default: false
+        },
+        {
+          key: "showSubagentPrime",
+          label: t("settings.fieldShowSubagentPrimeLabel"),
+          description: t("settings.fieldShowSubagentPrimeDescription"),
+          type: "boolean",
+          default: false
+        },
+        {
+          key: "showSubagentOmp",
+          label: t("settings.fieldShowSubagentOmpLabel"),
+          description: t("settings.fieldShowSubagentOmpDescription"),
           type: "boolean",
           default: false
         },

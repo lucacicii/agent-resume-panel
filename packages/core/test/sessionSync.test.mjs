@@ -40,7 +40,12 @@ function buildSyncOptions(settings, overrides = {}) {
     showArchivedCodex: sync.showArchivedCodex === true,
     showArchivedOpenCode: sync.showArchivedOpenCode === true,
     showSubagentCodex: sync.showSubagentCodex === true,
+    showSubagentClaude: sync.showSubagentClaude === true,
     showSubagentGrok: sync.showSubagentGrok === true,
+    showSubagentOpenCode: sync.showSubagentOpenCode === true,
+    showSubagentPi: sync.showSubagentPi === true,
+    showSubagentPrime: sync.showSubagentPrime === true,
+    showSubagentOmp: sync.showSubagentOmp === true,
     showArchivedCursorIde: sync.showArchivedCursorIde === true,
     showSubagentCursorIde: sync.showSubagentCursorIde === true,
     showIncognitoAlma: sync.showIncognitoAlma === true,
@@ -818,4 +823,148 @@ test("syncAgentSessions deduplicates ACP sessions across omp, claude, pi, openco
     "SELECT agent_session_id, acp_provider FROM sessions WHERE provider='chat' ORDER BY agent_session_id;"
   );
   assert.equal(chatRows.length, 7);
+});
+
+test("subagent visibility defaults to hidden across OMP, Pi, Prime, Claude, OpenCode and cleans up catalog rows when disabled even with stalePolicy off", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agent-resume-subagent-all-"));
+  const homes = isolatedHomes(root);
+  await Promise.all(Object.values(homes).map((dir) => mkdir(dir, { recursive: true })));
+
+  // Codex: main + subagent
+  const codexDb = path.join(homes.codexHome, "state_1.sqlite");
+  sqlite(
+    codexDb,
+    `CREATE TABLE threads(id TEXT,title TEXT,cwd TEXT,updated_at_ms INTEGER,updated_at INTEGER,model TEXT,git_branch TEXT,archived INTEGER,source TEXT,preview TEXT,first_user_message TEXT);
+     INSERT INTO threads VALUES('codex-main','Codex Main','/tmp/c',2000,NULL,'gpt','main',0,'cli',NULL,NULL);
+     INSERT INTO threads VALUES('codex-sub','Codex Sub','/tmp/c',1500,NULL,'gpt','main',0,'{"subagent":"review"}',NULL,NULL);`
+  );
+
+  // OMP: main + parentSession subagent + nested subagent without parentSession
+  await jsonl(path.join(homes.ompHome, "sessions", "-tmp-omp", "omp-main.jsonl"), [
+    { type: "session", version: 3, id: "omp-main", cwd: "/tmp/omp", timestamp: "2026-01-01T00:00:10Z" },
+    { type: "message", timestamp: "2026-01-01T00:00:11Z", message: { role: "user", content: "OMP main" } }
+  ]);
+  await jsonl(path.join(homes.ompHome, "sessions", "-tmp-omp", "omp-main", "sub-parent.jsonl"), [
+    { type: "session", version: 3, id: "omp-sub-parent", cwd: "/tmp/omp", parentSession: "/tmp/omp/omp-main.jsonl", timestamp: "2026-01-01T00:00:12Z" },
+    { type: "message", timestamp: "2026-01-01T00:00:12Z", message: { role: "user", content: "OMP sub with parent" } }
+  ]);
+  await jsonl(path.join(homes.ompHome, "sessions", "-tmp-omp", "omp-main", "sub-nested.jsonl"), [
+    { type: "session", version: 3, id: "omp-sub-nested", cwd: "/tmp/omp", timestamp: "2026-01-01T00:00:13Z" },
+    { type: "message", timestamp: "2026-01-01T00:00:13Z", message: { role: "user", content: "OMP nested sub without parentSession" } }
+  ]);
+
+  // Pi & Prime: main + subagent
+  await jsonl(path.join(homes.piHome, "sessions", "-tmp-pi", "pi-main.jsonl"), [
+    { type: "session", id: "pi-main", cwd: "/tmp/pi", timestamp: "2026-01-01T00:00:10Z" },
+    { type: "message", timestamp: "2026-01-01T00:00:11Z", message: { role: "user", content: "Pi main" } }
+  ]);
+  await jsonl(path.join(homes.piHome, "sessions", "-tmp-pi", "pi-main", "pi-sub.jsonl"), [
+    { type: "session", id: "pi-sub", cwd: "/tmp/pi", parentSession: "/tmp/pi/pi-main.jsonl", timestamp: "2026-01-01T00:00:12Z" },
+    { type: "message", timestamp: "2026-01-01T00:00:12Z", message: { role: "user", content: "Pi sub" } }
+  ]);
+  await jsonl(path.join(homes.primeHome, "sessions", "-tmp-prime", "prime-main.jsonl"), [
+    { type: "session", id: "prime-main", cwd: "/tmp/prime", timestamp: "2026-01-01T00:00:10Z" },
+    { type: "message", timestamp: "2026-01-01T00:00:11Z", message: { role: "user", content: "Prime main" } }
+  ]);
+  await jsonl(path.join(homes.primeHome, "sessions", "-tmp-prime", "prime-main", "prime-sub.jsonl"), [
+    { type: "session", id: "prime-sub", cwd: "/tmp/prime", parentSession: "/tmp/prime/prime-main.jsonl", timestamp: "2026-01-01T00:00:12Z" },
+    { type: "message", timestamp: "2026-01-01T00:00:12Z", message: { role: "user", content: "Prime sub" } }
+  ]);
+
+  // Claude: main + subagents/agent-*.jsonl + isSidechain
+  await jsonl(path.join(homes.claudeHome, "projects", "-tmp-cl", "claude-main.jsonl"), [
+    { type: "user", sessionId: "claude-main", cwd: "/tmp/cl", timestamp: "2026-01-01T00:00:10Z", message: { content: "Claude main" } }
+  ]);
+  await jsonl(path.join(homes.claudeHome, "projects", "-tmp-cl", "claude-main", "subagents", "agent-1.jsonl"), [
+    { type: "user", sessionId: "claude-sub-dir", cwd: "/tmp/cl", timestamp: "2026-01-01T00:00:11Z", message: { content: "Claude sub dir" } }
+  ]);
+  await jsonl(path.join(homes.claudeHome, "projects", "-tmp-cl", "sidechain.jsonl"), [
+    { type: "user", sessionId: "claude-sub-sidechain", isSidechain: true, cwd: "/tmp/cl", timestamp: "2026-01-01T00:00:12Z", message: { content: "Claude sidechain" } }
+  ]);
+
+  // OpenCode: main + parent_id subagent
+  const opencodeDb = path.join(homes.opencodeHome, "opencode.db");
+  sqlite(
+    opencodeDb,
+    `CREATE TABLE session(id TEXT,directory TEXT,title TEXT,time_updated INTEGER,time_archived INTEGER,model TEXT,parent_id TEXT);
+     INSERT INTO session VALUES('oc-main','/tmp/oc','OC Main',6000,NULL,NULL,NULL);
+     INSERT INTO session VALUES('oc-sub','/tmp/oc','OC Sub',5500,NULL,NULL,'oc-main');`
+  );
+
+  const panelHome = path.join(root, "panel");
+  const defaultOpts = buildSyncOptions({
+    panelHome,
+    agentHomes: homes,
+    sessionSync: { stalePolicy: "off" }
+  });
+
+  // 1. Default: all subagents are hidden
+  await syncAgentSessions(defaultOpts);
+  let rows = await runSqliteJson(
+    defaultOpts.dbPath,
+    "SELECT provider || ':' || agent_session_id AS k, source FROM sessions ORDER BY k;"
+  );
+  assert.deepEqual(rows.map((r) => r.k), [
+    "claude:claude-main",
+    "codex:codex-main",
+    "omp:omp-main",
+    "opencode:oc-main",
+    "pi:pi-main",
+    "prime:prime-main"
+  ]);
+
+  // 2. Enable all subagent toggles: all subagents appear with source containing 'subagent'
+  const showAllOpts = buildSyncOptions({
+    panelHome,
+    agentHomes: homes,
+    sessionSync: {
+      stalePolicy: "off",
+      showSubagentCodex: true,
+      showSubagentClaude: true,
+      showSubagentOpenCode: true,
+      showSubagentPi: true,
+      showSubagentPrime: true,
+      showSubagentOmp: true
+    }
+  });
+  await syncAgentSessions(showAllOpts);
+  rows = await runSqliteJson(
+    defaultOpts.dbPath,
+    "SELECT provider || ':' || agent_session_id AS k, source FROM sessions ORDER BY k;"
+  );
+  assert.deepEqual(rows.map((r) => r.k), [
+    "claude:claude-main",
+    "claude:claude-sub-dir",
+    "claude:claude-sub-sidechain",
+    "codex:codex-main",
+    "codex:codex-sub",
+    "omp:omp-main",
+    "omp:omp-sub-nested",
+    "omp:omp-sub-parent",
+    "opencode:oc-main",
+    "opencode:oc-sub",
+    "pi:pi-main",
+    "pi:pi-sub",
+    "prime:prime-main",
+    "prime:prime-sub"
+  ]);
+  for (const subKey of ["claude:claude-sub-dir", "claude:claude-sub-sidechain", "omp:omp-sub-nested", "omp:omp-sub-parent", "opencode:oc-sub", "pi:pi-sub", "prime:prime-sub"]) {
+    const row = rows.find((r) => r.k === subKey);
+    assert.equal(row?.source, "subagent", `${subKey} should be tagged with source=subagent`);
+  }
+
+  // 3. Toggle back to default (false) with stalePolicy='off': all subagent rows must be cleaned up
+  await syncAgentSessions(defaultOpts);
+  rows = await runSqliteJson(
+    defaultOpts.dbPath,
+    "SELECT provider || ':' || agent_session_id AS k FROM sessions ORDER BY k;"
+  );
+  assert.deepEqual(rows.map((r) => r.k), [
+    "claude:claude-main",
+    "codex:codex-main",
+    "omp:omp-main",
+    "opencode:oc-main",
+    "pi:pi-main",
+    "prime:prime-main"
+  ]);
 });

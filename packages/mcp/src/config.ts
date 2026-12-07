@@ -48,7 +48,12 @@ interface PanelSettingsSubset {
   showArchivedCodex?: unknown;
   showArchivedOpenCode?: unknown;
   showSubagentCodex?: unknown;
+  showSubagentClaude?: unknown;
   showSubagentGrok?: unknown;
+  showSubagentOpenCode?: unknown;
+  showSubagentPi?: unknown;
+  showSubagentPrime?: unknown;
+  showSubagentOmp?: unknown;
   showArchivedCursorIde?: unknown;
   showSubagentCursorIde?: unknown;
   showIncognitoAlma?: unknown;
@@ -144,7 +149,12 @@ export function resolveMcpPaths(explicitPanelHome?: string): McpResolvedPaths {
       showArchivedCodex: readBoolSetting(localSettings.showArchivedCodex, true),
       showArchivedOpenCode: readBoolSetting(localSettings.showArchivedOpenCode, true),
       showSubagentCodex: readBoolSetting(localSettings.showSubagentCodex, false),
+      showSubagentClaude: readBoolSetting(localSettings.showSubagentClaude, false),
       showSubagentGrok: readBoolSetting(localSettings.showSubagentGrok, false),
+      showSubagentOpenCode: readBoolSetting(localSettings.showSubagentOpenCode, false),
+      showSubagentPi: readBoolSetting(localSettings.showSubagentPi, false),
+      showSubagentPrime: readBoolSetting(localSettings.showSubagentPrime, false),
+      showSubagentOmp: readBoolSetting(localSettings.showSubagentOmp, false),
       showArchivedCursorIde: readBoolSetting(localSettings.showArchivedCursorIde, false),
       showSubagentCursorIde: readBoolSetting(localSettings.showSubagentCursorIde, false),
       showIncognitoAlma: readBoolSetting(localSettings.showIncognitoAlma, false),

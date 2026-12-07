@@ -41,7 +41,12 @@ export interface HistoryLoadOptions {
   showArchivedCodex: boolean;
   showArchivedOpenCode: boolean;
   showSubagentCodex: boolean;
+  showSubagentClaude: boolean;
   showSubagentGrok: boolean;
+  showSubagentOpenCode: boolean;
+  showSubagentPi: boolean;
+  showSubagentPrime: boolean;
+  showSubagentOmp: boolean;
   showArchivedCursorIde: boolean;
   showSubagentCursorIde: boolean;
   showIncognitoAlma: boolean;

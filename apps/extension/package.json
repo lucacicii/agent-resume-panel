@@ -507,15 +507,40 @@
           "default": false,
           "description": "Show Codex subagent threads in the panel (threads whose source field contains subagent)."
         },
+        "agentResume.showSubagentClaude": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show Claude Code subagent sessions (subagents/ or sidechain transcripts) in the panel."
+        },
         "agentResume.showArchivedOpenCode": {
           "type": "boolean",
           "default": false,
           "description": "Show archived OpenCode sessions."
         },
+        "agentResume.showSubagentOpenCode": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show OpenCode subagent sessions (sessions with a parent_id) in the panel."
+        },
         "agentResume.showSubagentGrok": {
           "type": "boolean",
           "default": false,
           "description": "Show Grok Build subagent sessions (session_kind: subagent) in the panel. Ephemeral subagent shells with no title and at most one message are always hidden."
+        },
+        "agentResume.showSubagentPi": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show Pi subagent sessions (sessions with a parentSession or nested under a parent session) in the panel."
+        },
+        "agentResume.showSubagentPrime": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show Prime Agent subagent sessions (sessions with a parentSession or nested under a parent session) in the panel."
+        },
+        "agentResume.showSubagentOmp": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show OMP subagent sessions (sessions with a parentSession or nested under a parent session) in the panel."
         },
         "agentResume.showArchivedCursorIde": {
           "type": "boolean",
