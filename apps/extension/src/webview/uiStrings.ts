@@ -261,6 +261,7 @@ export function getSidebarPanelUiStrings(): Record<string, string> {
     newAcpChat: t("webview.sidebar.newAcpChat"),
     newAcpChatWithAgent: t("webview.sidebar.newAcpChatWithAgent"),
     searchSessions: t("panel.searchSessionsTitle"),
+    openReport: t("panel.reportTitle"),
     sessionManager: t("panel.sessionManagerTitle"),
     refresh: t("webview.sidebar.refresh"),
     settings: t("panel.settingsTitle"),
@@ -345,5 +346,30 @@ export function getSidebarPanelUiStrings(): Record<string, string> {
     statusDone: t("status.state.done"),
     statusIdle: t("status.state.idle"),
     activeStatusClickHint: t("webview.sidebar.activeStatusClickHint")
+  };
+}
+
+export function getReportViewerUiStrings(): Record<string, string> {
+  return {
+    today: t("webview.report.today"),
+    refresh: t("webview.sidebar.refresh"),
+    sessionsTitle: t("webview.search.sectionSessions"),
+    legend: t("webview.report.legend"),
+    copy: t("webview.acpChat.copy"),
+    copied: t("webview.acpChat.copied"),
+    weekdays: t("webview.report.weekdays"),
+    weekShort: t("webview.report.weekShort"),
+    monthReport: t("webview.report.monthReport"),
+    generating: t("webview.report.generating"),
+    regenerate: t("webview.report.regenerate"),
+    generate: t("webview.report.generate"),
+    dailyReport: t("webview.report.dailyReport"),
+    weeklyReport: t("webview.report.weeklyReport"),
+    monthlyReport: t("webview.report.monthlyReport"),
+    noSessions: t("webview.report.noSessions"),
+    futurePeriod: t("webview.report.futurePeriod"),
+    noSessionsForReport: t("webview.report.noSessionsForReport"),
+    noReportYet: t("webview.report.noReportYet"),
+    generatingHint: t("webview.report.generatingHint")
   };
 }

@@ -333,6 +333,7 @@
       sort: '<path d="M5 3v10M2.5 10.5L5 13l2.5-2.5M11 13V3M8.5 5.5L11 3l2.5 2.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
       check: '<path d="M3.5 8.2l3 3 6-6.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
       chat: '<path d="M3 3.5h10v7H6.5L3.5 13v-2.5H3z" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linejoin="round"/>',
+      report: '<rect x="2.5" y="3" width="11" height="10.5" rx="1.3" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M5.5 1.8v2.4M10.5 1.8v2.4M2.5 6.2h11M5.2 9h2.2M8.8 9h2M5.2 11.2h5.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>',
       archive: '<rect x="2" y="2.5" width="12" height="3" rx="0.8" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M3 5.5v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7M6 8.5h4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>'
     };
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -728,6 +729,11 @@
       leftGroup.appendChild(
         createIconBtn("search", uiStrings.searchSessions || "Search Sessions", () => {
           vscode.postMessage({ type: "toolbarAction", action: "search" });
+        })
+      );
+      leftGroup.appendChild(
+        createIconBtn("report", uiStrings.openReport || "Reports", () => {
+          vscode.postMessage({ type: "toolbarAction", action: "openReport" });
         })
       );
       leftGroup.appendChild(

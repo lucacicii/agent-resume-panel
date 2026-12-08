@@ -384,3 +384,31 @@ export {
   type SearchIndexSyncStats
 } from "./search";
 export { searchIndexDbPath } from "./panelHome";
+export type { ReportEntry, ReportLevel } from "./report/schema";
+export {
+  reportLevelForPeriod,
+  entryIdForPeriod,
+  dayKeyFromDate,
+  dayKeyFromMs,
+  isoWeekLabelFromDate,
+  viewMonthKey,
+  parseDayRange,
+  parseWeekRange,
+  parseMonthRange,
+  rangeForPeriod,
+  paddedMonthRange,
+  calendarCells,
+  periodKeyFromEntry,
+  digestIndex,
+  isFuturePeriod,
+  type ReportPeriodType,
+  type CalendarPeriodRange,
+  type CalendarCell
+} from "./report/calendar";
+export {
+  legacyDesktopDbPath,
+  upsertReportEntry,
+  getReportEntry,
+  listReportEntriesInRange,
+  listSessionsInRange
+} from "./report/store";

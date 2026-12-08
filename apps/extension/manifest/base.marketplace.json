@@ -66,6 +66,7 @@
     "onWebviewPanel:agentResume.settings",
     "onWebviewPanel:agentResume.sessionManager",
     "onWebviewPanel:agentResume.searchSessions",
+    "onWebviewPanel:agentResume.reportViewer",
     "onWebviewPanel:agentResume.sessionPreview",
     "onWebviewPanel:agentResume.acpChatPanel",
     "onView:agentResume.panel",
@@ -79,6 +80,7 @@
     "onCommand:agentResume.setSessionGtdStatus",
     "onCommand:agentResume.setNoteGtdStatus",
     "onCommand:agentResume.search",
+    "onCommand:agentResume.openReport",
     "onCommand:agentResume.openSessionManager",
     "onCommand:agentResume.newSession",
     "onCommand:agentResume.openFolder",
@@ -867,6 +869,12 @@
         "title": "Search Sessions",
         "category": "Agent Resume",
         "icon": "$(search)"
+      },
+      {
+        "command": "agentResume.openReport",
+        "title": "Reports",
+        "category": "Agent Resume",
+        "icon": "$(calendar)"
       },
       {
         "command": "agentResume.openSessionManager",

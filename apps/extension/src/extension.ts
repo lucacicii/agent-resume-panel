@@ -157,6 +157,7 @@ import {
   refreshSessionPreviewPanel,
   restoreSessionPreviewPanel
 } from "./preview/sessionPreviewPanel";
+import { openReportPanel, refreshReportPanel, restoreReportPanel } from "./report/reportPanel";
 import {
   notifySearchPanelIndexUpdated,
   refreshSessionSearchPanel,
@@ -670,6 +671,11 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
         await restoreSearchSessionsPanel(panel, context, tree, () => refresh(tree, false), acpChatManager);
       }
     }),
+    vscode.window.registerWebviewPanelSerializer("agentResume.reportViewer", {
+      async deserializeWebviewPanel(panel) {
+        await restoreReportPanel(panel, context, tree, () => refresh(tree, false), acpChatManager);
+      }
+    }),
     vscode.window.registerWebviewPanelSerializer("agentResume.sessionPreview", {
       async deserializeWebviewPanel(panel, state) {
         await restoreSessionPreviewPanel(panel, state, tree, () => refresh(tree, false), context, acpChatManager);
@@ -731,6 +737,9 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     }),
     vscode.commands.registerCommand("agentResume.search", () =>
       searchAndOpen(context, tree, () => refresh(tree, false), acpChatManager)
+    ),
+    vscode.commands.registerCommand("agentResume.openReport", () =>
+      openReportPanel(context, tree, () => refresh(tree, false), acpChatManager)
     ),
     vscode.commands.registerCommand("agentResume.showActiveSessions", () =>
       statusBarMonitor.showQuickPick()
@@ -1234,6 +1243,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     refreshSessionSearch: refreshSessionSearchPanel,
     refreshSessionPreview: refreshSessionPreviewPanel,
     refreshSessionManager: refreshSessionManagerPanel,
+    refreshReportPanel,
     refreshAcpChatPanels,
     refreshSidebarPanel: () => sidebarProvider.refreshLocalizedUi()
   });

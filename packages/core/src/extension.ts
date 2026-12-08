@@ -222,3 +222,33 @@ export type {
   SyncSearchIndexOptions,
   SearchIndexSyncStats
 } from "./search";
+export type { ReportEntry, ReportLevel } from "./report/schema";
+export {
+  reportLevelForPeriod,
+  entryIdForPeriod,
+  dayKeyFromDate,
+  dayKeyFromMs,
+  isoWeekLabelFromDate,
+  viewMonthKey,
+  parseDayRange,
+  parseWeekRange,
+  parseMonthRange,
+  rangeForPeriod,
+  paddedMonthRange,
+  calendarCells,
+  periodKeyFromEntry,
+  digestIndex,
+  isFuturePeriod
+} from "./report/calendar";
+export type {
+  ReportPeriodType,
+  CalendarPeriodRange,
+  CalendarCell
+} from "./report/calendar";
+export {
+  legacyDesktopDbPath,
+  upsertReportEntry,
+  getReportEntry,
+  listReportEntriesInRange,
+  listSessionsInRange
+} from "./report/store";
