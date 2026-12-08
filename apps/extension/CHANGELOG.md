@@ -8,6 +8,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.38.0]
+
+#### 新增
+
+- **ACP Chat 完整 Markdown、表格/CSV Artifact、KaTeX 公式与代码高亮**：在 ACP 对话与 Artifact 中支持完整 GFM 与常用 HTML 扩展（标题 `h1`–`h6`、表格列对齐、任务列表、删除线、`<kbd>`、`<mark>`、`<details>`/`<summary>`、`<dl>`、图片等）、KaTeX 行内/块级数学公式与 Highlight.js 代码语法高亮；新增 `markdown`/`md` 文档 Artifact（支持卡片预览、右侧抽屉展开、Preview/Source 切换、导出 `.md` 及内部嵌套渲染 Mermaid/SVG/Chart/CSV）、`csv`/`tsv` 表格 Artifact，以及正文 Markdown 表格一键展开到右侧抽屉并导出 CSV/Markdown。
+
 ### [2.37.0]
 
 #### 新增
@@ -894,6 +900,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.38.0]
+
+#### Added
+
+- **Full Markdown, Table/CSV Artifacts, KaTeX Math, and Syntax Highlighting in ACP Chat**: Added full GFM and common HTML extension rendering (headings `h1`–`h6`, table column alignment, task lists, strikethrough, `<kbd>`, `<mark>`, `<details>`/`<summary>`, `<dl>`, images), inline/block LaTeX math via KaTeX, and Highlight.js syntax highlighting across ACP Chat and Artifacts; introduced `markdown`/`md` document Artifacts (with inline preview, drawer expand, Preview/Source toggle, `.md` export, and nested Mermaid/SVG/Chart/CSV rendering), `csv`/`tsv` table Artifacts, and one-click drawer expand with CSV/Markdown export for inline Markdown tables.
 
 ### [2.37.0]
 
