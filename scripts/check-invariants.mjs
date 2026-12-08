@@ -32,6 +32,7 @@ const SECRET_PATTERNS = [
   { name: "openai-key", re: /\bsk-[A-Za-z0-9]{24,}\b/ },
   { name: "ovsx-pat-literal", re: /\bOVSX_PAT\s*=\s*["']?[A-Za-z0-9_\-]{12,}/ },
   { name: "vsce-pat-literal", re: /\bVSCE_PAT\s*=\s*["']?[A-Za-z0-9_\-]{12,}/ },
+  { name: "agent-resume-llm-key-literal", re: /\bAGENT_RESUME_LLM_API_KEY\s*=\s*["']?[A-Za-z0-9_\-]{12,}/ },
 ];
 
 function walkFiles(dir, predicate, results = []) {
@@ -261,6 +262,72 @@ export function checkNoUnsafeInnerHtml(rootDir) {
   return violations;
 }
 
+/**
+ * Rule 6: Public user docs under docs/panel/ must not leak internal repo paths or build commands.
+ */
+export function checkNoDevInfoInUserDocs(rootDir) {
+  const violations = [];
+  const docsDir = path.join(rootDir, "docs", "panel");
+  if (!fs.existsSync(docsDir)) return violations;
+
+  const forbiddenPatterns = [
+    { name: "internal-package-path", re: /\bpackages\/(core|mcp|acp-host)\b/ },
+    { name: "internal-extension-path", re: /\bapps\/extension\/(src|scripts|manifest|media)\b/ },
+    { name: "pnpm-run-command", re: /\bpnpm\s+run\b/ },
+    { name: "invariant-script", re: /\bcheck-invariants\.mjs\b/ },
+    { name: "tsconfig-ref", re: /\btsconfig\.json\b/ },
+  ];
+
+  for (const file of walkFiles(docsDir, (f) => f.endsWith(".md"))) {
+    const rel = toRel(rootDir, file);
+    const lines = fs.readFileSync(file, "utf8").split("\n");
+    lines.forEach((line, idx) => {
+      for (const pat of forbiddenPatterns) {
+        if (pat.re.test(line)) {
+          violations.push({
+            rule: "no-dev-info-in-user-docs",
+            file: rel,
+            line: idx + 1,
+            message: `Internal dev/repo detail (${pat.name}) leaked into user docs: ${line.trim()}`,
+          });
+        }
+      }
+    });
+  }
+  return violations;
+}
+
+/**
+ * Rule 7: Root and extension package.json must keep "private": true to prevent accidental npm publish.
+ */
+export function checkPrivatePackages(rootDir) {
+  const violations = [];
+  const targets = ["package.json", "apps/extension/package.json"];
+  for (const rel of targets) {
+    const abs = path.join(rootDir, rel);
+    if (!fs.existsSync(abs)) continue;
+    try {
+      const pkg = JSON.parse(fs.readFileSync(abs, "utf8"));
+      if (pkg.private !== true) {
+        violations.push({
+          rule: "require-private-packages",
+          file: rel,
+          line: 1,
+          message: `${rel} must set "private": true to prevent accidental npm publishing`,
+        });
+      }
+    } catch (err) {
+      violations.push({
+        rule: "require-private-packages",
+        file: rel,
+        line: 1,
+        message: `Failed to parse ${rel}: ${err.message}`,
+      });
+    }
+  }
+  return violations;
+}
+
 export function runAllInvariantChecks(rootDir, opts = {}) {
   return [
     ...checkNoVscodeInPackages(rootDir),
@@ -268,6 +335,8 @@ export function runAllInvariantChecks(rootDir, opts = {}) {
     ...checkNoShellExec(rootDir),
     ...checkNoTrackedSecrets(rootDir, opts),
     ...checkNoUnsafeInnerHtml(rootDir),
+    ...checkNoDevInfoInUserDocs(rootDir),
+    ...checkPrivatePackages(rootDir),
   ];
 }
 
@@ -286,5 +355,5 @@ if (isMain) {
     }
     process.exit(1);
   }
-  console.log("Invariant checks passed (5 rules: no-vscode-in-packages, no-deep-workspace-imports, no-shell-exec, no-tracked-secrets, no-unsafe-innerhtml).");
+  console.log("Invariant checks passed (7 rules: no-vscode-in-packages, no-deep-workspace-imports, no-shell-exec, no-tracked-secrets, no-unsafe-innerhtml, no-dev-info-in-user-docs, require-private-packages).");
 }
