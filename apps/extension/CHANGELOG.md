@@ -8,6 +8,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.39.1]
+
+#### 修复
+
+- **帮助浮层文案**：明确说明任意已注册本地 MCP 服务的 Agent 均可管理对应区域，不限定特定客户端。
+
 ### [2.39.0]
 
 #### 新增
@@ -906,6 +912,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.39.1]
+
+#### Fixed
+
+- **Help tooltips**: Clarified that any agent with the local MCP server registered can manage the section, regardless of client.
 
 ### [2.39.0]
 
