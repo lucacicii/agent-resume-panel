@@ -250,5 +250,7 @@ export {
   upsertReportEntry,
   getReportEntry,
   listReportEntriesInRange,
-  listSessionsInRange
+  listReportEntryIdsInRange,
+  listSessionsInRange,
+  listSessionDayKeysInRange
 } from "./report/store";

@@ -28,6 +28,22 @@
   let focusState = null;
   let focusPayload = null;
   let generating = false;
+  let emptyCta = null;
+  let statusKind = null;
+
+  // The status line shows either the generating hint or an error. hideStatus only clears the kind it
+  // is asked for, so an error survives the "generating: false" message the host posts right after it.
+  function showStatus(kind, text) {
+    statusKind = kind;
+    statusEl.hidden = false;
+    statusEl.textContent = text;
+  }
+
+  function hideStatus(kind) {
+    if (statusKind !== kind) return;
+    statusKind = null;
+    statusEl.hidden = true;
+  }
 
   function applyStaticStrings() {
     if (todayBtn) todayBtn.textContent = uiStrings.today || "Today";
@@ -157,6 +173,12 @@
     } else {
       generateBtn.textContent = uiStrings.generate || "Generate Report";
     }
+    if (emptyCta) {
+      emptyCta.disabled = generating;
+      emptyCta.textContent = generating
+        ? uiStrings.generating || "Generating…"
+        : uiStrings.generate || "Generate Report";
+    }
     if (copyBtn) {
       copyBtn.hidden = !hasEntry;
     }
@@ -204,6 +226,7 @@
 
     detailBodyEl.replaceChildren();
     detailBodyEl.classList.remove("markdown-body");
+    emptyCta = null;
     if (entry && entry.content) {
       const mdWrap = document.createElement("div");
       if (window.AgentResumePreviewMarkdown) {
@@ -228,14 +251,11 @@
         const cta = document.createElement("button");
         cta.type = "button";
         cta.className = "btn primary";
-        cta.disabled = generating;
-        cta.textContent = generating
-          ? uiStrings.generating || "Generating…"
-          : uiStrings.generate || "Generate Report";
         cta.addEventListener("click", () => {
           vscode.postMessage({ type: "generateReport" });
         });
         emptyBox.appendChild(cta);
+        emptyCta = cta;
       }
       detailBodyEl.appendChild(emptyBox);
     }
@@ -302,27 +322,22 @@
     }
     if (msg.type === "focusData") {
       focusPayload = msg;
-      statusEl.hidden = true;
+      hideStatus("error");
       renderFocus();
       return;
     }
     if (msg.type === "generating") {
       generating = Boolean(msg.active);
       if (generating) {
-        statusEl.hidden = false;
-        statusEl.textContent = uiStrings.generatingHint || "Generating report with LLM…";
+        showStatus("generating", uiStrings.generatingHint || "Generating report with LLM…");
       } else {
-        statusEl.hidden = true;
+        hideStatus("generating");
       }
       updateGenerateButton();
-      if (!focusPayload?.entry) {
-        renderFocus();
-      }
       return;
     }
     if (msg.type === "error") {
-      statusEl.hidden = false;
-      statusEl.textContent = msg.message || "Error";
+      showStatus("error", msg.message || "Error");
     }
   });
 

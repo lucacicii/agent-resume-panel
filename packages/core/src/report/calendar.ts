@@ -35,12 +35,18 @@ export function dayKeyFromMs(value: number): string {
 }
 
 export function isoWeekLabelFromDate(value: Date): string {
-  const date = new Date(value.getFullYear(), value.getMonth(), value.getDate());
-  const day = date.getDay() || 7;
-  date.setDate(date.getDate() + 4 - day);
-  const yearStart = new Date(date.getFullYear(), 0, 1);
-  const week = Math.ceil(((date.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
-  return `${date.getFullYear()}-W${pad2(week)}`;
+  // Day arithmetic on UTC calendar dates: local midnights are not a whole number of days apart
+  // across a DST transition, which rounds a week boundary the wrong way.
+  const dayMs = 86_400_000;
+  const date = Date.UTC(value.getFullYear(), value.getMonth(), value.getDate());
+  const weekday = ((new Date(date).getUTCDay() + 6) % 7) + 1;
+  const thursday = date + (4 - weekday) * dayMs;
+  const isoYear = new Date(thursday).getUTCFullYear();
+  const jan4 = Date.UTC(isoYear, 0, 4);
+  const jan4Weekday = ((new Date(jan4).getUTCDay() + 6) % 7) + 1;
+  const week1Thursday = jan4 + (4 - jan4Weekday) * dayMs;
+  const week = Math.round((thursday - week1Thursday) / (7 * dayMs)) + 1;
+  return `${isoYear}-W${pad2(week)}`;
 }
 
 export function viewMonthKey(year: number, monthIndex: number): string {

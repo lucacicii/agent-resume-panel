@@ -1,8 +1,9 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { ensureExtensionCatalogSchema } from "../catalog/db";
-import { type AgentSession, type CatalogSessionRow, toAgentSession } from "../catalog/types";
+import { type AgentSession, type CatalogSessionKeyRow, toAgentSession } from "../catalog/types";
 import { escapeSqlLiteral, runSqlite, runSqliteJson, runSqliteReadOnlyJson } from "../sqlite";
+import { dayKeyFromMs } from "./calendar";
 import type { ReportEntry, ReportLevel } from "./schema";
 
 interface ReportEntryRow {
@@ -45,8 +46,9 @@ async function fileExists(filePath: string): Promise<boolean> {
   }
 }
 
+/** Desktop-private store that predated the catalog split: `<panelHome>/.desktop/desktop.db`. */
 export function legacyDesktopDbPath(panelHome: string): string {
-  return path.join(panelHome, "desktop.db");
+  return path.join(panelHome, ".desktop", "desktop.db");
 }
 
 export async function upsertReportEntry(catalogDbPath: string, entry: ReportEntry): Promise<void> {
@@ -105,37 +107,49 @@ export async function getReportEntry(
   return undefined;
 }
 
-export async function listReportEntriesInRange(
+interface ReportEntryOrderRow {
+  id: string;
+  period_start_ms: number;
+  created_at_ms: number;
+}
+
+interface ReportEntriesQueryOptions {
+  level?: ReportLevel | string;
+  legacyDesktopDbPath?: string;
+}
+
+/** Catalog rows first, then legacy-only rows; newest period first, then newest creation. */
+async function queryReportEntriesInRange<TRow extends ReportEntryOrderRow>(
   catalogDbPath: string,
+  columns: string,
   fromMs: number,
   toMs: number,
-  options?: { level?: ReportLevel | string; legacyDesktopDbPath?: string }
-): Promise<ReportEntry[]> {
+  options?: ReportEntriesQueryOptions
+): Promise<TRow[]> {
   await ensureExtensionCatalogSchema(catalogDbPath);
   const levelClause = options?.level
     ? `AND level = '${escapeSqlLiteral(options.level)}'`
     : "";
   const sql = `
-    SELECT id, level, period_start_ms, period_end_ms, title, content, created_at_ms
+    SELECT ${columns}
     FROM report_entries
     WHERE period_end_ms > ${Math.floor(fromMs)}
       AND period_start_ms < ${Math.floor(toMs)}
       ${levelClause}
     ORDER BY period_start_ms DESC, created_at_ms DESC;
   `;
-  const primaryRows = await runSqliteJson<ReportEntryRow>(catalogDbPath, sql);
-  const byId = new Map<string, ReportEntry>();
-  for (const row of primaryRows) {
-    byId.set(row.id, rowToEntry(row));
+  const byId = new Map<string, TRow>();
+  for (const row of await runSqliteJson<TRow>(catalogDbPath, sql)) {
+    byId.set(row.id, row);
   }
 
   const legacyPath = options?.legacyDesktopDbPath;
   if (legacyPath && (await fileExists(legacyPath))) {
     try {
-      const legacyRows = await runSqliteReadOnlyJson<ReportEntryRow>(legacyPath, sql);
+      const legacyRows = await runSqliteReadOnlyJson<TRow>(legacyPath, sql);
       for (const row of legacyRows) {
         if (!byId.has(row.id)) {
-          byId.set(row.id, rowToEntry(row));
+          byId.set(row.id, row);
         }
       }
     } catch (error) {
@@ -146,52 +160,116 @@ export async function listReportEntriesInRange(
   }
 
   return [...byId.values()].sort(
-    (a, b) => b.periodStartMs - a.periodStartMs || b.createdAtMs - a.createdAtMs
+    (a, b) =>
+      Number(b.period_start_ms) - Number(a.period_start_ms) ||
+      Number(b.created_at_ms) - Number(a.created_at_ms)
   );
 }
 
-export async function listSessionsInRange(
+export async function listReportEntriesInRange(
   catalogDbPath: string,
   fromMs: number,
   toMs: number,
-  limit = 500
-): Promise<AgentSession[]> {
+  options?: ReportEntriesQueryOptions
+): Promise<ReportEntry[]> {
+  const rows = await queryReportEntriesInRange<ReportEntryRow>(
+    catalogDbPath,
+    "id, level, period_start_ms, period_end_ms, title, content, created_at_ms",
+    fromMs,
+    toMs,
+    options
+  );
+  return rows.map(rowToEntry);
+}
+
+/** Same rows and order as {@link listReportEntriesInRange}, without reading report bodies. */
+export async function listReportEntryIdsInRange(
+  catalogDbPath: string,
+  fromMs: number,
+  toMs: number,
+  options?: ReportEntriesQueryOptions
+): Promise<string[]> {
+  const rows = await queryReportEntriesInRange(
+    catalogDbPath,
+    "id, period_start_ms, created_at_ms",
+    fromMs,
+    toMs,
+    options
+  );
+  return rows.map((row) => row.id);
+}
+
+/** Visible sessions updated in [fromMs, toMs): not archived, not hidden, project not hidden. */
+async function queryVisibleSessions<T>(
+  catalogDbPath: string,
+  fromMs: number,
+  toMs: number,
+  columns: string,
+  tail: string
+): Promise<T[]> {
   if (!(await fileExists(catalogDbPath))) {
     return [];
   }
   await ensureExtensionCatalogSchema(catalogDbPath);
-  const capped = Math.max(1, Math.min(limit, 2000));
   const sql = `
-    SELECT
-      provider,
-      agent_session_id,
-      project_path,
-      title,
-      user_title,
-      created_at_ms,
-      updated_at_ms,
-      message_count,
-      source,
-      model,
-      branch,
-      session_summary,
-      session_summary_language,
-      session_summary_at_ms
-    FROM sessions
-    WHERE archived = 0
-      AND panel_archived_at_ms IS NULL
-      AND updated_at_ms >= ${Math.floor(fromMs)}
-      AND updated_at_ms < ${Math.floor(toMs)}
-    ORDER BY updated_at_ms DESC
-    LIMIT ${capped};
+    SELECT ${columns}
+    FROM sessions s
+    LEFT JOIN projects p
+      ON p.project_id = s.project_id
+    WHERE s.archived = 0
+      AND s.hidden = 0
+      AND COALESCE(p.hidden, 0) = 0
+      AND s.updated_at_ms >= ${Math.floor(fromMs)}
+      AND s.updated_at_ms < ${Math.floor(toMs)}
+    ${tail};
   `;
   try {
-    const rows = await runSqliteReadOnlyJson<CatalogSessionRow>(catalogDbPath, sql);
-    return rows.map((row) => toAgentSession(row));
+    return await runSqliteReadOnlyJson<T>(catalogDbPath, sql);
   } catch (error) {
     if (isMissingSchemaError(error)) {
       return [];
     }
     throw error;
   }
+}
+
+/**
+ * Sessions updated in [fromMs, toMs), newest first. Light projection for lists and digests:
+ * identity, display title, project path and update time only.
+ */
+export async function listSessionsInRange(
+  catalogDbPath: string,
+  fromMs: number,
+  toMs: number,
+  limit = 500
+): Promise<AgentSession[]> {
+  const capped = Math.max(1, Math.min(limit, 2000));
+  const rows = await queryVisibleSessions<CatalogSessionKeyRow>(
+    catalogDbPath,
+    fromMs,
+    toMs,
+    "s.provider, s.agent_session_id, s.project_path, s.title, s.user_title, s.updated_at_ms",
+    `ORDER BY s.updated_at_ms DESC LIMIT ${capped}`
+  );
+  return rows.map((row) => toAgentSession(row));
+}
+
+/** Day keys (dayKeyFromMs) of the visible sessions updated in [fromMs, toMs). */
+export async function listSessionDayKeysInRange(
+  catalogDbPath: string,
+  fromMs: number,
+  toMs: number
+): Promise<string[]> {
+  const rows = await queryVisibleSessions<{ updated_at_ms: number }>(
+    catalogDbPath,
+    fromMs,
+    toMs,
+    "s.updated_at_ms",
+    ""
+  );
+  const dayKeys = new Set<string>();
+  for (const row of rows) {
+    dayKeys.add(dayKeyFromMs(row.updated_at_ms));
+  }
+  return [...dayKeys];
 }

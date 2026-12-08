@@ -266,6 +266,11 @@ body {
   text-align: left;
   cursor: pointer;
   font-family: inherit;
+  /* Long lists: skip layout/paint of off-screen rows. flex-shrink keeps the placeholder from
+     collapsing, and the pinned line-heights below make it exactly the rendered height. */
+  flex-shrink: 0;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 35px;
 }
 
 .session-item:hover {
@@ -275,6 +280,7 @@ body {
 
 .session-title {
   font-size: 12px;
+  line-height: 17px;
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -283,6 +289,7 @@ body {
 
 .session-meta {
   font-size: 11px;
+  line-height: 16px;
   margin-top: 2px;
   overflow: hidden;
   text-overflow: ellipsis;

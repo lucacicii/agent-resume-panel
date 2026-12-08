@@ -5,11 +5,12 @@ import * as vscode from "vscode";
 import {
   calendarCells,
   dayKeyFromDate,
-  dayKeyFromMs,
   digestIndex,
   isFuturePeriod,
   legacyDesktopDbPath,
   listReportEntriesInRange,
+  listReportEntryIdsInRange,
+  listSessionDayKeysInRange,
   listSessionsInRange,
   paddedMonthRange,
   rangeForPeriod,
@@ -247,7 +248,8 @@ async function handleGenerateReport(webview: vscode.Webview): Promise<void> {
     return;
   }
 
-  const range = rangeForPeriod(focusState.type, focusState.key);
+  const focus: Focus = focusState;
+  const range = rangeForPeriod(focus.type, focus.key);
   if (!range) {
     return;
   }
@@ -262,8 +264,8 @@ async function handleGenerateReport(webview: vscode.Webview): Promise<void> {
       context: activeContext,
       catalogDbPath: catalogDb,
       panelHome,
-      focusType: focusState.type,
-      focusKey: focusState.key,
+      focusType: focus.type,
+      focusKey: focus.key,
       sessions
     });
     await postMonthAndFocus(webview);
@@ -294,23 +296,20 @@ async function postMonthAndFocus(webview: vscode.Webview): Promise<void> {
   const legacyDb = legacyDesktopDbPath(panelHomeFromConfig());
   const padded = paddedMonthRange(viewState.year, viewState.month);
 
-  const [entries, sessions] = await Promise.all([
-    listReportEntriesInRange(catalogDb, padded.fromMs, padded.toMs, { legacyDesktopDbPath: legacyDb }),
-    listSessionsInRange(catalogDb, padded.fromMs, padded.toMs, 2000)
-  ]);
-
-  const idx = digestIndex(entries);
   const monthKey = viewMonthKey(viewState.year, viewState.month);
-  const sessionDays = [...new Set(sessions.map((s) => dayKeyFromMs(s.updatedAt)))];
+  const [digestKeys, sessionDays] = await Promise.all([
+    listReportEntryIdsInRange(catalogDb, padded.fromMs, padded.toMs, { legacyDesktopDbPath: legacyDb }),
+    listSessionDayKeysInRange(catalogDb, padded.fromMs, padded.toMs)
+  ]);
 
   const monthPayload: MonthPayload = {
     year: viewState.year,
     month: viewState.month,
     monthKey,
     cells: calendarCells(viewState.year, viewState.month),
-    digestKeys: [...idx.keys()],
+    digestKeys,
     sessionDays,
-    hasMonthDigest: idx.has(`monthly:${monthKey}`)
+    hasMonthDigest: digestKeys.includes(`monthly:${monthKey}`)
   };
 
   void webview.postMessage({

@@ -72,7 +72,19 @@ export interface CatalogSessionRow {
   panel_archived_at_ms?: number | null;
 }
 
-export function toAgentSession(row: CatalogSessionRow): AgentSession {
+/** Columns every session projection carries; the other CatalogSessionRow columns are optional. */
+export type CatalogSessionKeyRow = Pick<
+  CatalogSessionRow,
+  "provider" | "agent_session_id" | "title" | "project_path" | "updated_at_ms"
+> &
+  Partial<
+    Omit<
+      CatalogSessionRow,
+      "provider" | "agent_session_id" | "title" | "project_path" | "updated_at_ms"
+    >
+  >;
+
+export function toAgentSession(row: CatalogSessionKeyRow): AgentSession {
   const title = (row.user_title?.trim() || row.title || row.agent_session_id).trim();
   const session: AgentSession = {
     provider: row.provider,
