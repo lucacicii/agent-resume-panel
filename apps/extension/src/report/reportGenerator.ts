@@ -18,6 +18,12 @@ import { getLlmConfig } from "../llm/config";
 import { languagePromptDirective, type LlmOutputLanguage } from "../llm/languages";
 import { getCachedSummary } from "../llm/summaryCache";
 import { formatTranscript, truncateTranscript } from "../llm/transcript";
+import { loadPanelSettingsFile } from "../settings/panelSettingsFile";
+import {
+  buildReportSystemPrompt,
+  normalizeReportFormatConfig,
+  type ReportFormatConfig
+} from "./reportFormat";
 
 export interface GeneratePeriodReportInput {
   context: vscode.ExtensionContext;
@@ -26,6 +32,7 @@ export interface GeneratePeriodReportInput {
   focusType: ReportPeriodType;
   focusKey: string;
   sessions: AgentSession[];
+  formatConfig?: ReportFormatConfig;
 }
 
 function projectDisplayName(projectPath: string): string {
@@ -34,21 +41,6 @@ function projectDisplayName(projectPath: string): string {
     return "Workspace";
   }
   return path.basename(trimmed) || trimmed;
-}
-
-function buildSystemPrompt(focusType: ReportPeriodType, language: LlmOutputLanguage): string {
-  const periodLabel = focusType === "day" ? "daily" : focusType === "week" ? "weekly" : "monthly";
-  return [
-    `You are a concise engineering work-report assistant. Write a clear, structured Markdown ${periodLabel} work report based strictly on the provided coding-agent sessions and sub-period digests.`,
-    "Structure the report with:",
-    "- A short executive overview (2-4 bullet points)",
-    "- Key accomplishments grouped by project",
-    "- Notable technical decisions, fixes, or open follow-ups (only if supported by the evidence)",
-    "Rules:",
-    "- Do not invent work that is not in the input.",
-    "- Keep it scannable, concrete, and high-signal.",
-    languagePromptDirective(language)
-  ].join("\n");
 }
 
 async function buildSessionDigestLines(
@@ -147,11 +139,28 @@ export async function generatePeriodReport(input: GeneratePeriodReportInput): Pr
         ? `Weekly Report (${focusKey})`
         : `Monthly Report (${focusKey})`;
 
+  let resolvedFormat = input.formatConfig;
+  if (!resolvedFormat) {
+    try {
+      const panelSettings = await loadPanelSettingsFile(panelHome);
+      resolvedFormat = normalizeReportFormatConfig(panelSettings.report);
+    } catch {
+      resolvedFormat = normalizeReportFormatConfig();
+    }
+  }
+
   const content = (
     await chatCompletion(
       config,
       [
-        { role: "system", content: buildSystemPrompt(focusType, config.outputLanguage) },
+        {
+          role: "system",
+          content: buildReportSystemPrompt(
+            focusType,
+            languagePromptDirective(config.outputLanguage),
+            resolvedFormat
+          )
+        },
         { role: "user", content: `Period: ${periodHeading}\n\n${sections.join("\n\n---\n\n")}` }
       ],
       4000

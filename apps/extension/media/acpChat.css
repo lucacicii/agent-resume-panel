@@ -475,64 +475,89 @@ body.chat-shell {
   }
 }
 
-/* Markdown typography (aligned with previewMarkdown.css) */
-.turn-card .text.markdown-body {
+/* Markdown typography (shared across chat turns and Markdown artifacts) */
+.markdown-body {
   white-space: normal;
   line-height: 1.65;
   word-break: break-word;
 }
 
-.turn-card .text.markdown-body > :first-child {
+.markdown-body > :first-child {
   margin-top: 0;
 }
 
-.turn-card .text.markdown-body > :last-child {
+.markdown-body > :last-child {
   margin-bottom: 0;
 }
 
-.turn-card .text.markdown-body h1,
-.turn-card .text.markdown-body h2,
-.turn-card .text.markdown-body h3,
-.turn-card .text.markdown-body h4,
-.turn-card .text.markdown-body h5,
-.turn-card .text.markdown-body h6 {
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4,
+.markdown-body h5,
+.markdown-body h6 {
   margin: 0.85em 0 0.4em;
   font-weight: 600;
   line-height: 1.35;
 }
 
-.turn-card .text.markdown-body h1 {
-  font-size: 1.3em;
+.markdown-body h1 {
+  font-size: 1.35em;
   padding-bottom: 0.22em;
   border-bottom: 1px solid color-mix(in srgb, var(--vscode-panel-border) 60%, transparent);
 }
 
-.turn-card .text.markdown-body h2 {
+.markdown-body h2 {
   font-size: 1.18em;
   padding-bottom: 0.18em;
   border-bottom: 1px solid color-mix(in srgb, var(--vscode-panel-border) 60%, transparent);
 }
 
-.turn-card .text.markdown-body h3 {
+.markdown-body h3 {
   font-size: 1.08em;
 }
 
-.turn-card .text.markdown-body p,
-.turn-card .text.markdown-body ul,
-.turn-card .text.markdown-body ol {
+.markdown-body h4 {
+  font-size: 1em;
+}
+
+.markdown-body h5 {
+  font-size: 0.94em;
+}
+
+.markdown-body h6 {
+  font-size: 0.9em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.markdown-body p,
+.markdown-body ul,
+.markdown-body ol,
+.markdown-body dl {
   margin: 0.5em 0;
 }
 
-.turn-card .text.markdown-body ul,
-.turn-card .text.markdown-body ol {
+.markdown-body ul,
+.markdown-body ol {
   padding-left: 1.55em;
 }
 
-.turn-card .text.markdown-body li + li {
+.markdown-body li + li {
   margin-top: 0.22em;
 }
 
-.turn-card .text.markdown-body blockquote {
+.markdown-body li:has(> input[type="checkbox"]) {
+  list-style: none;
+  margin-left: -1.35em;
+}
+
+.markdown-body input[type="checkbox"] {
+  margin: 0 0.45em 0 0;
+  vertical-align: middle;
+  accent-color: var(--vscode-button-background, #007fd4);
+}
+
+.markdown-body blockquote {
   margin: 0.6em 0;
   padding: 6px 12px;
   border-left: 3px solid var(--vscode-textBlockQuote-border, var(--vscode-panel-border));
@@ -541,7 +566,67 @@ body.chat-shell {
   color: var(--vscode-descriptionForeground);
 }
 
-.turn-card .text.markdown-body code {
+.markdown-body del,
+.markdown-body s {
+  opacity: 0.72;
+  text-decoration: line-through;
+}
+
+.markdown-body kbd {
+  display: inline-block;
+  padding: 0.1em 0.42em;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.85em;
+  line-height: 1.3;
+  color: var(--vscode-foreground);
+  background: color-mix(in srgb, var(--vscode-foreground) 8%, transparent);
+  border: 1px solid var(--acp-border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+}
+
+.markdown-body mark {
+  background: color-mix(in srgb, var(--vscode-editor-findMatchHighlightBackground, #eaae3e) 45%, transparent);
+  color: inherit;
+  padding: 0.05em 0.22em;
+  border-radius: 3px;
+}
+
+.markdown-body details {
+  margin: 0.6em 0;
+  padding: 6px 10px;
+  border: 1px solid var(--acp-border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--vscode-foreground) 3%, transparent);
+}
+
+.markdown-body summary {
+  cursor: pointer;
+  font-weight: 600;
+  user-select: none;
+}
+
+.markdown-body details[open] > summary {
+  margin-bottom: 6px;
+}
+
+.markdown-body dt {
+  font-weight: 600;
+  margin-top: 0.4em;
+}
+
+.markdown-body dd {
+  margin: 0.15em 0 0.4em 1.2em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.markdown-body img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+.markdown-body code {
   font-family: var(--vscode-editor-font-family);
   font-size: 0.9em;
   background: var(--vscode-textCodeBlock-background, rgba(127, 127, 127, 0.14));
@@ -595,18 +680,25 @@ body.chat-shell {
   color: var(--vscode-testing-iconPassed, #73c991);
 }
 
-.turn-card .text.markdown-body pre {
+.markdown-body pre {
   white-space: pre;
   overflow-x: auto;
   padding: 10px 12px;
-  margin: 0;
+  margin: 0.5em 0;
   font-size: 12px;
   line-height: 1.5;
-  background: transparent;
+  background: var(--vscode-textCodeBlock-background, rgba(127, 127, 127, 0.14));
+  border-radius: 6px;
   scrollbar-width: thin;
 }
 
-.turn-card .text.markdown-body pre code {
+.code-block-wrap pre {
+  margin: 0;
+  background: transparent;
+  border-radius: 0;
+}
+
+.markdown-body pre code {
   padding: 0;
   border: 0;
   font-size: inherit;
@@ -614,39 +706,141 @@ body.chat-shell {
   white-space: pre;
 }
 
-.turn-card .text.markdown-body table {
+.markdown-body table {
   border-collapse: collapse;
   width: 100%;
   margin: 0.6em 0;
-  display: block;
-  overflow-x: auto;
   font-size: 12px;
 }
 
-.turn-card .text.markdown-body th,
-.turn-card .text.markdown-body td {
+.markdown-body th,
+.markdown-body td {
   border: 1px solid var(--acp-border);
   padding: 6px 10px;
+}
+
+.markdown-body th:not([align]),
+.markdown-body td:not([align]) {
   text-align: left;
 }
 
-.turn-card .text.markdown-body th {
+.markdown-body th[align="center"],
+.markdown-body td[align="center"] {
+  text-align: center;
+}
+
+.markdown-body th[align="right"],
+.markdown-body td[align="right"] {
+  text-align: right;
+}
+
+.markdown-body th {
   background: var(--vscode-editor-inactiveSelectionBackground, rgba(127, 127, 127, 0.12));
   font-weight: 600;
 }
 
-.turn-card .text.markdown-body tbody tr:nth-child(even) {
+.markdown-body tbody tr:nth-child(even) {
   background: color-mix(in srgb, var(--vscode-foreground) 3%, transparent);
 }
 
-.turn-card .text.markdown-body hr {
+.markdown-body hr {
   border: 0;
   border-top: 1px solid var(--acp-border);
   margin: 0.9em 0;
 }
 
-.turn-card .text.markdown-body a {
+.markdown-body a {
   color: var(--vscode-textLink-foreground);
+}
+
+.acp-math-block {
+  margin: 0.65em 0;
+  padding: 4px 0;
+  overflow-x: auto;
+  text-align: center;
+}
+
+/* Highlight.js theme-adaptive token colors */
+.hljs-comment,
+.hljs-quote {
+  color: var(--vscode-descriptionForeground, #6a9955);
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-subst {
+  color: #c586c0;
+}
+
+.hljs-string,
+.hljs-doctag,
+.hljs-regexp,
+.hljs-addition {
+  color: #ce9178;
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-variable,
+.hljs-template-variable {
+  color: #b5cea8;
+}
+
+.hljs-title,
+.hljs-section,
+.hljs-selector-id {
+  color: #dcdcaa;
+}
+
+.hljs-type,
+.hljs-class .hljs-title,
+.hljs-built_in,
+.hljs-builtin-name {
+  color: #4ec9b0;
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-property {
+  color: #9cdcfe;
+}
+
+.hljs-deletion {
+  color: #f48771;
+}
+
+body.vscode-light .hljs-keyword,
+body.vscode-light .hljs-selector-tag,
+body.vscode-light .hljs-subst {
+  color: #af00db;
+}
+
+body.vscode-light .hljs-string,
+body.vscode-light .hljs-doctag,
+body.vscode-light .hljs-regexp {
+  color: #a31515;
+}
+
+body.vscode-light .hljs-number,
+body.vscode-light .hljs-literal {
+  color: #098658;
+}
+
+body.vscode-light .hljs-title,
+body.vscode-light .hljs-section {
+  color: #795e26;
+}
+
+body.vscode-light .hljs-type,
+body.vscode-light .hljs-built_in {
+  color: #267f99;
+}
+
+body.vscode-light .hljs-attr,
+body.vscode-light .hljs-attribute,
+body.vscode-light .hljs-property {
+  color: #001080;
 }
 
 .turn-card .text.markdown-body code.file-path-code {
@@ -1680,6 +1874,140 @@ body.artifact-resizing {
   border: 0 !important;
   border-radius: 0 !important;
   border-top: 1px solid var(--acp-border) !important;
+}
+
+.artifact-stage.artifact-stage-doc {
+  align-items: stretch;
+  justify-content: flex-start;
+  overflow: auto;
+  cursor: auto;
+  background-image: none;
+  padding: 18px 20px;
+}
+
+.artifact-stage.artifact-stage-doc:active {
+  cursor: auto;
+}
+
+.artifact-stage-doc .artifact-stage-inner {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.artifact-preview-doc {
+  display: block;
+  max-height: 460px;
+  overflow: auto;
+  padding: 14px 16px;
+}
+
+.artifact-markdown {
+  width: 100%;
+  font-size: 13px;
+}
+
+.artifact-nested-block {
+  margin: 10px 0;
+  padding: 10px;
+  border: 1px solid var(--acp-border);
+  border-radius: 6px;
+  background: var(--acp-surface-subtle);
+  overflow-x: auto;
+}
+
+.artifact-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.artifact-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12px;
+}
+
+.artifact-table th,
+.artifact-table td {
+  border: 1px solid var(--acp-border);
+  padding: 6px 10px;
+}
+
+.artifact-table th:not([align]),
+.artifact-table td:not([align]) {
+  text-align: left;
+}
+
+.artifact-table th[align="center"],
+.artifact-table td[align="center"] {
+  text-align: center;
+}
+
+.artifact-table th[align="right"],
+.artifact-table td[align="right"] {
+  text-align: right;
+}
+
+.artifact-table th {
+  position: sticky;
+  top: 0;
+  background: var(--vscode-editor-inactiveSelectionBackground, rgba(127, 127, 127, 0.16));
+  font-weight: 600;
+}
+
+.artifact-table tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--vscode-foreground) 3%, transparent);
+}
+
+.table-artifact-wrap {
+  margin: 0.65em 0;
+  border: 1px solid var(--acp-border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--acp-surface);
+}
+
+.table-artifact-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--acp-border);
+  background: var(--acp-surface-subtle);
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+}
+
+.table-artifact-meta {
+  font-weight: 500;
+}
+
+.table-artifact-scroll {
+  overflow-x: auto;
+}
+
+.table-artifact-scroll table {
+  margin: 0 !important;
+  border: 0;
+}
+
+.table-artifact-scroll th:first-child,
+.table-artifact-scroll td:first-child {
+  border-left: 0;
+}
+
+.table-artifact-scroll th:last-child,
+.table-artifact-scroll td:last-child {
+  border-right: 0;
+}
+
+.table-artifact-scroll tr:first-child th {
+  border-top: 0;
+}
+
+.table-artifact-scroll tbody tr:last-child td {
+  border-bottom: 0;
 }
 
 .artifact-error {

@@ -40,6 +40,10 @@ interface PanelSettingsFile {
     cursorIdeUserDataHome?: string;
     almaHome?: string;
   };
+  report?: {
+    preset?: string;
+    customFormat?: string;
+  };
 }
 
 const DEFAULT_PANEL_HOME = "~/.agent-resume-panel";
@@ -82,7 +86,8 @@ function mergeFile(partial: Partial<PanelSettingsFile> | null | undefined): Pane
         ? { ...(base.chatLlm || {}), ...(partial.chatLlm || {}) }
         : undefined,
     embedding: { ...base.embedding, ...(partial.embedding || {}) },
-    agentHomes: { ...base.agentHomes, ...(partial.agentHomes || {}) }
+    agentHomes: { ...base.agentHomes, ...(partial.agentHomes || {}) },
+    report: partial.report ? { ...partial.report } : base.report
   };
 }
 
@@ -224,5 +229,18 @@ export async function upsertPanelLlmFields(input: {
 
   current.panelHome = config.get<string>("panelHome", DEFAULT_PANEL_HOME);
 
+  return savePanelSettingsFile(current, home);
+}
+
+export async function upsertPanelReportFormat(input: {
+  preset: string;
+  customFormat: string;
+}): Promise<string> {
+  const home = resolveExtensionPanelHome();
+  const current = await loadPanelSettingsFile(home);
+  current.report = {
+    preset: input.preset,
+    customFormat: input.customFormat
+  };
   return savePanelSettingsFile(current, home);
 }

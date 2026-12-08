@@ -67,10 +67,206 @@
     if (normalizedLang === "chart" || normalizedLang === "chartjs") {
       return "chart";
     }
+    if (normalizedLang === "markdown" || normalizedLang === "md") {
+      return "markdown";
+    }
+    if (normalizedLang === "csv" || normalizedLang === "tsv") {
+      return "table";
+    }
     return null;
   }
 
-  function extractArtifactTitle(type, code, strings) {
+  function parseDelimitedTable(rawText, delimiter) {
+    const delim = delimiter === "\t" ? "\t" : ",";
+    const text = String(rawText || "");
+    if (!text.trim()) {
+      return { headers: [], rows: [], alignments: [] };
+    }
+    const parsedRows = [];
+    let row = [];
+    let field = "";
+    let inQuotes = false;
+
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (text[i + 1] === '"') {
+            field += '"';
+            i += 1;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          field += ch;
+        }
+        continue;
+      }
+      if (ch === '"' && field.length === 0) {
+        inQuotes = true;
+      } else if (ch === delim) {
+        row.push(field.trim());
+        field = "";
+      } else if (ch === "\r" || ch === "\n") {
+        if (ch === "\r" && text[i + 1] === "\n") {
+          i += 1;
+        }
+        row.push(field.trim());
+        if (row.some((cell) => cell.length > 0)) {
+          parsedRows.push(row);
+        }
+        row = [];
+        field = "";
+      } else {
+        field += ch;
+      }
+    }
+    row.push(field.trim());
+    if (row.some((cell) => cell.length > 0)) {
+      parsedRows.push(row);
+    }
+
+    if (parsedRows.length === 0) {
+      return { headers: [], rows: [], alignments: [] };
+    }
+    const headers = parsedRows[0];
+    const colCount = headers.length;
+    const rows = parsedRows.slice(1).map((r) => {
+      const normalized = r.slice(0, colCount);
+      while (normalized.length < colCount) {
+        normalized.push("");
+      }
+      return normalized;
+    });
+    return { headers, rows, alignments: [] };
+  }
+
+  function extractCellAlignment(cellEl) {
+    if (!cellEl) return "";
+    const alignAttr = String(cellEl.getAttribute?.("align") || cellEl.style?.textAlign || "")
+      .trim()
+      .toLowerCase();
+    if (alignAttr === "left" || alignAttr === "center" || alignAttr === "right") {
+      return alignAttr;
+    }
+    return "";
+  }
+
+  function extractTableFromElement(tableEl) {
+    if (!tableEl || typeof tableEl.querySelectorAll !== "function") {
+      return { headers: [], rows: [], alignments: [] };
+    }
+    const theadRows = [...tableEl.querySelectorAll("thead tr")];
+    const tbodyRows = [...tableEl.querySelectorAll("tbody tr")];
+    let headerRowEl = theadRows[0] || null;
+    let bodyRowEls = tbodyRows;
+
+    if (!headerRowEl) {
+      const allRows = [...tableEl.querySelectorAll("tr")];
+      headerRowEl = allRows[0] || null;
+      bodyRowEls = allRows.slice(1);
+    }
+    if (!headerRowEl) {
+      return { headers: [], rows: [], alignments: [] };
+    }
+    const headerCells = [...headerRowEl.querySelectorAll("th, td")];
+    if (headerCells.length === 0) {
+      return { headers: [], rows: [], alignments: [] };
+    }
+    const headers = headerCells.map((c) => (c.textContent || "").trim());
+    const alignments = headerCells.map((c) => extractCellAlignment(c));
+    const colCount = headers.length;
+    const rows = bodyRowEls.map((tr) => {
+      const cells = [...tr.querySelectorAll("td, th")].map((c) => (c.textContent || "").trim());
+      while (cells.length < colCount) {
+        cells.push("");
+      }
+      return cells.slice(0, colCount);
+    });
+    return { headers, rows, alignments };
+  }
+
+  function escapeCsvCell(value) {
+    const str = String(value ?? "");
+    if (/[",\r\n]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  }
+
+  function serializeTableToCsv(headers, rows) {
+    const all = [headers || [], ...(rows || [])];
+    return all.map((r) => r.map(escapeCsvCell).join(",")).join("\n");
+  }
+
+  function escapeMarkdownCell(value) {
+    return String(value ?? "")
+      .replace(/\|/g, "\\|")
+      .replace(/\r?\n/g, "<br>");
+  }
+
+  function serializeTableToMarkdown(headers, rows, alignments) {
+    const hdrs = Array.isArray(headers) ? headers : [];
+    if (hdrs.length === 0) {
+      return "";
+    }
+    const aligns = Array.isArray(alignments) ? alignments : [];
+    const headerLine = `| ${hdrs.map(escapeMarkdownCell).join(" | ")} |`;
+    const sepLine = `| ${hdrs
+      .map((_, i) => {
+        const a = aligns[i] || "";
+        if (a === "center") return ":---:";
+        if (a === "right") return "---:";
+        if (a === "left") return ":---";
+        return "---";
+      })
+      .join(" | ")} |`;
+    const bodyLines = (rows || []).map((r) => {
+      const padded = hdrs.map((_, i) => escapeMarkdownCell(r[i] ?? ""));
+      return `| ${padded.join(" | ")} |`;
+    });
+    return [headerLine, sepLine, ...bodyLines].join("\n");
+  }
+
+  function buildTableElement(tableData) {
+    const wrap = document.createElement("div");
+    wrap.className = "artifact-table-wrap";
+    const table = document.createElement("table");
+    table.className = "artifact-table";
+
+    const thead = document.createElement("thead");
+    const headTr = document.createElement("tr");
+    const aligns = tableData.alignments || [];
+    tableData.headers.forEach((h, i) => {
+      const th = document.createElement("th");
+      th.textContent = h;
+      if (aligns[i]) {
+        th.setAttribute("align", aligns[i]);
+      }
+      headTr.appendChild(th);
+    });
+    thead.appendChild(headTr);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const r of tableData.rows) {
+      const tr = document.createElement("tr");
+      tableData.headers.forEach((_, i) => {
+        const td = document.createElement("td");
+        td.textContent = r[i] ?? "";
+        if (aligns[i]) {
+          td.setAttribute("align", aligns[i]);
+        }
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    return wrap;
+  }
+
+  function extractArtifactTitle(type, code, strings, meta) {
     const text = String(code || "");
     if (type === "svg") {
       const m = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
@@ -108,6 +304,21 @@
         return String(chartTitle[0]).trim().slice(0, 60);
       }
       return strings?.artifactChart || uiStrings.artifactChart || "Chart";
+    }
+    if (type === "markdown") {
+      const headingMatch = text.match(/^\s*#{1,6}\s+(.+?)\s*#*$/m);
+      if (headingMatch && headingMatch[1].trim()) {
+        return headingMatch[1].trim().slice(0, 60);
+      }
+      return strings?.artifactMarkdown || uiStrings.artifactMarkdown || "Markdown";
+    }
+    if (type === "table") {
+      const headers = meta?.headers || [];
+      const nonEmptyHeaders = headers.filter((h) => String(h || "").trim().length > 0);
+      if (nonEmptyHeaders.length > 0) {
+        return nonEmptyHeaders.slice(0, 3).join(" · ").slice(0, 52);
+      }
+      return strings?.artifactTable || uiStrings.artifactTable || "Table";
     }
     return "Artifact";
   }
@@ -183,10 +394,17 @@
     );
   }
 
-  function badgeLabel(type) {
+  function badgeLabel(type, lang) {
     if (type === "mermaid") return "MERMAID";
     if (type === "svg") return "SVG";
     if (type === "chart") return "CHART";
+    if (type === "markdown") return "MARKDOWN";
+    if (type === "table") {
+      const normalized = String(lang || "").trim().toLowerCase();
+      if (normalized === "tsv") return "TSV";
+      if (normalized === "csv") return "CSV";
+      return "TABLE";
+    }
     return "ARTIFACT";
   }
 
@@ -387,6 +605,70 @@
       }
     }
 
+    if (artifact.type === "markdown") {
+      const mdApi = root.AcpMarkdown;
+      if (!mdApi || typeof mdApi.renderMarkdown !== "function") {
+        renderErrorState(targetEl, "Markdown runtime unavailable");
+        return { ok: false };
+      }
+      const html = mdApi.renderMarkdown(artifact.code);
+      if (html === null) {
+        renderErrorState(targetEl, "Markdown render failed");
+        return { ok: false };
+      }
+      const docEl = document.createElement("div");
+      docEl.className = "artifact-markdown markdown-body";
+      if (typeof DOMParser !== "undefined") {
+        const parsedDoc = new DOMParser().parseFromString(html, "text/html");
+        for (const child of [...parsedDoc.body.childNodes]) {
+          docEl.appendChild(document.importNode(child, true));
+        }
+      } else {
+        docEl.textContent = artifact.code;
+      }
+      targetEl.replaceChildren(docEl);
+      mdApi.renderMathInElement?.(docEl);
+
+      const nestedPres = [...docEl.querySelectorAll("pre")];
+      for (const nestedPre of nestedPres) {
+        const codeEl = nestedPre.querySelector("code");
+        const langClass = [...(codeEl?.classList ?? [])].find((c) => c.startsWith("language-"));
+        const nestedLang = langClass ? langClass.slice("language-".length) : "";
+        const nestedCode = codeEl ? codeEl.textContent || "" : nestedPre.textContent || "";
+        const nestedType = detectArtifactType(nestedLang, nestedCode);
+        if (nestedType && nestedType !== "markdown") {
+          const nestedBox = document.createElement("div");
+          nestedBox.className = "artifact-nested-block";
+          nestedPre.replaceWith(nestedBox);
+          const nestedArtifact = {
+            id: `nested-${++renderSeq}`,
+            type: nestedType,
+            lang: nestedLang,
+            code: nestedCode,
+            title: extractArtifactTitle(nestedType, nestedCode, uiStrings),
+            lastSvg: null
+          };
+          await renderArtifactInto(nestedArtifact, nestedBox, { isDrawer: false });
+        } else if (codeEl) {
+          mdApi.highlightCodeBlock?.(codeEl, nestedLang);
+        }
+      }
+      return { ok: true };
+    }
+
+    if (artifact.type === "table") {
+      const tableData =
+        artifact.tableData ||
+        parseDelimitedTable(artifact.code, String(artifact.lang || "").toLowerCase() === "tsv" ? "\t" : ",");
+      if (!tableData || !tableData.headers.length) {
+        renderErrorState(targetEl, "Empty or invalid table");
+        return { ok: false };
+      }
+      artifact.tableData = tableData;
+      targetEl.replaceChildren(buildTableElement(tableData));
+      return { ok: true };
+    }
+
     return { ok: false };
   }
 
@@ -408,6 +690,51 @@
       filename: slugFilename(artifact.title, "svg"),
       encoding: "utf8",
       data: artifact.lastSvg
+    });
+  }
+
+  function exportCsv(artifact) {
+    if (!currentPostMessage || artifact.type !== "table") {
+      return;
+    }
+    const tableData =
+      artifact.tableData ||
+      parseDelimitedTable(artifact.code, String(artifact.lang || "").toLowerCase() === "tsv" ? "\t" : ",");
+    if (!tableData || !tableData.headers.length) {
+      return;
+    }
+    currentPostMessage({
+      type: "saveArtifact",
+      filename: slugFilename(artifact.title, "csv"),
+      encoding: "utf8",
+      data: serializeTableToCsv(tableData.headers, tableData.rows)
+    });
+  }
+
+  function exportMarkdown(artifact) {
+    if (!currentPostMessage) {
+      return;
+    }
+    let data = "";
+    if (artifact.type === "markdown") {
+      data = artifact.code || "";
+    } else if (artifact.type === "table") {
+      const tableData =
+        artifact.tableData ||
+        parseDelimitedTable(artifact.code, String(artifact.lang || "").toLowerCase() === "tsv" ? "\t" : ",");
+      if (!tableData || !tableData.headers.length) {
+        return;
+      }
+      data = serializeTableToMarkdown(tableData.headers, tableData.rows, tableData.alignments);
+    }
+    if (!data) {
+      return;
+    }
+    currentPostMessage({
+      type: "saveArtifact",
+      filename: slugFilename(artifact.title, "md"),
+      encoding: "utf8",
+      data
     });
   }
 
@@ -536,19 +863,37 @@
     const badge = document.getElementById("artifact-drawer-badge");
     const zoomGroup = document.getElementById("artifact-zoom-group");
     const exportSvgBtn = document.getElementById("artifact-export-svg");
+    const exportPngBtn = document.getElementById("artifact-export-png");
+    const exportCsvBtn = document.getElementById("artifact-export-csv");
+    const exportMdBtn = document.getElementById("artifact-export-md");
     const sourceCode = document.getElementById("artifact-source-code");
     const stage = document.getElementById("artifact-stage");
     if (!drawer || !stage) {
       return;
     }
 
+    const isDocType = artifact.type === "markdown" || artifact.type === "table";
+    const isGraphicType = artifact.type === "mermaid" || artifact.type === "svg";
+
     drawer.hidden = false;
     if (resizer) resizer.hidden = false;
-    if (badge) badge.textContent = badgeLabel(artifact.type);
-    if (zoomGroup) zoomGroup.hidden = artifact.type === "chart";
-    if (exportSvgBtn) exportSvgBtn.hidden = artifact.type === "chart";
-    if (sourceCode) sourceCode.textContent = artifact.code;
+    if (badge) badge.textContent = badgeLabel(artifact.type, artifact.lang);
+    if (zoomGroup) zoomGroup.hidden = !isGraphicType;
+    if (exportSvgBtn) exportSvgBtn.hidden = !isGraphicType;
+    if (exportPngBtn) exportPngBtn.hidden = isDocType;
+    if (exportCsvBtn) exportCsvBtn.hidden = artifact.type !== "table";
+    if (exportMdBtn) exportMdBtn.hidden = !isDocType;
+    if (sourceCode) {
+      sourceCode.textContent = artifact.code;
+      sourceCode.className = "";
+      if (sourceCode.dataset) {
+        delete sourceCode.dataset.highlighted;
+      }
+      const sourceLang = artifact.lang || (artifact.type === "table" ? "markdown" : "");
+      root.AcpMarkdown?.highlightCodeBlock?.(sourceCode, sourceLang);
+    }
 
+    stage.classList.toggle("artifact-stage-doc", isDocType);
     setDrawerMode("preview");
     destroyDrawerPanzoom();
     destroyDrawerChart();
@@ -558,7 +903,7 @@
     stage.replaceChildren(inner);
 
     const res = await renderArtifactInto(artifact, inner, { isDrawer: true });
-    if (res?.ok && artifact.type !== "chart" && typeof Panzoom !== "undefined") {
+    if (res?.ok && isGraphicType && typeof Panzoom !== "undefined") {
       drawerPanzoom = Panzoom(inner, {
         maxScale: 6,
         minScale: 0.25,
@@ -595,6 +940,8 @@
     const zoomReset = document.getElementById("artifact-zoom-reset");
     const exportSvgBtn = document.getElementById("artifact-export-svg");
     const exportPngBtn = document.getElementById("artifact-export-png");
+    const exportCsvBtn = document.getElementById("artifact-export-csv");
+    const exportMdBtn = document.getElementById("artifact-export-md");
     if (previewBtn) previewBtn.textContent = uiStrings.artifactPreview || "Preview";
     if (sourceBtn) sourceBtn.textContent = uiStrings.artifactSource || "Source";
     if (copyBtn) copyBtn.textContent = uiStrings.copy || "Copy";
@@ -607,6 +954,8 @@
     if (zoomReset) zoomReset.title = uiStrings.artifactZoomReset || "Reset zoom";
     if (exportSvgBtn) exportSvgBtn.title = uiStrings.artifactExportSvg || "Export SVG";
     if (exportPngBtn) exportPngBtn.title = uiStrings.artifactExportPng || "Export PNG";
+    if (exportCsvBtn) exportCsvBtn.title = uiStrings.artifactExportCsv || "Export CSV";
+    if (exportMdBtn) exportMdBtn.title = uiStrings.artifactExportMd || "Export Markdown";
   }
 
   function ensureDrawerBound() {
@@ -662,6 +1011,20 @@
       }
     });
 
+    document.getElementById("artifact-export-csv")?.addEventListener("click", () => {
+      const artifact = sessionArtifacts.find((a) => a.id === activeDrawerArtifactId);
+      if (artifact) {
+        exportCsv(artifact);
+      }
+    });
+
+    document.getElementById("artifact-export-md")?.addEventListener("click", () => {
+      const artifact = sessionArtifacts.find((a) => a.id === activeDrawerArtifactId);
+      if (artifact) {
+        exportMarkdown(artifact);
+      }
+    });
+
     const resizer = document.getElementById("artifact-resizer");
     const drawer = document.getElementById("artifact-drawer");
     if (resizer && drawer) {
@@ -713,7 +1076,11 @@
       lastLight = nextLight;
       mermaidInitializedTheme = null;
       for (const item of sessionArtifacts) {
-        if (item.inlinePreviewEl && item.inlinePreviewEl.isConnected && (item.type === "mermaid" || item.type === "chart")) {
+        if (
+          item.inlinePreviewEl &&
+          item.inlinePreviewEl.isConnected &&
+          (item.type === "mermaid" || item.type === "chart" || item.type === "markdown")
+        ) {
           void renderArtifactInto(item, item.inlinePreviewEl, { isDrawer: false });
         }
       }
@@ -750,13 +1117,19 @@
     ensureDrawerBound();
     ensureThemeObserver();
 
+    const tableData =
+      type === "table"
+        ? parseDelimitedTable(code, lang.toLowerCase() === "tsv" ? "\t" : ",")
+        : null;
+
     const artifact = {
       id: `artifact-${++artifactSeq}`,
       messageId: options?.messageId || null,
       type,
       lang,
       code,
-      title: extractArtifactTitle(type, code, uiStrings),
+      tableData,
+      title: extractArtifactTitle(type, code, uiStrings, tableData),
       lastSvg: null,
       inlinePreviewEl: null
     };
@@ -775,7 +1148,7 @@
     titleWrap.className = "artifact-card-title-wrap";
     const badge = document.createElement("span");
     badge.className = "artifact-type-badge";
-    badge.textContent = badgeLabel(type);
+    badge.textContent = badgeLabel(type, lang);
     const titleEl = document.createElement("span");
     titleEl.className = "artifact-card-title";
     titleEl.textContent = artifact.title;
@@ -810,11 +1183,26 @@
     const exportBtn = document.createElement("button");
     exportBtn.type = "button";
     exportBtn.className = "artifact-btn";
-    exportBtn.textContent = type === "chart" ? "PNG" : "SVG";
-    exportBtn.title = type === "chart" ? uiStrings.artifactExportPng || "Export PNG" : uiStrings.artifactExportSvg || "Export SVG";
+    if (type === "chart") {
+      exportBtn.textContent = "PNG";
+      exportBtn.title = uiStrings.artifactExportPng || "Export PNG";
+    } else if (type === "markdown") {
+      exportBtn.textContent = "MD";
+      exportBtn.title = uiStrings.artifactExportMd || "Export Markdown";
+    } else if (type === "table") {
+      exportBtn.textContent = "CSV";
+      exportBtn.title = uiStrings.artifactExportCsv || "Export CSV";
+    } else {
+      exportBtn.textContent = "SVG";
+      exportBtn.title = uiStrings.artifactExportSvg || "Export SVG";
+    }
     exportBtn.addEventListener("click", () => {
       if (type === "chart") {
         exportPng(artifact, previewEl);
+      } else if (type === "markdown") {
+        exportMarkdown(artifact);
+      } else if (type === "table") {
+        exportCsv(artifact);
       } else {
         exportSvg(artifact);
       }
@@ -824,7 +1212,8 @@
     header.append(titleWrap, actions);
 
     const previewEl = document.createElement("div");
-    previewEl.className = "artifact-preview";
+    previewEl.className =
+      type === "markdown" || type === "table" ? "artifact-preview artifact-preview-doc" : "artifact-preview";
     artifact.inlinePreviewEl = previewEl;
 
     pre.classList.add("artifact-source-inline");
@@ -848,6 +1237,101 @@
         pre.hidden = false;
       }
     });
+
+    return true;
+  }
+
+  function tryEnhanceTable(tableEl, options) {
+    if (
+      !tableEl ||
+      tableEl.closest?.(".table-artifact-wrap") ||
+      tableEl.closest?.(".artifact-card")
+    ) {
+      return false;
+    }
+    if (options?.uiStrings) {
+      uiStrings = options.uiStrings;
+    }
+    if (options?.copyWithFeedback) {
+      currentCopyHelper = options.copyWithFeedback;
+    }
+    if (options?.postMessage) {
+      currentPostMessage = options.postMessage;
+    }
+
+    const tableData = extractTableFromElement(tableEl);
+    if (!tableData.headers.length) {
+      return false;
+    }
+
+    ensureDrawerBound();
+    ensureThemeObserver();
+
+    const mdCode = serializeTableToMarkdown(tableData.headers, tableData.rows, tableData.alignments);
+    const artifact = {
+      id: `artifact-${++artifactSeq}`,
+      messageId: options?.messageId || null,
+      type: "table",
+      lang: "markdown",
+      code: mdCode,
+      tableData,
+      title: extractArtifactTitle("table", mdCode, uiStrings, tableData),
+      lastSvg: null,
+      inlinePreviewEl: null
+    };
+    sessionArtifacts.push(artifact);
+    updateDrawerSelect();
+
+    const wrap = document.createElement("div");
+    wrap.className = "table-artifact-wrap";
+    wrap.dataset.artifactId = artifact.id;
+
+    const toolbar = document.createElement("div");
+    toolbar.className = "table-artifact-toolbar";
+
+    const meta = document.createElement("span");
+    meta.className = "table-artifact-meta";
+    meta.textContent = `${uiStrings.artifactTable || "Table"} · ${tableData.rows.length}×${tableData.headers.length}`;
+
+    const actions = document.createElement("div");
+    actions.className = "artifact-card-actions";
+
+    const expandBtn = document.createElement("button");
+    expandBtn.type = "button";
+    expandBtn.className = "artifact-btn";
+    expandBtn.textContent = uiStrings.artifactExpand || "Expand";
+    expandBtn.addEventListener("click", () => {
+      void openDrawer(artifact.id);
+    });
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "artifact-btn";
+    copyBtn.textContent = uiStrings.copy || "Copy";
+    copyBtn.addEventListener("click", () => {
+      if (currentCopyHelper) {
+        currentCopyHelper(artifact.code, copyBtn);
+      }
+    });
+
+    const csvBtn = document.createElement("button");
+    csvBtn.type = "button";
+    csvBtn.className = "artifact-btn";
+    csvBtn.textContent = "CSV";
+    csvBtn.title = uiStrings.artifactExportCsv || "Export CSV";
+    csvBtn.addEventListener("click", () => {
+      exportCsv(artifact);
+    });
+
+    actions.append(expandBtn, copyBtn, csvBtn);
+    toolbar.append(meta, actions);
+
+    const scroll = document.createElement("div");
+    scroll.className = "table-artifact-scroll";
+
+    tableEl.parentNode?.insertBefore(wrap, tableEl);
+    scroll.appendChild(tableEl);
+    wrap.append(toolbar, scroll);
 
     return true;
   }
@@ -901,7 +1385,12 @@
     detectArtifactType,
     extractArtifactTitle,
     parseAndSanitizeChartConfig,
+    parseDelimitedTable,
+    extractTableFromElement,
+    serializeTableToCsv,
+    serializeTableToMarkdown,
     tryEnhancePre,
+    tryEnhanceTable,
     openDrawer,
     closeDrawer,
     clearMessageArtifacts,

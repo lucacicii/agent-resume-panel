@@ -498,11 +498,15 @@ export class AcpChatPanel {
         ? { PNG: ["png"] }
         : ext === "svg"
           ? { SVG: ["svg"] }
-          : ext === "json"
-            ? { JSON: ["json"] }
-            : ext === "mmd"
-              ? { Mermaid: ["mmd"] }
-              : { Files: [ext || "txt"] };
+          : ext === "md"
+            ? { Markdown: ["md"] }
+            : ext === "csv"
+              ? { CSV: ["csv"] }
+              : ext === "json"
+                ? { JSON: ["json"] }
+                : ext === "mmd"
+                  ? { Mermaid: ["mmd"] }
+                  : { Files: [ext || "txt"] };
 
     const target = await vscode.window.showSaveDialog({
       defaultUri,
@@ -1060,6 +1064,15 @@ export class AcpChatPanel {
     const purifyUri = this.panel.webview.asWebviewUri(
       vscode.Uri.joinPath(this.context.extensionUri, "node_modules", "dompurify", "dist", "purify.min.js")
     );
+    const katexCssUri = this.panel.webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, "vendor", "katex.min.css")
+    );
+    const katexJsUri = this.panel.webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, "vendor", "katex.min.js")
+    );
+    const hljsUri = this.panel.webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, "vendor", "highlight.min.js")
+    );
     const mermaidUri = this.panel.webview.asWebviewUri(
       vscode.Uri.joinPath(this.context.extensionUri, "vendor", "mermaid.min.js")
     );
@@ -1068,6 +1081,9 @@ export class AcpChatPanel {
     );
     const panzoomUri = this.panel.webview.asWebviewUri(
       vscode.Uri.joinPath(this.context.extensionUri, "vendor", "panzoom.min.js")
+    );
+    const markdownScriptUri = this.panel.webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, "media", "acpMarkdown.js")
     );
     const artifactsScriptUri = this.panel.webview.asWebviewUri(
       vscode.Uri.joinPath(this.context.extensionUri, "media", "acpArtifacts.js")
@@ -1082,6 +1098,7 @@ export class AcpChatPanel {
       "default-src 'none'",
       `style-src ${this.panel.webview.cspSource} 'unsafe-inline'`,
       `script-src 'nonce-${nonce}' ${this.panel.webview.cspSource}`,
+      `font-src ${this.panel.webview.cspSource} data:`,
       `img-src ${this.panel.webview.cspSource} https: data:`
     ].join("; ");
 
@@ -1091,6 +1108,7 @@ export class AcpChatPanel {
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="${csp}">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="${katexCssUri}">
   <link rel="stylesheet" href="${styleUri}">
   <title>ACP Chat</title>
 </head>
@@ -1169,6 +1187,8 @@ export class AcpChatPanel {
           <button id="artifact-copy" type="button" class="artifact-btn">Copy</button>
           <button id="artifact-export-svg" type="button" class="artifact-btn" hidden>SVG</button>
           <button id="artifact-export-png" type="button" class="artifact-btn">PNG</button>
+          <button id="artifact-export-csv" type="button" class="artifact-btn" hidden>CSV</button>
+          <button id="artifact-export-md" type="button" class="artifact-btn" hidden>MD</button>
           <button id="artifact-close" type="button" class="artifact-btn artifact-close-btn" title="Close" aria-label="Close">×</button>
         </div>
       </div>
@@ -1183,9 +1203,12 @@ export class AcpChatPanel {
   </div>
   <script nonce="${nonce}" src="${markedUri}"></script>
   <script nonce="${nonce}" src="${purifyUri}"></script>
+  <script nonce="${nonce}" src="${katexJsUri}"></script>
+  <script nonce="${nonce}" src="${hljsUri}"></script>
   <script nonce="${nonce}" src="${mermaidUri}"></script>
   <script nonce="${nonce}" src="${chartUri}"></script>
   <script nonce="${nonce}" src="${panzoomUri}"></script>
+  <script nonce="${nonce}" src="${markdownScriptUri}"></script>
   <script nonce="${nonce}" src="${artifactsScriptUri}"></script>
   <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>

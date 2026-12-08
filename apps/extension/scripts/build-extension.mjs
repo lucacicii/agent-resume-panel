@@ -100,7 +100,9 @@ if (path.resolve(outfile) === path.join(extRoot, "out", "extension.js")) {
   const vendorBundles = [
     ["mermaid/dist/mermaid.min.js", "mermaid.min.js"],
     ["chart.js/dist/chart.umd.min.js", "chart.umd.min.js"],
-    ["@panzoom/panzoom/dist/panzoom.min.js", "panzoom.min.js"]
+    ["@panzoom/panzoom/dist/panzoom.min.js", "panzoom.min.js"],
+    ["katex/dist/katex.min.js", "katex.min.js"],
+    ["katex/dist/katex.min.css", "katex.min.css"]
   ];
   for (const [relSrc, destName] of vendorBundles) {
     const src = path.join(extRoot, "node_modules", ...relSrc.split("/"));
@@ -109,6 +111,34 @@ if (path.resolve(outfile) === path.join(extRoot, "out", "extension.js")) {
     }
     fs.copyFileSync(src, path.join(vendorDir, destName));
   }
+  const katexFontsSrc = path.join(extRoot, "node_modules", "katex", "dist", "fonts");
+  const katexFontsDest = path.join(vendorDir, "fonts");
+  if (!fs.existsSync(katexFontsSrc)) {
+    throw new Error(`Missing KaTeX fonts directory: ${katexFontsSrc}. Run pnpm install first.`);
+  }
+  fs.mkdirSync(katexFontsDest, { recursive: true });
+  const woff2Fonts = fs.readdirSync(katexFontsSrc).filter((f) => f.endsWith(".woff2"));
+  if (woff2Fonts.length === 0) {
+    throw new Error(`No .woff2 font files found in ${katexFontsSrc}.`);
+  }
+  for (const fontFile of woff2Fonts) {
+    fs.copyFileSync(path.join(katexFontsSrc, fontFile), path.join(katexFontsDest, fontFile));
+  }
+  await esbuild.build({
+    stdin: {
+      contents: 'import hljs from "highlight.js/lib/common"; globalThis.hljs = hljs;',
+      resolveDir: extRoot,
+      loader: "js"
+    },
+    outfile: path.join(vendorDir, "highlight.min.js"),
+    bundle: true,
+    minify: true,
+    format: "iife",
+    platform: "browser",
+    target: "es2022",
+    logLevel: "silent",
+    legalComments: "none"
+  });
   console.log("note: out/mcp-server.cjs and out/arp-acp.cjs are separate bundles and are untouched");
 }
 

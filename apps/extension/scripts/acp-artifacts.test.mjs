@@ -32,6 +32,10 @@ describe("AcpArtifacts.detectArtifactType", () => {
     assert.equal(AcpArtifacts.detectArtifactType("html", "<svg></svg>"), "svg");
     assert.equal(AcpArtifacts.detectArtifactType("chart", '{"type":"bar","data":{}}'), "chart");
     assert.equal(AcpArtifacts.detectArtifactType("chartjs", '{"type":"line","data":{}}'), "chart");
+    assert.equal(AcpArtifacts.detectArtifactType("markdown", "# Report\n\n| A | B |\n|---|---|\n| 1 | 2 |"), "markdown");
+    assert.equal(AcpArtifacts.detectArtifactType("md", "Hello **world**"), "markdown");
+    assert.equal(AcpArtifacts.detectArtifactType("csv", "a,b\n1,2"), "table");
+    assert.equal(AcpArtifacts.detectArtifactType("tsv", "a\tb\n1\t2"), "table");
   });
 
   it("ignores non-artifact languages and empty code", () => {
@@ -66,6 +70,54 @@ describe("AcpArtifacts.extractArtifactTitle", () => {
         })
       ),
       "Monthly Revenue"
+    );
+    assert.equal(
+      AcpArtifacts.extractArtifactTitle("markdown", "# Q4 Summary\n\nSome text"),
+      "Q4 Summary"
+    );
+    assert.equal(
+      AcpArtifacts.extractArtifactTitle("markdown", "No heading here"),
+      "Markdown"
+    );
+    assert.equal(
+      AcpArtifacts.extractArtifactTitle("table", "", undefined, { headers: ["Name", "Score", "Rank", "Extra"], rows: [] }),
+      "Name · Score · Rank"
+    );
+    assert.equal(
+      AcpArtifacts.extractArtifactTitle("table", ""),
+      "Table"
+    );
+  });
+});
+
+describe("AcpArtifacts table parsing and serialization", () => {
+  it("parses RFC-4180 CSV with quotes, escaped quotes, embedded commas, and CRLF", () => {
+    const csv = 'Name,Role,Note\r\n"Alice, A.",Engineer,"Says ""hi"""\r\nBob,PM,Simple\r\n';
+    const parsed = JSON.parse(JSON.stringify(AcpArtifacts.parseDelimitedTable(csv, ",")));
+    assert.deepEqual(parsed.headers, ["Name", "Role", "Note"]);
+    assert.deepEqual(parsed.rows, [
+      ["Alice, A.", "Engineer", 'Says "hi"'],
+      ["Bob", "PM", "Simple"]
+    ]);
+  });
+
+  it("parses TSV with tab delimiter and pads short rows", () => {
+    const tsv = "Col1\tCol2\tCol3\nA\tB\n";
+    const parsed = JSON.parse(JSON.stringify(AcpArtifacts.parseDelimitedTable(tsv, "\t")));
+    assert.deepEqual(parsed.headers, ["Col1", "Col2", "Col3"]);
+    assert.deepEqual(parsed.rows, [["A", "B", ""]]);
+  });
+
+  it("serializes tables to CSV and Markdown with proper escaping and alignment", () => {
+    const headers = ["Item", "Price", "Note"];
+    const rows = [['Widget, "XL"', "100", "a | b\nline2"]];
+    const csv = AcpArtifacts.serializeTableToCsv(headers, rows);
+    assert.equal(csv, 'Item,Price,Note\n"Widget, ""XL""",100,"a | b\nline2"');
+
+    const md = AcpArtifacts.serializeTableToMarkdown(headers, rows, ["left", "right", "center"]);
+    assert.equal(
+      md,
+      '| Item | Price | Note |\n| :--- | ---: | :---: |\n| Widget, "XL" | 100 | a \\| b<br>line2 |'
     );
   });
 });

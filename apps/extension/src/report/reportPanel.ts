@@ -28,9 +28,15 @@ import { t } from "../i18n";
 import { isLlmConfigured } from "../llm/config";
 import { openSessionPreviewPanel } from "../preview/sessionPreviewPanel";
 import { openSettingsPanelToLlm } from "../settings/settingsPanel";
+import { loadPanelSettingsFile, upsertPanelReportFormat } from "../settings/panelSettingsFile";
 import { SessionTreeProvider } from "../tree/sessionTree";
 import { relativeTime } from "../util/relativeTime";
 import { getReportViewerUiStrings } from "../webview/uiStrings";
+import {
+  normalizeReportFormatConfig,
+  REPORT_FORMAT_TEMPLATES,
+  type ReportFormatConfig
+} from "./reportFormat";
 import { generatePeriodReport } from "./reportGenerator";
 
 type Focus = { type: ReportPeriodType; key: string };
@@ -160,6 +166,9 @@ function attachReportPanel(
       provider?: AgentSession["provider"];
       id?: string;
       text?: string;
+      preset?: string;
+      customFormat?: string;
+      regenerate?: boolean;
     }) => {
       if (!reportPanel) {
         return;
@@ -208,6 +217,22 @@ function attachReportPanel(
 
       if (message.type === "openSettings" && activeContext) {
         await openSettingsPanelToLlm(activeContext);
+        return;
+      }
+
+      if (message.type === "saveReportFormat") {
+        const normalized = normalizeReportFormatConfig({
+          preset: message.preset as ReportFormatConfig["preset"],
+          customFormat: message.customFormat
+        });
+        await upsertPanelReportFormat(normalized);
+        void reportPanel.webview.postMessage({
+          type: "reportFormatUpdated",
+          reportFormat: normalized
+        });
+        if (message.regenerate) {
+          await handleGenerateReport(reportPanel.webview);
+        }
         return;
       }
     }
@@ -279,14 +304,28 @@ async function handleGenerateReport(webview: vscode.Webview): Promise<void> {
   }
 }
 
+async function readReportFormat(): Promise<ReportFormatConfig> {
+  try {
+    const settings = await loadPanelSettingsFile(panelHomeFromConfig());
+    return normalizeReportFormatConfig(settings.report);
+  } catch {
+    return normalizeReportFormatConfig();
+  }
+}
+
 async function postInit(webview: vscode.Webview): Promise<void> {
-  const llmConfigured = activeContext ? await isLlmConfigured(activeContext) : false;
+  const [llmConfigured, reportFormat] = await Promise.all([
+    activeContext ? isLlmConfigured(activeContext) : Promise.resolve(false),
+    readReportFormat()
+  ]);
   void webview.postMessage({
     type: "init",
     uiStrings: getReportViewerUiStrings(),
     todayKey: dayKeyFromDate(new Date()),
     llmConfigured,
-    generating: isGenerating
+    generating: isGenerating,
+    reportFormat,
+    formatTemplates: REPORT_FORMAT_TEMPLATES
   });
   await postMonthAndFocus(webview);
 }
@@ -355,6 +394,7 @@ async function postFocus(webview: vscode.Webview): Promise<void> {
     focus: focusState,
     isFuture: isFuturePeriod(focusState.type, focusState.key),
     entry,
+    entryUpdatedAtLabel: entry ? relativeTime(entry.createdAtMs) : null,
     sessions: sessionPayloads
   });
 }

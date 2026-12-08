@@ -14,39 +14,106 @@
     <div class="panel">
       <header class="toolbar">
         <div class="nav-left">
-          <button id="prev-month" type="button" class="btn" title="Previous month">‹</button>
-          <select id="year-select" class="select" aria-label="Year"></select>
-          <select id="month-select" class="select" aria-label="Month"></select>
-          <button id="next-month" type="button" class="btn" title="Next month">›</button>
+          <div class="nav-group">
+            <button id="prev-month" type="button" class="btn icon-btn" title="Previous month">‹</button>
+            <select id="year-select" class="select" aria-label="Year"></select>
+            <select id="month-select" class="select" aria-label="Month"></select>
+            <button id="next-month" type="button" class="btn icon-btn" title="Next month">›</button>
+          </div>
           <button id="today-btn" type="button" class="btn">Today</button>
         </div>
         <div class="nav-right">
+          <button id="format-btn" type="button" class="btn ghost format-btn">
+            <span id="format-btn-label">Format</span>
+            <span id="format-active-dot" class="format-dot" hidden></span>
+          </button>
+          <button id="settings-btn" type="button" class="btn ghost">LLM Settings</button>
           <button id="refresh-btn" type="button" class="btn ghost">Refresh</button>
         </div>
       </header>
       <div id="status" class="status" hidden></div>
+      <div id="llm-banner" class="llm-banner" hidden>
+        <span id="llm-banner-text" class="llm-banner-text"></span>
+        <button id="llm-banner-btn" type="button" class="btn primary">LLM Settings</button>
+      </div>
       <div class="layout">
         <aside class="cal-pane">
+          <div id="month-stats" class="month-stats muted"></div>
           <div class="weekdays" id="weekdays"></div>
           <div class="cal-grid" id="cal-grid"></div>
           <button id="month-btn" type="button" class="month-btn"></button>
-          <p class="legend muted" id="legend"></p>
+          <div class="legend muted" id="legend">
+            <span class="legend-item">
+              <span class="dot digest"></span>
+              <span id="legend-report-label">Report</span>
+            </span>
+            <span class="legend-item">
+              <span class="dot session"></span>
+              <span id="legend-sessions-label">Sessions</span>
+            </span>
+          </div>
         </aside>
         <aside class="session-pane">
           <div class="pane-head">
             <strong id="sessions-title">Sessions</strong>
-            <span class="muted" id="sessions-meta"></span>
+            <span class="count-pill" id="sessions-meta">0</span>
+          </div>
+          <div id="session-filter-wrap" class="session-filter-wrap" hidden>
+            <input
+              id="session-filter"
+              type="search"
+              class="session-filter-input"
+              placeholder="Filter sessions or projects…"
+              autocomplete="off"
+            />
           </div>
           <div id="session-list" class="session-list"></div>
         </aside>
         <main class="detail-pane">
           <div class="pane-head detail-head">
-            <strong id="detail-title">Report</strong>
+            <div class="detail-title-group">
+              <span id="detail-badge" class="detail-badge"></span>
+              <strong id="detail-title">Report</strong>
+            </div>
             <div class="detail-actions">
+              <div id="mode-toggle" class="mode-toggle" hidden>
+                <button id="mode-preview-btn" type="button" class="mode-btn active">Preview</button>
+                <button id="mode-raw-btn" type="button" class="mode-btn">Raw</button>
+              </div>
               <button id="copy-btn" type="button" class="btn ghost" hidden>Copy</button>
               <button id="generate-btn" type="button" class="btn primary">Generate Report</button>
             </div>
           </div>
+          <section id="format-panel" class="format-panel" hidden>
+            <div class="format-panel-head">
+              <div>
+                <strong id="format-title">Report Output Format</strong>
+                <p id="format-hint" class="format-hint muted"></p>
+              </div>
+              <button id="format-close-btn" type="button" class="btn ghost icon-btn" aria-label="Close">×</button>
+            </div>
+            <div id="format-presets" class="format-presets">
+              <button type="button" class="preset-pill" data-preset="default">Standard</button>
+              <button type="button" class="preset-pill" data-preset="concise">Concise</button>
+              <button type="button" class="preset-pill" data-preset="detailed">Detailed</button>
+              <button type="button" class="preset-pill" data-preset="executive">Executive</button>
+              <button type="button" class="preset-pill" data-preset="custom">Custom</button>
+            </div>
+            <textarea
+              id="format-textarea"
+              class="format-textarea"
+              rows="6"
+              spellcheck="false"
+            ></textarea>
+            <div class="format-panel-actions">
+              <button id="format-reset-btn" type="button" class="btn ghost">Reset</button>
+              <div class="format-panel-actions-right">
+                <span id="format-saved-msg" class="format-saved-msg" hidden></span>
+                <button id="format-save-btn" type="button" class="btn">Save Format</button>
+                <button id="format-save-regen-btn" type="button" class="btn primary">Save &amp; Regenerate</button>
+              </div>
+            </div>
+          </section>
           <div id="detail-body" class="detail-body"></div>
         </main>
       </div>
