@@ -8,6 +8,17 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.37.0]
+
+#### 新增
+
+- **恢复报告查看器并支持扩展内 AI 生成报告**：在侧边栏恢复报告查看器（`agentResume.openReport`），支持按日/周/月历视图查看历史报告与对应会话列表，并在扩展内直接调用已配置的 LLM 生成工作报告。
+- **ACP Chat 内联与抽屉式图表/图形渲染**：支持在 ACP 对话中直接渲染 Mermaid 流程图、SVG 与 Chart.js 图表，并提供展开抽屉查看与交互缩放能力。
+
+#### 修复与改进
+
+- **报告查看器查询与列表载荷优化**：修复 `listSessionsInRange` 引用不存在的 `sessions.created_at_ms` 列导致的面板加载报错；修正旧版桌面端报告库路径（`.desktop/desktop.db`）；过滤已归档会话与隐藏项目；锁定生成触发时的目标周期并保留 LLM 错误提示；使用 UTC 日历日期计算 ISO 周标签；精简日历标记与会话列表查询载荷，并通过 `content-visibility: auto` 优化长列表渲染。
+
 ### [2.36.0]
 
 #### 新增
@@ -883,6 +894,17 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.37.0]
+
+#### Added
+
+- **Restored Report Viewer with In-Extension AI Report Generation**: Restored the Report Viewer (`agentResume.openReport`) with calendar-based daily/weekly/monthly navigation, period session lists, and in-extension AI report generation powered by the configured LLM.
+- **Inline & Drawer Artifact Rendering in ACP Chat**: Added rendering for Mermaid diagrams, SVG graphics, and Chart.js charts directly in ACP Chat messages with an expandable drawer view.
+
+#### Fixed & Improved
+
+- **Report Viewer Queries & List Payloads**: Removed the non-existent `sessions.created_at_ms` column from `listSessionsInRange` (fixing panel load failures), pointed `legacyDesktopDbPath` to `.desktop/desktop.db`, excluded archived sessions and hidden projects, captured the focused period before generation, preserved LLM error messages after `generating: false`, fixed ISO week labels on UTC dates, trimmed calendar marker and session list projections, and added `content-visibility: auto` for off-screen rows.
 
 ### [2.36.0]
 
