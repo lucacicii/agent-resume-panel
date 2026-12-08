@@ -352,6 +352,27 @@ body.vscode-high-contrast-light .provider-icon-dark {
   color: var(--vscode-descriptionForeground);
 }
 
+.row-help-btn {
+  width: 15px;
+  height: 15px;
+  align-self: center;
+  flex: 0 0 auto;
+  color: var(--vscode-descriptionForeground);
+  opacity: 0.7;
+  border-radius: 50%;
+  cursor: help;
+}
+
+.row-help-btn:hover {
+  opacity: 1;
+  color: var(--vscode-foreground);
+}
+
+.row-help-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
 .row-badges {
   display: inline-flex;
   align-items: center;
@@ -674,6 +695,15 @@ body.vscode-high-contrast-light .provider-icon-dark {
   color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground));
   border: 1px solid var(--vscode-editorHoverWidget-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+.hover-tooltip.help-tooltip {
+  max-width: min(280px, calc(100vw - 12px));
+  padding: 6px 8px;
+  white-space: pre-line;
+  text-align: left;
+  overflow: visible;
+  text-overflow: clip;
 }
 
 .mcp-promo-banner {

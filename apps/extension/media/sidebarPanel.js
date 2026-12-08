@@ -257,11 +257,12 @@
     }
   }
 
-  function showTooltipFor(targetEl, text) {
+  function showTooltipFor(targetEl, text, kind) {
     if (!hoverTooltipEl || !text || !contextMenuEl.classList.contains("hidden")) {
       return;
     }
     hoverTooltipEl.textContent = text;
+    hoverTooltipEl.classList.toggle("help-tooltip", kind === "help");
     hoverTooltipEl.classList.remove("hidden");
     const anchor = targetEl.getBoundingClientRect();
     const tip = hoverTooltipEl.getBoundingClientRect();
@@ -275,7 +276,7 @@
     hoverTooltipEl.style.top = `${top}px`;
   }
 
-  function scheduleTooltipFor(targetEl, text) {
+  function scheduleTooltipFor(targetEl, text, kind) {
     if (!text) {
       return;
     }
@@ -286,7 +287,7 @@
     tooltipTimer = setTimeout(() => {
       tooltipTimer = null;
       if (targetEl.isConnected) {
-        showTooltipFor(targetEl, text);
+        showTooltipFor(targetEl, text, kind);
       }
     }, recentlyVisible ? 40 : 180);
   }
@@ -334,7 +335,8 @@
       check: '<path d="M3.5 8.2l3 3 6-6.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
       chat: '<path d="M3 3.5h10v7H6.5L3.5 13v-2.5H3z" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linejoin="round"/>',
       report: '<rect x="2.5" y="3" width="11" height="10.5" rx="1.3" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M5.5 1.8v2.4M10.5 1.8v2.4M2.5 6.2h11M5.2 9h2.2M8.8 9h2M5.2 11.2h5.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>',
-      archive: '<rect x="2" y="2.5" width="12" height="3" rx="0.8" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M3 5.5v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7M6 8.5h4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>'
+      archive: '<rect x="2" y="2.5" width="12" height="3" rx="0.8" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M3 5.5v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7M6 8.5h4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>',
+      help: '<circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M6.3 6.4a1.8 1.8 0 1 1 2.5 1.8c-.5.2-.8.6-.8 1.1v.3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/><circle cx="8" cy="11.4" r=".75" fill="currentColor"/>'
     };
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 16 16");
@@ -475,7 +477,7 @@
     return map[action] || "more";
   }
 
-  function createIconBtn(iconSpec, title, onClick, className = "icon-btn") {
+  function createIconBtn(iconSpec, title, onClick, className = "icon-btn", tooltipKind = "") {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = className;
@@ -487,9 +489,9 @@
     } else {
       btn.appendChild(svgIcon(iconSpec));
     }
-    btn.addEventListener("mouseenter", () => scheduleTooltipFor(btn, title));
+    btn.addEventListener("mouseenter", () => scheduleTooltipFor(btn, title, tooltipKind));
     btn.addEventListener("mouseleave", hideTooltip);
-    btn.addEventListener("focus", () => scheduleTooltipFor(btn, title));
+    btn.addEventListener("focus", () => scheduleTooltipFor(btn, title, tooltipKind));
     btn.addEventListener("blur", hideTooltip);
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -497,6 +499,16 @@
       onClick(e, btn);
     });
     return btn;
+  }
+
+  function createHelpBtn(helpText, className = "icon-btn row-help-btn") {
+    return createIconBtn(
+      "help",
+      helpText,
+      (_e, btn) => scheduleTooltipFor(btn, helpText, "help"),
+      className,
+      "help"
+    );
   }
 
   function closeMenus() {
@@ -764,6 +776,9 @@
           vscode.postMessage({ type: "toolbarAction", action: "openSettings" });
         })
       );
+      if (uiStrings.helpGtd) {
+        rightGroup.appendChild(createHelpBtn(uiStrings.helpGtd, "icon-btn"));
+      }
     } else if (tab === "notes") {
       const notesFilterText = (appState.notesTab && appState.notesTab.filterText) || "";
       const fBtn = createIconBtn("filter", uiStrings.filterNotes || "Filter Notes", () => {
@@ -1688,7 +1703,7 @@
     return row;
   }
 
-  function renderSectionHeader(id, label, iconName, countText, moveMeta) {
+  function renderSectionHeader(id, label, iconName, countText, moveMeta, helpText) {
     const expanded = !collapsedSections[id];
     const key = `sec:${id}`;
     const sig = rowSig(
@@ -1698,7 +1713,8 @@
       countText || "",
       moveMeta ? moveMeta.kind : "",
       moveMeta && moveMeta.canUp ? 1 : 0,
-      moveMeta && moveMeta.canDown ? 1 : 0
+      moveMeta && moveMeta.canDown ? 1 : 0,
+      helpText || ""
     );
     const reused = reusableRow(key, sig);
     if (reused) {
@@ -1722,6 +1738,9 @@
     labelEl.className = "row-label";
     labelEl.textContent = label;
     main.appendChild(labelEl);
+    if (helpText) {
+      main.appendChild(createHelpBtn(helpText));
+    }
     row.appendChild(main);
 
     if (countText) {
@@ -1880,7 +1899,8 @@
           uiStrings.sectionRecent || "Recent Sessions",
           "clock",
           data.recent.items.length ? String(data.recent.items.length) : "",
-          moveMeta
+          moveMeta,
+          uiStrings.helpSectionRecent
         );
         pushTreeRow(row);
         if (expanded) {
@@ -1913,7 +1933,8 @@
           uiStrings.sectionFavorites || "Favorite Projects",
           "star",
           data.favorites.length ? String(data.favorites.length) : "",
-          moveMeta
+          moveMeta,
+          uiStrings.helpSectionFavorites
         );
         pushTreeRow(row);
         if (expanded) {
@@ -1925,7 +1946,8 @@
           uiStrings.sectionProjects || "Projects",
           "folder",
           data.projects.items.length ? String(data.projects.items.length) : "",
-          moveMeta
+          moveMeta,
+          uiStrings.helpSectionProjects
         );
         pushTreeRow(row);
         if (expanded) {
@@ -1966,7 +1988,8 @@
           uiStrings.sectionArchived || "Archived",
           "archive",
           archived.totalCount ? String(archived.totalCount) : "",
-          moveMeta
+          moveMeta,
+          uiStrings.helpSectionArchived
         );
         pushTreeRow(row);
         if (expanded) {
@@ -2702,6 +2725,9 @@
       label.className = "row-label";
       label.textContent = uiStrings.notesLibrary || "Library";
       main.appendChild(label);
+      if (uiStrings.helpNotesLibrary) {
+        main.appendChild(createHelpBtn(uiStrings.helpNotesLibrary));
+      }
       libRow.appendChild(main);
 
       const badges = document.createElement("span");
@@ -2785,7 +2811,9 @@
       "notes:projects",
       uiStrings.notesProjects || "Projects",
       "folder",
-      data.projectGroups.length ? String(data.projectGroups.length) : ""
+      data.projectGroups.length ? String(data.projectGroups.length) : "",
+      undefined,
+      uiStrings.helpNotesProjects
     );
     pushTreeRow(projSection.row);
     if (projSection.expanded) {
@@ -2808,7 +2836,9 @@
       "notes:sessions",
       uiStrings.notesSessions || "Sessions",
       "chat",
-      data.sessionGroups.length ? String(data.sessionGroups.length) : ""
+      data.sessionGroups.length ? String(data.sessionGroups.length) : "",
+      undefined,
+      uiStrings.helpNotesSessions
     );
     pushTreeRow(sessSection.row);
     if (sessSection.expanded) {
@@ -2839,7 +2869,9 @@
         "notes:archived",
         uiStrings.sectionArchived || "Archived",
         "archive",
-        String(archived.totalCount)
+        String(archived.totalCount),
+        undefined,
+        uiStrings.helpNotesArchived
       );
       pushTreeRow(archSection.row);
       if (archSection.expanded) {
