@@ -8,6 +8,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.40.0]
+
+#### 移除与精简
+
+- **移除旧版 VS Code 侧边栏 TreeView 视图**：移除旧版 `Sessions`、`ACP Chats`、`GTD`、`Notes` 四个原生 TreeView、`sidebarViewMode` 设置以及仅用于 TreeView 的右键菜单声明，仅保留统一的 `Agent Resume` Webview 面板。
+- **移除 Herdr Bridge 配套扩展集成**：移除 `Herdr Core Bridge` 配套扩展探测、推荐提示与 API 桥接逻辑；保留本地 `herdr-core`（`hc`）、`Herdr.app` 与内置 VS Code PTY 支持，`herdrResumeDisplay` 默认值调整为 `vscode`。
+
 ### [2.39.1]
 
 #### 修复
@@ -912,6 +919,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.40.0]
+
+#### Removed
+
+- **Legacy VS Code sidebar TreeViews**: Removed the legacy `Sessions`, `ACP Chats`, `GTD`, and `Notes` TreeViews, the `sidebarViewMode` setting, and TreeView-only context menu contributions, keeping only the unified `Agent Resume` Webview panel.
+- **Herdr Bridge companion extension integration**: Removed `Herdr Core Bridge` extension detection, recommendation prompts, and bridge API delegation; direct `herdr-core` (`hc`), `Herdr.app`, and built-in VS Code PTY support remain, with `herdrResumeDisplay` now defaulting to `vscode`.
 
 ### [2.39.1]
 
