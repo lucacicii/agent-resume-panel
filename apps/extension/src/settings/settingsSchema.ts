@@ -454,9 +454,10 @@ export function getSettingSections(): SettingSection[] {
           label: t("settings.fieldHerdrResumeDisplayLabel"),
           description: t("settings.fieldHerdrResumeDisplayDescription"),
           type: "enum",
-          default: "vscode",
-          enum: ["vscode", "herdrApp"],
+          default: "auto",
+          enum: ["auto", "vscode", "herdrApp"],
           enumLabels: {
+            auto: t("settings.enum.herdrResumeDisplayAuto"),
             vscode: t("settings.enum.herdrResumeDisplayVscode"),
             herdrApp: t("settings.enum.herdrResumeDisplayHerdrApp")
           }

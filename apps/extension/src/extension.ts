@@ -46,6 +46,7 @@ import { openInGhostty, openProjectInGhostty } from "./terminal/ghosttyTerminal"
 import { HerdrSessionTracker } from "./herdr/herdrSessionTracker";
 import {
   installHerdrCoreInTerminal,
+  maybeRecommendHerdrBridge,
   promptInstallHerdrCore
 } from "./herdr/herdrPrompts";
 import { createRunningSessionLookup, defaultRunningSessionHomes } from "./herdr/runningSession";
@@ -63,6 +64,7 @@ import {
   revealHerdrTerminal,
   revealHerdrTerminalByAddress,
   sendTextToActiveHerdrTerminal,
+  setHerdrExtensionContext,
   setHerdrSessionTracker,
   setHerdrTerminalWorkspaceState,
   unlinkHerdrTerminal,
@@ -477,6 +479,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     initialConfig.get<boolean>("herdrAutoStartDaemon", true)
   );
   setHerdrSessionTracker(herdrTracker);
+  setHerdrExtensionContext(context);
   setHerdrTerminalWorkspaceState(context.workspaceState);
   const sessionStatusService = new SessionStatusService({
     herdrTracker,
@@ -806,6 +809,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
             ? t("notification.herdrDaemonAlreadyRunning")
             : t("notification.herdrDaemonStarted")
         );
+        void maybeRecommendHerdrBridge(context, herdrTracker);
         return;
       }
       void vscode.window.showWarningMessage(
@@ -1945,7 +1949,7 @@ async function openSessionInHerdr(
     return;
   }
 
-  await openHerdrResume(session);
+  await openHerdrResume(session, context);
 }
 
 function runHerdrSessionAction(
@@ -2374,8 +2378,13 @@ async function setProjectAliasCommand(
   if (trimmedAlias) {
     const tracker = getHerdrSessionTracker();
     const space = tracker?.getSpaceByFolder(projectPath);
-    if (space?.id && tracker?.herdrApp.isAvailable()) {
-      void tracker.herdrApp.doCommand("space.rename", { id: space.id, name: trimmedAlias }).catch(() => undefined);
+    if (space?.id) {
+      const bridgeApi = tracker?.getBridgeApi();
+      if (bridgeApi) {
+        void bridgeApi.renameSpace(space.id, trimmedAlias).catch(() => undefined);
+      } else if (tracker?.herdrApp.isAvailable()) {
+        void tracker.herdrApp.doCommand("space.rename", { id: space.id, name: trimmedAlias }).catch(() => undefined);
+      }
     }
   }
   tree.refresh();

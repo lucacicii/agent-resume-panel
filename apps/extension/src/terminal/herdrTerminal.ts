@@ -2,6 +2,7 @@ import { TextDecoder } from "node:util";
 import * as vscode from "vscode";
 import type { HcAttachStream } from "../herdr/hcClient";
 import {
+  maybeRecommendHerdrBridge,
   promptInstallHerdrCore,
   promptStartHerdrDaemon
 } from "../herdr/herdrPrompts";
@@ -25,6 +26,7 @@ interface PersistedHerdrTerminal {
 }
 
 let activeTracker: HerdrSessionTracker | undefined;
+let extensionContext: vscode.ExtensionContext | undefined;
 let workspaceState: vscode.Memento | undefined;
 let isDisposing = false;
 const attachedTerminals = new Map<string, vscode.Terminal>();
@@ -32,6 +34,14 @@ const attachedTerminalMeta = new Map<string, string>();
 
 export function setHerdrSessionTracker(tracker: HerdrSessionTracker | undefined): void {
   activeTracker = tracker;
+}
+
+export function setHerdrExtensionContext(context: vscode.ExtensionContext | undefined): void {
+  extensionContext = context;
+}
+
+export function notifyHerdrUsed(tracker: HerdrSessionTracker | undefined = activeTracker): void {
+  void maybeRecommendHerdrBridge(extensionContext, tracker);
 }
 
 export function setHerdrTerminalWorkspaceState(state: vscode.Memento | undefined): void {
@@ -272,7 +282,10 @@ export async function restoreBuiltInHerdrTerminals(): Promise<void> {
   persistAttachedTerminals();
 }
 
-export async function openHerdrResume(session: AgentSession): Promise<boolean> {
+export async function openHerdrResume(
+  session: AgentSession,
+  context?: vscode.ExtensionContext
+): Promise<boolean> {
   if (session.provider === "cursor-ide" || session.provider === "chat" || session.provider === "alma") {
     vscode.window.showWarningMessage(t("warning.herdrUnsupportedSession"));
     return false;
@@ -342,6 +355,7 @@ export async function openHerdrResume(session: AgentSession): Promise<boolean> {
   }
 
   await openHerdrTerminalByAddress(tracker, address, spaceId, session.title);
+  void maybeRecommendHerdrBridge(context ?? extensionContext, tracker);
   return true;
 }
 
@@ -353,7 +367,7 @@ async function openHerdrTerminalByAddress(
 ): Promise<void> {
   const display = vscode.workspace
     .getConfiguration("agentResume")
-    .get<string>("herdrResumeDisplay", "vscode");
+    .get<string>("herdrResumeDisplay", "auto");
 
   if (display === "herdrApp" && tracker.herdrApp.isAvailable()) {
     if (spaceId) {
@@ -361,6 +375,29 @@ async function openHerdrTerminalByAddress(
     }
     await tracker.herdrApp.activateHerdrApp();
     return;
+  }
+
+  const bridgeApi = tracker.getBridgeApi();
+  if (display === "auto" && bridgeApi) {
+    try {
+      await bridgeApi.openTerminal(address);
+      return;
+    } catch {
+      // fall back to built-in Pseudoterminal
+    }
+  }
+
+  const hasHerdrBridge = Boolean(
+    vscode.extensions.getExtension("lucacicii.herdr-core-bridge") ??
+      vscode.extensions.getExtension("lucacicii.herdr-bridge")
+  );
+  if (display === "auto" && hasHerdrBridge) {
+    try {
+      await vscode.commands.executeCommand("herdrBridge.openTerminal", address);
+      return;
+    } catch {
+      // fall back to built-in Pseudoterminal if command fails
+    }
   }
 
   const shortTitle = title.length > 32 ? `${title.slice(0, 31)}...` : title;
@@ -580,7 +617,45 @@ export async function launchCommandInHerdr(options: {
     (options.cwd ? tracker.getSpaceByFolder(options.cwd)?.id : undefined);
   const display = vscode.workspace
     .getConfiguration("agentResume")
-    .get<string>("herdrResumeDisplay", "vscode");
+    .get<string>("herdrResumeDisplay", "auto");
+
+  const bridgeApi = tracker.getBridgeApi();
+  if (display === "auto" && bridgeApi) {
+    let res: { address: string; spaceId?: string };
+    try {
+      res = await bridgeApi.runAndOpen({
+        cwd: options.cwd || undefined,
+        line: options.command,
+        name: uniqueName,
+        labels: options.labels,
+        spaceId: targetSpaceId
+      });
+    } catch (err) {
+      if (uniqueName && isHerdrNameConflictError(err)) {
+        res = await bridgeApi.runAndOpen({
+          cwd: options.cwd || undefined,
+          line: options.command,
+          name: undefined,
+          labels: options.labels,
+          spaceId: targetSpaceId
+        });
+      } else {
+        throw err;
+      }
+    }
+    if (!res.spaceId && options.cwd && tracker.herdrApp.isAvailable()) {
+      await tracker.herdrApp
+        .ensureSpaceForTerminal(
+          deriveSpaceNameFromFolder(options.cwd),
+          options.cwd,
+          res.address
+        )
+        .catch(() => undefined);
+      await tracker.refresh();
+    }
+    void maybeRecommendHerdrBridge(extensionContext, tracker);
+    return true;
+  }
 
   let created;
   try {
@@ -629,10 +704,12 @@ export async function launchCommandInHerdr(options: {
       await tracker.herdrApp.selectSpace(resolvedSpaceId).catch(() => undefined);
     }
     await tracker.herdrApp.activateHerdrApp();
+    void maybeRecommendHerdrBridge(extensionContext, tracker);
     return true;
   }
 
   openBuiltInHerdrPseudoterminal(tracker, created.address, options.name || created.address);
+  void maybeRecommendHerdrBridge(extensionContext, tracker);
   return true;
 }
 
@@ -641,6 +718,14 @@ export async function sendTextToActiveHerdrTerminal(text: string): Promise<boole
   if (!tracker || !tracker.isDaemonAvailable()) {
     vscode.window.showWarningMessage(t("warning.herdrDaemonOffline"));
     return false;
+  }
+
+  const bridgeApi = tracker.getBridgeApi();
+  if (bridgeApi) {
+    const sent = await bridgeApi.sendTextToActive(text);
+    if (sent) {
+      return true;
+    }
   }
 
   const list = await tracker.client.listTerminals(false);

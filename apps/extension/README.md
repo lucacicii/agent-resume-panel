@@ -37,7 +37,7 @@ Extension version: **2.31.5** · [Changelog](https://github.com/lucacicii/agent-
 | **Search / Manager** | Filter, bulk browse, Export backup |
 | **LLM Assist** | Summarize, Auto Rename, Handoff Brief (optional API) |
 | **Local MCP** | One-click stdio MCP setup for 12 clients including Claude Code, Codex, Cursor, Alma, VS Code, and Antigravity ([MCP guide](https://github.com/lucacicii/agent-resume-panel/blob/develop/docs/panel/mcp.md)) |
-| **Resume targets** | Terminal, Claude/Codex panels, Ghostty, Codex App, Herdr (`herdr-core`) |
+| **Resume targets** | Terminal, Claude/Codex panels, Ghostty, Codex App, Herdr (`Herdr Core Bridge`) |
 | **Prime Agent** | Prime Agent CLI sync, preview, `prime-agent --resume` terminal resume, and ACP Chat via `prime-agent --mode acp` |
 | **OMP** | OMP CLI sync (`~/.omp/agent/sessions`), preview, `omp -r` terminal resume, and ACP Chat via `omp acp` |
 | **Antigravity** | Antigravity CLI sync, preview, terminal resume, and compliant thin-client ACP Chat via unmodified `agy acp` (see [ACP Chat docs](https://github.com/lucacicii/agent-resume-panel/blob/develop/docs/panel/acp-chat.md#antigravity-acp-policy--compliance)) |
@@ -56,6 +56,15 @@ Example prompts you can try right after enabling Local MCP:
 - *"Search my Agent Resume history for how we fixed the auth token refresh bug last week."*
 - *"List my `@next` GTD tasks and related project notes for the current repository."*
 - *"Read the latest session transcript and linked notes for this project before proposing changes."*
+
+### Works Together with Herdr Core Bridge
+
+Pair **Agent Resume Panel** with **[Herdr Core Bridge](https://github.com/lucacicii/herdr-bridge)** ([Marketplace](https://marketplace.visualstudio.com/items?itemName=lucacicii.herdr-core-bridge) · [Open VSX](https://open-vsx.org/extension/lucacicii/herdr-core-bridge)) to connect **session history, GTD & knowledge** with **live `herdr-core` (`hc`) terminals, SSH machines & Herdr Spaces**:
+
+- **Live Status Badges & Seamless Resume**: View live Herdr states (`working` / `needs you` / `done` / `idle`) in Agent Resume Panel, auto-resume Herdr-tracked sessions through Herdr Core Bridge, send handoffs or note `@path` references to live terminals, and sync project aliases to Herdr Space names.
+- **Readable Dynamic Session Titles**: Herdr Core Bridge displays matched Agent Resume Panel session titles across sidebar views, Native terminal tabs, and XTerm Webview panels — updating dynamically on `/new`, `/clear`, or auto-rename.
+- **One-Click Context Actions**: Right-click any terminal in Herdr Bridge to **Preview**, **Open Note**, or **Set GTD Status** directly in Agent Resume Panel.
+- **Manual Link / Unlink & Reveal**: Bind, unbind, or reveal linked terminals and sessions from either extension with conflict protection (**Link Herdr Terminal…** / **Unlink Herdr Terminal** / **Reveal in Herdr**).
 
 ### Quick start
 
@@ -77,6 +86,7 @@ Example prompts you can try right after enabling Local MCP:
 | | Link |
 |---|------|
 | VS Code extension docs | [docs/panel](https://github.com/lucacicii/agent-resume-panel/blob/develop/docs/panel/README.md) |
+| Companion extension | [Herdr Core Bridge](https://github.com/lucacicii/herdr-bridge) ([Marketplace](https://marketplace.visualstudio.com/items?itemName=lucacicii.herdr-core-bridge) · [Open VSX](https://open-vsx.org/extension/lucacicii/herdr-core-bridge)) — live `hc` PTYs, Spaces & two-way session sync |
 | Discord community | [discord.gg/CG2esx7K7](https://discord.gg/CG2esx7K7) |
 | Report issues | [Issues](https://github.com/lucacicii/agent-resume-panel/issues) |
 
@@ -109,7 +119,7 @@ Do not paste API keys, full transcripts, or sensitive paths in issues.
 | **搜索 / Manager** | 筛选、批量浏览、Export 备份 |
 | **LLM Assist** | 摘要、自动重命名、Handoff Brief |
 | **本地 MCP** | 一键为 Claude Code、Codex、Cursor、Alma、VS Code、Antigravity 等 12 款客户端配置本地 stdio MCP（[使用说明](https://github.com/lucacicii/agent-resume-panel/blob/develop/docs/panel/mcp.md)） |
-| **恢复目标** | 终端、Claude/Codex 面板、Ghostty、Codex App、Herdr（`herdr-core`） |
+| **恢复目标** | 终端、Claude/Codex 面板、Ghostty、Codex App、Herdr（`Herdr Core Bridge`） |
 | **Prime Agent** | Prime Agent CLI 同步、预览、`prime-agent --resume` 终端恢复，以及 `prime-agent --mode acp` ACP 聊天 |
 | **OMP** | OMP CLI 同步（`~/.omp/agent/sessions`）、预览、`omp -r` 终端恢复，以及 `omp acp` ACP 聊天 |
 | **Antigravity** | Antigravity CLI 同步、预览、终端恢复，以及基于未修改官方 `agy acp` 的合规薄客户端 ACP 聊天（详见 [ACP Chat 文档](https://github.com/lucacicii/agent-resume-panel/blob/develop/docs/panel/acp-chat.md#antigravity-acp-政策与合规说明)） |
@@ -128,6 +138,15 @@ Do not paste API keys, full transcripts, or sensitive paths in issues.
 - *“在 Agent Resume 里搜索一下我上周修 auth token 刷新问题的历史会话。”*
 - *“列出当前项目下所有 `@next` 的 GTD 任务以及关联的架构笔记。”*
 - *“先读取这个项目最近一次会话记录和关联笔记，再给我改代码方案。”*
+
+### 与 Herdr Core Bridge 配合使用
+
+将 **Agent Resume Panel** 与 **[Herdr Core Bridge](https://github.com/lucacicii/herdr-bridge)**（[Marketplace](https://marketplace.visualstudio.com/items?itemName=lucacicii.herdr-core-bridge) · [Open VSX](https://open-vsx.org/extension/lucacicii/herdr-core-bridge)）搭配安装，可打通**历史会话、GTD 与知识库**和**实时 `herdr-core`（`hc`）终端、SSH 远程机器与 Spaces**：
+
+- **实时状态徽标与无缝恢复**：在 Agent Resume Panel 中直接显示 Herdr 运行状态（`运行中` / `待处理` / `已完成` / `空闲`），自动通过 Herdr Core Bridge 恢复会话、向活跃终端发送 Handoff 或笔记 `@path` 引用，并将项目别名自动同步为 Herdr Space 名称。
+- **动态可读会话标题同步**：Herdr Core Bridge 会在侧边栏、Native 终端 Tab 与 XTerm Webview 面板实时展示匹配的 Agent Resume 会话标题，在 `/new`、`/clear` 或自动重命名后即时刷新。
+- **终端右键快捷操作**：在 Herdr Bridge 终端列表右键即可一键在 Agent Resume Panel 中打开**会话预览**、**Markdown 笔记**或设置 **GTD 状态**。
+- **手动关联 / 解除关联与定位**：支持从任一扩展手动关联、解绑或跳转定位终端与会话，并提供冲突校验保护（**关联 Herdr 终端…** / **解除关联 Herdr 终端** / **在 Herdr 中定位**）。
 
 ### 快速开始
 

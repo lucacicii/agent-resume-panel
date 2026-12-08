@@ -2,7 +2,7 @@
   "name": "agent-resume-panel",
   "displayName": "Agent Resume Panel",
   "publisher": "wuzhengzhe",
-  "description": "Local-first AI agent session history, ACP Chat, GTD, Markdown notes & Local MCP server for Claude Code, Codex, Antigravity, Cursor, OpenCode, OMP, Pi, Prime, Grok, Alma & Herdr in VS Code — search, preview, auto-rename, summarize, and resume sessions.",
+  "description": "Local-first AI agent session history, ACP Chat, GTD, Markdown notes & Local MCP server for Claude Code, Codex, Antigravity, Cursor, OpenCode, OMP, Pi, Prime, Grok, Alma & Herdr in VS Code — search, preview, auto-rename, summarize, and resume sessions. Pairs with Herdr Core Bridge for live agent terminals.",
   "version": "2.40.0",
   "icon": "resources/icon.png",
   "private": true,
@@ -58,6 +58,7 @@
     "agent terminal",
     "herdr",
     "herdr core",
+    "herdr bridge",
     "vscodium"
   ],
   "activationEvents": [
@@ -461,11 +462,12 @@
         "agentResume.herdrResumeDisplay": {
           "type": "string",
           "enum": [
+            "auto",
             "vscode",
             "herdrApp"
           ],
-          "default": "vscode",
-          "description": "How Herdr-resumed terminals are displayed: vscode (built-in VS Code PTY) or herdrApp (activate Herdr desktop app)."
+          "default": "auto",
+          "description": "How Herdr-resumed terminals are displayed: auto (prefer Herdr Bridge extension, fallback to built-in VS Code PTY), vscode (built-in PTY), or herdrApp (activate Herdr desktop app)."
         },
         "agentResume.herdrSocketPath": {
           "type": "string",

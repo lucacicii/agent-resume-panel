@@ -22,6 +22,33 @@ import type {
 } from "./types";
 
 const HERDR_SESSIONS_STATE_KEY = "agentResume.herdrSessions.v1";
+const HERDR_BRIDGE_EXTENSION_IDS = ["lucacicii.herdr-core-bridge", "lucacicii.herdr-bridge"];
+
+export interface HerdrBridgeSpace {
+  id: string;
+  name: string;
+  folder: string;
+  terminals: HcTerminal[];
+}
+
+export interface HerdrBridgeApi {
+  readonly version: 1;
+  isConnected(): boolean;
+  getTerminals(): HcTerminal[];
+  getSpaces(): HerdrBridgeSpace[];
+  readonly onDidChange: vscode.Event<void>;
+  openTerminal(address: string, mode?: "native" | "webview"): Promise<void>;
+  runAndOpen(params: {
+    cwd?: string;
+    line?: string;
+    name?: string;
+    labels?: Record<string, string>;
+    spaceId?: string;
+  }): Promise<{ address: string; spaceId?: string }>;
+  sendTextToActive(text: string): Promise<boolean>;
+  renameSpace(spaceId: string, name: string): Promise<void>;
+  refresh(): Promise<void>;
+}
 
 export class HerdrSessionTracker implements vscode.Disposable {
   readonly client: HcClient;
@@ -39,6 +66,9 @@ export class HerdrSessionTracker implements vscode.Disposable {
   private eventStream: HcEventStream | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private refreshDebounceTimer: ReturnType<typeof setTimeout> | undefined;
+  private bridgeSyncTimer: ReturnType<typeof setTimeout> | undefined;
+  private bridgeApi: HerdrBridgeApi | undefined;
+  private bridgeSub: vscode.Disposable | undefined;
   private readonly adoptingLabels = new Set<string>();
   private readonly attemptedAdoptions = new Set<string>();
   /** Per-snapshot match results; cleared whenever the terminal snapshot changes. */
@@ -113,6 +143,10 @@ export class HerdrSessionTracker implements vscode.Disposable {
     this.unlinkedCache.clear();
   }
 
+  getBridgeApi(): HerdrBridgeApi | undefined {
+    return this.bridgeApi;
+  }
+
   private enabled = true;
 
   setEnabled(enabled: boolean): void {
@@ -121,6 +155,9 @@ export class HerdrSessionTracker implements vscode.Disposable {
     }
     this.enabled = enabled;
     if (!enabled) {
+      this.bridgeSub?.dispose();
+      this.bridgeSub = undefined;
+      this.bridgeApi = undefined;
       this.stopEventLoop();
       this.daemonAvailable = false;
       this.setTerminals([]);
@@ -136,6 +173,10 @@ export class HerdrSessionTracker implements vscode.Disposable {
     if (!this.enabled) {
       return;
     }
+    if (this.bridgeApi) {
+      void this.syncFromBridge();
+      return;
+    }
     this.stopEventLoop();
     void this.refresh().then(() => {
       if (!this.disposed && this.enabled) {
@@ -148,13 +189,29 @@ export class HerdrSessionTracker implements vscode.Disposable {
     if (!this.enabled || this.disposed) {
       return;
     }
-    if (this.autoStartDaemon) {
+    if (await this.tryAttachBridge()) {
+      if (this.daemonAvailable || !this.autoStartDaemon) {
+        return;
+      }
+    }
+    if (this.autoStartDaemon && !this.bridgeApi) {
       await ensureHerdrDaemonRunning(this.client);
     }
     await this.refresh();
-    if (!this.disposed && this.enabled) {
+    if (!this.disposed && this.enabled && !this.bridgeApi) {
       this.startEventLoop();
     }
+  }
+
+  async reattachBridge(): Promise<boolean> {
+    if (this.disposed || !this.enabled || this.bridgeApi) {
+      return Boolean(this.bridgeApi);
+    }
+    const attached = await this.tryAttachBridge();
+    if (attached) {
+      this.stopEventLoop();
+    }
+    return attached;
   }
 
   async ensureDaemonReady(
@@ -177,6 +234,13 @@ export class HerdrSessionTracker implements vscode.Disposable {
       hcInstalled: boolean;
       error?: string;
     }> => {
+      if (this.bridgeApi) {
+        await this.syncFromBridge();
+        if (this.daemonAvailable) {
+          return { available: true, started: false, hcInstalled: this.isHerdrCliInstalled() };
+        }
+      }
+
       const shouldStart = Boolean(options.forceStart || this.autoStartDaemon);
       let started = false;
       let error: string | undefined;
@@ -190,7 +254,7 @@ export class HerdrSessionTracker implements vscode.Disposable {
       }
 
       await this.refresh();
-      if (!this.disposed && this.enabled && !this.eventStream) {
+      if (!this.disposed && this.enabled && !this.bridgeApi && !this.eventStream) {
         this.startEventLoop();
       }
       return {
@@ -208,6 +272,76 @@ export class HerdrSessionTracker implements vscode.Disposable {
     });
     this.ensureReadyPromise = promise;
     return promise;
+  }
+
+  private async tryAttachBridge(): Promise<boolean> {
+    for (const id of HERDR_BRIDGE_EXTENSION_IDS) {
+      const ext = vscode.extensions.getExtension<HerdrBridgeApi>(id);
+      if (!ext) {
+        continue;
+      }
+      try {
+        const api = ext.isActive ? ext.exports : await ext.activate();
+        if (api && api.version === 1) {
+          this.bridgeApi = api;
+          this.bridgeSub?.dispose();
+          this.bridgeSub = api.onDidChange(() => {
+            this.scheduleBridgeSync();
+          });
+          await this.syncFromBridge();
+          return true;
+        }
+      } catch {
+        // fallback to built-in socket client
+      }
+    }
+    return false;
+  }
+
+  /** Bridge change events can burst; coalesce them like socket event bursts. */
+  private scheduleBridgeSync(delayMs = 150): void {
+    if (this.disposed || this.bridgeSyncTimer) {
+      return;
+    }
+    this.bridgeSyncTimer = setTimeout(() => {
+      this.bridgeSyncTimer = undefined;
+      void this.syncFromBridge();
+    }, delayMs);
+  }
+
+  private async syncFromBridge(): Promise<void> {
+    if (this.disposed || !this.enabled || !this.bridgeApi) {
+      return;
+    }
+    const connected = this.bridgeApi.isConnected();
+    const terminals = this.bridgeApi.getTerminals();
+    const bridgeSpaces = this.bridgeApi.getSpaces();
+    await this.running.warm?.(terminals);
+    if (this.disposed || !this.enabled || !this.bridgeApi) {
+      return;
+    }
+    this.daemonAvailable = connected;
+    this.setTerminals(terminals);
+    this.spaces = bridgeSpaces.map((sp) => ({
+      id: sp.id,
+      name: sp.name,
+      folder: sp.folder
+    }));
+    const nextNames = new Map<string, string>();
+    for (const sp of bridgeSpaces) {
+      if (sp.id && sp.name) {
+        nextNames.set(sp.id, sp.name);
+      }
+    }
+    this.spaceNames = nextNames;
+    await this.recordMatchedFromTerminals();
+    await this.adoptRunningSessions();
+    if (this.disposed || !this.enabled) {
+      return;
+    }
+    this.resolveCache.clear();
+    this.unlinkedCache.clear();
+    this.fireIfStateChanged();
   }
 
   getSpaceByFolder(folder: string): HcAppSpace | undefined {
@@ -382,6 +516,11 @@ export class HerdrSessionTracker implements vscode.Disposable {
 
   async refresh(): Promise<void> {
     if (this.disposed || !this.enabled) {
+      return;
+    }
+    if (this.bridgeApi) {
+      await this.bridgeApi.refresh();
+      await this.syncFromBridge();
       return;
     }
     try {
@@ -648,8 +787,13 @@ export class HerdrSessionTracker implements vscode.Disposable {
 
   dispose(): void {
     this.disposed = true;
+    this.bridgeSub?.dispose();
+    this.bridgeSub = undefined;
     if (this.refreshDebounceTimer) {
       clearTimeout(this.refreshDebounceTimer);
+    }
+    if (this.bridgeSyncTimer) {
+      clearTimeout(this.bridgeSyncTimer);
     }
     this.stopEventLoop();
     this.onDidChangeEmitter.dispose();
