@@ -62,7 +62,7 @@ Use the view title bar **Refresh** when lists look out of date after heavy CLI u
 ### Tips
 
 1. Configure custom agent home directories in [Settings](settings-and-data.md) if tools are not installed in the default paths.  
-2. Sidebar presentation mode (`sidebarViewMode`) and catalog stale policy are configurable in Settings; session lists paginate automatically from the catalog.  
+2. Catalog stale policy is configurable in Settings; session lists paginate automatically from the catalog.  
 3. Archiving a session or project only affects the panel catalog. Native provider history is never deleted, and archived items can be restored from **Archived** or **Session Manager**.  
 4. Native rename support varies by provider; the catalog title still updates when rename is partial.
 

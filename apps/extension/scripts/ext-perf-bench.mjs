@@ -32,7 +32,6 @@ const OUT = path.join(EXT_ROOT, "out");
 // vscode stub
 // ---------------------------------------------------------------------------
 
-let sidebarViewMode = "webview"; // mutated by the menu-context scenario
 const setContextCalls = [];
 
 function makeUri(fsPathValue) {
@@ -92,7 +91,7 @@ function makeExtensionContext() {
 }
 
 const configStub = {
-  get: (key, fallback) => (key === "sidebarViewMode" ? sidebarViewMode : fallback),
+  get: (_key, fallback) => fallback,
   update: async () => {},
   has: () => true,
   // readAgentResumeSetting (llm/config -> settings/panelSettingsFile) reads
@@ -275,7 +274,7 @@ function runStatusServiceScenario(tmpRoot) {
   const lookupStub = { record: () => undefined, resolve: () => undefined, warm: async () => {} };
   const tracker = new HerdrSessionTracker(context, "", lookupStub);
   // Inject the synthetic terminal snapshot (private at compile time, reachable in JS)
-  // and mark the daemon available — same shape a live bridge sync produces.
+  // and mark the daemon available — same shape a live daemon refresh produces.
   tracker.setTerminals(terminals);
   tracker.daemonAvailable = true;
 
@@ -436,55 +435,6 @@ function runMcpDetectScenario() {
   });
   check("mcp: warm < cold", () => assert.ok(median(warmSamples) < coldMs,
     `warm ${median(warmSamples).toFixed(4)}ms should beat cold ${coldMs.toFixed(2)}ms`));
-}
-
-// ---------------------------------------------------------------------------
-// Scenario 4 — menu context updates (setContext IPC counts)
-// ---------------------------------------------------------------------------
-
-async function runMenuContextScenario() {
-  const sessionMain = sessionMenu.ALL_SESSION_MENU_ACTIONS.slice(0, 3);
-  const projectMain = projectMenu.ALL_PROJECT_MENU_ACTIONS.slice(0, 3);
-
-  // Webview-only mode: contexts are pure startup cost, must be skipped entirely.
-  sidebarViewMode = "webview";
-  setContextCalls.length = 0;
-  await sessionMenu.applySessionMenuContext(sessionMain);
-  await projectMenu.applyProjectMenuContext(projectMain);
-  const webviewCalls = setContextCalls.length;
-
-  // Tree mode: first apply writes the full key set; an identical repeat must write 0.
-  sidebarViewMode = "tree";
-  setContextCalls.length = 0;
-  await sessionMenu.applySessionMenuContext(sessionMain);
-  await projectMenu.applyProjectMenuContext(projectMain);
-  const firstApply = setContextCalls.length;
-  setContextCalls.length = 0;
-  await sessionMenu.applySessionMenuContext(sessionMain);
-  await projectMenu.applyProjectMenuContext(projectMain);
-  const repeatApply = setContextCalls.length;
-  // A real change writes only the differing keys.
-  setContextCalls.length = 0;
-  await sessionMenu.applySessionMenuContext(sessionMenu.ALL_SESSION_MENU_ACTIONS.slice(0, 4));
-  const changedApply = setContextCalls.length;
-
-  record("menu:setContext", "webview mode writes", String(webviewCalls), "IPC calls", "report");
-  record("menu:setContext", "tree mode first apply", String(firstApply), "IPC calls", "report");
-  record("menu:setContext", "tree mode identical repeat", String(repeatApply), "IPC calls", "report");
-  record("menu:setContext", "tree mode changed value", String(changedApply), "IPC calls", "report");
-
-  check("menu: webview mode does 0 setContext calls", () => {
-    assert.equal(webviewCalls, 0, `webview mode issued ${webviewCalls} setContext calls`);
-  });
-  check("menu: tree first apply writes keys", () => {
-    assert.ok(firstApply > 0, "tree mode first apply wrote nothing");
-  });
-  check("menu: tree identical repeat does 0 IPC", () => {
-    assert.equal(repeatApply, 0, `unchanged repeat issued ${repeatApply} setContext calls`);
-  });
-  check("menu: changed value writes >= 1 key", () => {
-    assert.ok(changedApply >= 1, "real change wrote no context");
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -826,7 +776,6 @@ async function main() {
     runStatusServiceScenario(tmpRoot);
     runPathCacheScenario(tmpRoot);
     runMcpDetectScenario();
-    await runMenuContextScenario();
     await runHcClientScenario(tmpRoot);
     runPayloadScenario();
     await runStatusPatchRegressionScenario();

@@ -11,18 +11,18 @@ const extensionRoot = path.join(scriptDir, "..");
 
 const BASELINES = {
   openvsx: {
-    commands: 240,
-    menuEntries: 6088,
-    submenus: 13,
-    activationEvents: 61,
-    views: 5
+    commands: 100,
+    menuEntries: 27,
+    submenus: 0,
+    activationEvents: 57,
+    views: 1
   },
   marketplace: {
-    commands: 240,
-    menuEntries: 6088,
-    submenus: 13,
-    activationEvents: 52,
-    views: 5
+    commands: 94,
+    menuEntries: 27,
+    submenus: 0,
+    activationEvents: 48,
+    views: 1
   }
 };
 
@@ -40,7 +40,7 @@ for (const [variant, expected] of Object.entries(BASELINES)) {
   const pkg = loadMerged(variant);
   assert.equal(pkg.contributes.commands.length, expected.commands, `${variant} commands`);
   assert.equal(menuEntryCount(pkg.contributes.menus), expected.menuEntries, `${variant} menu entries`);
-  assert.equal(pkg.contributes.submenus.length, expected.submenus, `${variant} submenus`);
+  assert.equal((pkg.contributes.submenus ?? []).length, expected.submenus, `${variant} submenus`);
   assert.equal(pkg.activationEvents.length, expected.activationEvents, `${variant} activationEvents`);
   assert.equal(pkg.contributes.views.agentResume.length, expected.views, `${variant} views`);
 }

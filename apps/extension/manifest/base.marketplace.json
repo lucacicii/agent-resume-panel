@@ -2,7 +2,7 @@
   "name": "agent-resume-panel-v2",
   "displayName": "Agent Resume Panel V2",
   "publisher": "lucacicii",
-  "description": "Local-first AI agent session history, ACP Chat, GTD, Markdown notes & Local MCP server for Claude Code, Codex, Antigravity, Cursor, OpenCode, OMP, Pi, Prime, Grok, Alma & Herdr in VS Code — search, preview, auto-rename, summarize, and resume sessions. Pairs with Herdr Core Bridge for live agent terminals.",
+  "description": "Local-first AI agent session history, ACP Chat, GTD, Markdown notes & Local MCP server for Claude Code, Codex, Antigravity, Cursor, OpenCode, OMP, Pi, Prime, Grok, Alma & Herdr in VS Code — search, preview, auto-rename, summarize, and resume sessions.",
   "version": "2.39.1",
   "icon": "resources/icon.png",
   "private": true,
@@ -58,7 +58,6 @@
     "agent terminal",
     "herdr",
     "herdr core",
-    "herdr bridge",
     "vscode"
   ],
   "activationEvents": [
@@ -70,10 +69,6 @@
     "onWebviewPanel:agentResume.sessionPreview",
     "onWebviewPanel:agentResume.acpChatPanel",
     "onView:agentResume.panel",
-    "onView:agentResume.sessions",
-    "onView:agentResume.acpChats",
-    "onView:agentResume.gtd",
-    "onView:agentResume.notes",
     "onCommand:agentResume.refresh",
     "onCommand:agentResume.refreshGtd",
     "onCommand:agentResume.refreshNotes",
@@ -123,8 +118,7 @@
     "install:local": "pnpm run package && node scripts/install-local.mjs",
     "install:local-vscode": "pnpm run package && node scripts/install-local.mjs --editors=code --require-all",
     "build:all": "node scripts/build-all.mjs",
-    "publish:openvsx": "pnpm run build:all && node scripts/publish-openvsx.mjs",
-    "test:menus": "node scripts/generate-project-menu-contributions.test.mjs && node scripts/generate-session-menu-contributions.test.mjs"
+    "publish:openvsx": "pnpm run build:all && node scripts/publish-openvsx.mjs"
   },
   "devDependencies": {
     "@panzoom/panzoom": "^4.6.2",
@@ -224,16 +218,6 @@
           ],
           "default": "off",
           "description": "When a session disappears from agent storage during sync: off keeps all catalog rows; purge deletes rows no longer present in agent storage."
-        },
-        "agentResume.sidebarViewMode": {
-          "type": "string",
-          "enum": [
-            "webview",
-            "tree",
-            "both"
-          ],
-          "default": "webview",
-          "description": "Sidebar presentation mode: webview (unified panel), tree (legacy tree views), or both."
         },
         "agentResume.acp.autoApprovePermissions": {
           "type": "string",
@@ -460,12 +444,11 @@
         "agentResume.herdrResumeDisplay": {
           "type": "string",
           "enum": [
-            "auto",
             "vscode",
             "herdrApp"
           ],
-          "default": "auto",
-          "description": "How Herdr-resumed terminals are displayed: auto (prefer Herdr Bridge extension, fallback to built-in VS Code PTY), vscode (built-in PTY), or herdrApp (activate Herdr desktop app)."
+          "default": "vscode",
+          "description": "How Herdr-resumed terminals are displayed: vscode (built-in VS Code PTY) or herdrApp (activate Herdr desktop app)."
         },
         "agentResume.herdrSocketPath": {
           "type": "string",
@@ -830,32 +813,7 @@
           "id": "agentResume.panel",
           "name": "Agent Resume",
           "type": "webview",
-          "icon": "$(layers)",
-          "when": "config.agentResume.sidebarViewMode != 'tree'"
-        },
-        {
-          "id": "agentResume.sessions",
-          "name": "Sessions",
-          "icon": "$(history)",
-          "when": "config.agentResume.sidebarViewMode != 'webview'"
-        },
-        {
-          "id": "agentResume.acpChats",
-          "name": "ACP Chats",
-          "icon": "$(comment-discussion)",
-          "when": "config.agentResume.sidebarViewMode != 'webview'"
-        },
-        {
-          "id": "agentResume.gtd",
-          "name": "GTD",
-          "icon": "$(tag)",
-          "when": "config.agentResume.sidebarViewMode != 'webview'"
-        },
-        {
-          "id": "agentResume.notes",
-          "name": "Notes",
-          "icon": "$(notebook)",
-          "when": "config.agentResume.sidebarViewMode != 'webview'"
+          "icon": "$(layers)"
         }
       ]
     },
@@ -949,16 +907,6 @@
         "title": "Configure Local MCP Server…",
         "category": "Agent Resume",
         "icon": "$(plug)"
-      },
-      {
-        "command": "agentResume.collapseParentProject",
-        "title": "Collapse Project",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.collapseProject",
-        "title": "Collapse Project",
-        "category": "Agent Resume"
       },
       {
         "command": "agentResume.handoffTo.codex",
@@ -1324,43 +1272,13 @@
         "category": "Agent Resume"
       },
       {
-        "command": "agentResume.zh-cn.newPrimeSession",
-        "title": "新建 Prime Agent 会话",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.ja.newPrimeSession",
-        "title": "新しい Prime Agent セッション",
-        "category": "Agent Resume"
-      },
-      {
         "command": "agentResume.newOmpSession",
         "title": "New OMP Session",
         "category": "Agent Resume"
       },
       {
-        "command": "agentResume.zh-cn.newOmpSession",
-        "title": "新建 OMP 会话",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.ja.newOmpSession",
-        "title": "新しい OMP セッション",
-        "category": "Agent Resume"
-      },
-      {
         "command": "agentResume.newAlmaSession",
         "title": "New Alma Session",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.zh-cn.newAlmaSession",
-        "title": "新建 Alma 会话",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.ja.newAlmaSession",
-        "title": "新しい Alma セッション",
         "category": "Agent Resume"
       },
       {
@@ -1395,6 +1313,120 @@
         "title": "Report Issue",
         "category": "Agent Resume"
       }
-    ]
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "agentResume.newSessionFromEditor",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "agentResume.openSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.copyResumeCommand",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openFolder",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openProject",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openInGhostty",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openInCodexApp",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openInClaudeCodePanel",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openInCodexIdePanel",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newCodexSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newClaudeSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newAgySession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newGrokSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newOpenCodeSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newPiSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newPrimeSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newCodexAppSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.favoriteProject",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.unfavoriteProject",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.configureProjectMenu",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newChatSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openChatSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.renameSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.removeSessionFromPanel",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.previewSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openSettings",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.autoRenameSession",
+          "when": "false"
+        }
+      ]
+    }
   }
 }

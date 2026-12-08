@@ -1,6 +1,5 @@
 import * as vscode from "vscode";
 import { resetI18nCache, t } from "./index";
-import { applyUiLocaleContext } from "./uiLocaleContext";
 
 interface LocalizedUiRefreshTargets {
   sessionTree?: { refresh: () => void };
@@ -24,7 +23,6 @@ export function registerLocalizedUiRefreshTargets(next: LocalizedUiRefreshTarget
 
 export async function refreshAllLocalizedUi(showToast = true): Promise<void> {
   resetI18nCache();
-  await applyUiLocaleContext();
   targets.sessionTree?.refresh();
   targets.acpTree?.refresh();
   targets.gtdTree?.refresh();

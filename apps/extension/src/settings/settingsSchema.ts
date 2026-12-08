@@ -55,19 +55,6 @@ export function getSettingSections(): SettingSection[] {
           enumLabels: Object.fromEntries(UI_LANGUAGE_OPTIONS.map((value) => [value, getUiLanguageOptionLabel(value)]))
         },
         {
-          key: "sidebarViewMode",
-          label: t("settings.fieldSidebarViewModeLabel"),
-          description: t("settings.fieldSidebarViewModeDescription"),
-          type: "enum",
-          default: "webview",
-          enum: ["webview", "tree", "both"],
-          enumLabels: {
-            webview: t("settings.enum.sidebarViewModeWebview"),
-            tree: t("settings.enum.sidebarViewModeTree"),
-            both: t("settings.enum.sidebarViewModeBoth")
-          }
-        },
-        {
           key: "editorNewSessionProvider",
           label: t("settings.fieldEditorNewSessionProviderLabel"),
           description: t("settings.fieldEditorNewSessionProviderDescription"),
@@ -467,10 +454,9 @@ export function getSettingSections(): SettingSection[] {
           label: t("settings.fieldHerdrResumeDisplayLabel"),
           description: t("settings.fieldHerdrResumeDisplayDescription"),
           type: "enum",
-          default: "auto",
-          enum: ["auto", "vscode", "herdrApp"],
+          default: "vscode",
+          enum: ["vscode", "herdrApp"],
           enumLabels: {
-            auto: t("settings.enum.herdrResumeDisplayAuto"),
             vscode: t("settings.enum.herdrResumeDisplayVscode"),
             herdrApp: t("settings.enum.herdrResumeDisplayHerdrApp")
           }

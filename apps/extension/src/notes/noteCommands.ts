@@ -823,7 +823,7 @@ export async function deleteProjectNoteCommand(
   vscode.window.showInformationMessage(t("notification.projectNoteDeleted"));
 }
 
-export async function filterNotesCommand(notesTree: NotesTreeProvider, treeView?: vscode.TreeView<NotesTreeNode>): Promise<void> {
+export async function filterNotesCommand(notesTree: NotesTreeProvider): Promise<void> {
   const value = await vscode.window.showInputBox({
     title: t("dialog.filterNotesTitle"),
     prompt: t("dialog.filterNotesPrompt"),
@@ -833,19 +833,10 @@ export async function filterNotesCommand(notesTree: NotesTreeProvider, treeView?
     return;
   }
   notesTree.setFilter(value);
-  if (treeView) {
-    treeView.message = value.trim() ? t("tree.notes.filterMessage", value.trim()) : undefined;
-  }
 }
 
-export async function clearNotesFilterCommand(
-  notesTree: NotesTreeProvider,
-  treeView?: vscode.TreeView<NotesTreeNode>
-): Promise<void> {
+export async function clearNotesFilterCommand(notesTree: NotesTreeProvider): Promise<void> {
   notesTree.clearFilter();
-  if (treeView) {
-    treeView.message = undefined;
-  }
 }
 
 export async function revealNoteInOsCommand(

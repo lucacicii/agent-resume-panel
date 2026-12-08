@@ -2,7 +2,6 @@ import * as vscode from "vscode";
 import { normalizeOutputLanguagePreference } from "@agent-resume/core/extension";
 import { readAgentResumeSetting } from "../llm/config";
 import {
-  applyProjectMenuContext,
   buildProjectMenuEditorState,
   loadItemOrder,
   loadMainActions,
@@ -14,7 +13,6 @@ import {
   saveMainActions
 } from "../menu/projectContextMenu";
 import {
-  applySessionMenuContext,
   buildSessionMenuEditorState,
   loadMainSessionActions,
   loadSessionItemOrder,
@@ -159,7 +157,6 @@ export async function applySettingsPatch(
 
     await saveMainActions(config, nextMainActions);
     await saveItemOrder(config, nextItemOrder);
-    await applyProjectMenuContext(nextMainActions, nextItemOrder);
   }
 
   if ("sessionMenu.mainActions" in patch) {
@@ -185,7 +182,6 @@ export async function applySettingsPatch(
 
     await saveMainSessionActions(config, nextMainActions);
     await saveSessionItemOrder(config, nextItemOrder);
-    await applySessionMenuContext(nextMainActions, nextItemOrder);
   }
 
   for (const [key, value] of Object.entries(patch)) {

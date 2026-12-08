@@ -121,22 +121,6 @@ The extension stores its local data under **`~/.agent-resume-panel`**:
 
 ---
 
-### Works Together with Herdr Core Bridge
-
-**Agent Resume Panel** and **[Herdr Core Bridge](https://github.com/lucacicii/herdr-bridge)** ([Marketplace](https://marketplace.visualstudio.com/items?itemName=lucacicii.herdr-core-bridge) · [Open VSX](https://open-vsx.org/extension/lucacicii/herdr-core-bridge)) form a complementary pair in VS Code:
-
-- **Agent Resume Panel** manages **session history, GTD & knowledge** (indexed transcripts across Codex, Claude Code, Antigravity, Grok, OpenCode, Pi, Prime Agent, OMP, Cursor, and Alma; Markdown notes; LLM Summarize / Auto Rename / Handoff).
-- **Herdr Core Bridge** manages **live runtime terminals, SSH machines & Spaces** (`hc` daemon, live `working` / `blocked` / `done` / `idle` states, Native & XTerm Webview PTY attach, `@path#L` editor references).
-
-When both extensions are installed, they automatically connect via an in-editor extension API:
-
-- **Live Status Badges & Seamless Resume**: Agent Resume Panel displays live Herdr status badges in its tree views, auto-resumes Herdr-tracked sessions through Herdr Core Bridge, delivers handoffs and note `@path` references to Herdr terminals, and syncs project aliases to Herdr Space names.
-- **Readable Dynamic Session Titles**: Herdr Core Bridge displays matched session titles from Agent Resume Panel across sidebar views, Native terminal tabs, and Webview panels — updating dynamically on `/new`, `/clear`, or auto-rename.
-- **One-Click Context Actions**: Right-click any terminal in Herdr Core Bridge to **Preview**, **Open Note**, or **Set GTD Status** directly in Agent Resume Panel.
-- **Manual Link / Unlink & Reveal**: Link, unlink, or jump between terminals and sessions from either extension with conflict protection (**Link Herdr Terminal…** / **Unlink Herdr Terminal** / **Reveal in Herdr** in Agent Resume Panel, or **Link Terminal to Agent Resume Session...** in Herdr Core Bridge).
-
----
-
 ### Monorepo Development Guide
 
 See [DEVELOPMENT.md](DEVELOPMENT.md) for full developer setup, build, and contribution instructions.
@@ -262,22 +246,6 @@ Google 的 **Antigravity 服务条款** 对“交互式薄客户端”与“外�
 
 - **VS Code Marketplace**: [前往 Marketplace 安装](https://marketplace.visualstudio.com/items?itemName=lucacicii.agent-resume-panel-v2)
 - **Open VSX 市场**: [前往 Open VSX 安装](https://open-vsx.org/extension/wuzhengzhe/agent-resume-panel)（或在 VSCodium / 支持 Open VSX 的编辑器中搜索 `agent-resume-panel`）。
-
----
-
-### 与 Herdr Core Bridge 配合使用
-
-**Agent Resume Panel** 与 **[Herdr Core Bridge](https://github.com/lucacicii/herdr-bridge)**（[Marketplace](https://marketplace.visualstudio.com/items?itemName=lucacicii.herdr-core-bridge) · [Open VSX](https://open-vsx.org/extension/lucacicii/herdr-core-bridge)）在 VS Code 中形成互补联动：
-
-- **Agent Resume Panel** 负责**历史会话索引、GTD 与知识沉淀**（索引 Codex、Claude Code、Antigravity、Grok、OpenCode、Pi、Prime Agent、OMP、Cursor、Alma 历史会话、Markdown 笔记与 LLM 摘要 / 自动重命名 / Handoff）。
-- **Herdr Core Bridge** 负责**运行态终端、SSH 远程机器与 Space 管理**（连接 `hc` 守护进程、实时 `working` / `blocked` / `done` / `idle` 状态、Native 与 XTerm Webview 共享 PTY 附着、发送 `@path#L` 代码引用）。
-
-同时安装两个扩展时会自动通过内部扩展 API 双向打通：
-
-- **实时状态徽标与无缝恢复**：Agent Resume Panel 侧边栏会实时展示 Herdr 运行状态徽标、自动通过 Herdr Core Bridge 恢复或新建会话、向 Herdr 终端投递 Handoff 与笔记 `@path` 引用，并将项目别名自动同步为 Herdr Space 名称。
-- **动态可读会话标题同步**：Herdr Core Bridge 会实时匹配 Agent Resume Panel 中的会话标题并展示在侧边栏、Native 终端 Tab 和 Webview 面板上；在终端内新建、执行 `/new` / `/clear` 或后台自动重命名时实时更新。
-- **终端右键快捷操作**：在 Herdr Bridge 终端列表右键即可直接调用 Agent Resume Panel 打开**会话预览**、**Markdown 笔记**或设置 **GTD 状态**。
-- **手动关联 / 解除关联与定位**：支持从任一侧手动绑定、解绑或跳转定位终端与 Agent Resume 会话，并提供冲突校验保护（如 Agent Resume Panel 中的 **关联 Herdr 终端…** / **解除关联 Herdr 终端** / **在 Herdr 中定位**，以及 Herdr Bridge 中的 **Link Terminal to Agent Resume Session...**）。
 
 ---
 

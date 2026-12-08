@@ -9,7 +9,7 @@ import {
 } from "@agent-resume/acp-host";
 import { deriveSpaceNameFromFolder } from "../herdr/naming";
 import { extractHerdrAcpTerminalMeta } from "../status/types";
-import { getHerdrSessionTracker, notifyHerdrUsed } from "../terminal/herdrTerminal";
+import { getHerdrSessionTracker } from "../terminal/herdrTerminal";
 import { acpHerdrHostMode } from "./config";
 
 export interface LiveHerdrAcpEndpoint {
@@ -170,7 +170,6 @@ export async function ensureHerdrAcpHost(params: {
   while (Date.now() < deadline) {
     if (await probeAcpHostSocket(socketPath, 300)) {
       void tracker.refresh();
-      notifyHerdrUsed(tracker);
       return { socketPath, terminalAddress: createdAddress };
     }
     await new Promise((resolve) => setTimeout(resolve, 150));

@@ -30,7 +30,7 @@ export async function resumeSession(
   }
 
   if (target === "herdr") {
-    await openHerdrResume(session, context);
+    await openHerdrResume(session);
     return;
   }
 

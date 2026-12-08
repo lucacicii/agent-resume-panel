@@ -32,7 +32,7 @@ export function openSessionResume(session: AgentSession, context?: vscode.Extens
     return;
   }
   if (shouldAutoResumeInHerdr(session)) {
-    void openHerdrResume(session, context);
+    void openHerdrResume(session);
     return;
   }
   if (session.provider === "claude" && shouldResumeClaudeInPanel()) {
