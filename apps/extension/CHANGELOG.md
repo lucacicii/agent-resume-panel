@@ -8,6 +8,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.40.1]
+
+#### 修复
+
+- **恢复 Herdr Core Bridge 配套扩展集成**：还原 `2.40.0` 中误删的 `Herdr Core Bridge` 配套扩展探测、桥接 API 同步、推荐提示以及 `herdrResumeDisplay` 的 `auto` 选项（旧版侧边栏 TreeView 仍保持移除）。
+
 ### [2.40.0]
 
 #### 移除与精简
@@ -919,6 +925,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.40.1]
+
+#### Fixed
+
+- **Restored Herdr Core Bridge companion integration**: Restored `Herdr Core Bridge` extension detection, bridge API sync, recommendation prompt, and the `auto` option for `herdrResumeDisplay` that were inadvertently removed in `2.40.0` (legacy sidebar TreeViews remain removed).
 
 ### [2.40.0]
 
