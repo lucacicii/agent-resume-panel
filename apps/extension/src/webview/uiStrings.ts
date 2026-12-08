@@ -237,13 +237,17 @@ export function getAcpChatUiStrings(): Record<string, string> {
     artifactClose: t("webview.acpChat.artifactClose"),
     artifactExportSvg: t("webview.acpChat.artifactExportSvg"),
     artifactExportPng: t("webview.acpChat.artifactExportPng"),
+    artifactExportCsv: t("webview.acpChat.artifactExportCsv"),
+    artifactExportMd: t("webview.acpChat.artifactExportMd"),
     artifactZoomIn: t("webview.acpChat.artifactZoomIn"),
     artifactZoomOut: t("webview.acpChat.artifactZoomOut"),
     artifactZoomReset: t("webview.acpChat.artifactZoomReset"),
     artifactRenderError: t("webview.acpChat.artifactRenderError"),
     artifactMermaid: t("webview.acpChat.artifactMermaid"),
     artifactSvg: t("webview.acpChat.artifactSvg"),
-    artifactChart: t("webview.acpChat.artifactChart")
+    artifactChart: t("webview.acpChat.artifactChart"),
+    artifactMarkdown: t("webview.acpChat.artifactMarkdown"),
+    artifactTable: t("webview.acpChat.artifactTable")
   };
 }
 
