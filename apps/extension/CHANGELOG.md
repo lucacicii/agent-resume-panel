@@ -8,6 +8,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.39.0]
+
+#### 新增
+
+- **分区帮助浮层**：会话的 Recent/Favorites/Projects/Archived、笔记的 Library/Projects/Sessions/Archived，以及 GTD 工具栏均新增 `?` 图标；悬停显示该分区的 MCP 用法，例如用 `list_projects` / `list_sessions` / `update_project` 整理项目与会话、用 `list_notes` / `create_note` / `move_note` 管理笔记、用 `set_*_gtd_status` 流转 GTD 状态。
+
 ### [2.38.0]
 
 #### 新增
@@ -900,6 +906,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.39.0]
+
+#### Added
+
+- **Per-Section Help Tooltips**: The Sessions sections (Recent/Favorites/Projects/Archived), Notes sections (Library/Projects/Sessions/Archived), and the GTD toolbar now have `?` icons; hover to see the MCP usage for that section—for example, `list_projects` / `list_sessions` / `update_project` to organize projects and sessions, `list_notes` / `create_note` / `move_note` for notes, and `set_*_gtd_status` to move GTD statuses.
 
 ### [2.38.0]
 
