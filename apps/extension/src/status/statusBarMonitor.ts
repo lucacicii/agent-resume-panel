@@ -4,6 +4,12 @@ import { t } from "../i18n";
 import { runtimeSourceLabel, runtimeStateShortLabel } from "./format";
 import type { SessionStatusService } from "./sessionStatusService";
 import {
+  NOTIFICATION_DELIVERY_KEY,
+  normalizeNotificationDelivery,
+  resolveNotificationTargets,
+  sendSystemNotification
+} from "./systemNotification";
+import {
   type ActiveSessionEntry,
   type ActiveSessionRuntimeState,
   formatProgressText
@@ -163,6 +169,10 @@ export class StatusBarMonitor implements vscode.Disposable {
 
   private notifyAttentionTransitions(entries: readonly ActiveSessionEntry[]): void {
     const nextKeys = new Set<string>();
+    const delivery = normalizeNotificationDelivery(
+      vscode.workspace.getConfiguration("agentResume").get<string>(NOTIFICATION_DELIVERY_KEY, "auto")
+    );
+    const targets = resolveNotificationTargets(delivery, vscode.window.state.focused);
     for (const entry of entries) {
       nextKeys.add(entry.key);
       const prev = this.previousStates.get(entry.key);
@@ -187,16 +197,31 @@ export class StatusBarMonitor implements vscode.Disposable {
           ? t("status.notification.needsInput", entry.title, detailSuffix)
           : t("status.notification.error", entry.title, detailSuffix);
 
-      const promise =
-        current === "needs_input"
-          ? vscode.window.showWarningMessage(message, openLabel)
-          : vscode.window.showErrorMessage(message, openLabel);
+      const showVsCodeNotification = (): void => {
+        const promise =
+          current === "needs_input"
+            ? vscode.window.showWarningMessage(message, openLabel)
+            : vscode.window.showErrorMessage(message, openLabel);
 
-      void promise.then((selected) => {
-        if (selected === openLabel) {
-          void this.onRevealEntry(entry);
-        }
-      });
+        void promise.then((selected) => {
+          if (selected === openLabel) {
+            void this.onRevealEntry(entry);
+          }
+        });
+      };
+
+      if (targets.system) {
+        void sendSystemNotification(message).then((delivered) => {
+          // Never drop the alert: fall back to the in-editor toast when the OS
+          // notification tool is missing or fails.
+          if (!delivered && !targets.vsCode) {
+            showVsCodeNotification();
+          }
+        });
+      }
+      if (targets.vsCode) {
+        showVsCodeNotification();
+      }
     }
 
     for (const key of this.previousStates.keys()) {

@@ -21,15 +21,7 @@ const CODEX_LOCAL_ROUTE_PREFIX = "/local";
 
 const WARNING_STATE_KEY = "agentResume.codexIdePanelWarningShown";
 
-type CodexResumeMode = "terminal" | "panel" | "app";
-
 type CodexIdePanelResumeResult = "opened" | "needsFolderOpen" | "disabled" | "unsupported";
-
-export function getCodexResumeMode(): CodexResumeMode {
-  return vscode.workspace
-    .getConfiguration("agentResume")
-    .get<CodexResumeMode>("codexResumeMode", "terminal");
-}
 
 function isCodexIdePanelResumeEnabled(): boolean {
   return vscode.workspace
@@ -46,14 +38,6 @@ function isCodexIdePanelImplementationCompatible(): boolean {
     );
 
   return expected === CODEX_IDE_PANEL_IMPLEMENTATION_VERSION;
-}
-
-export function shouldResumeCodexInIdePanel(): boolean {
-  return (
-    getCodexResumeMode() === "panel" &&
-    isCodexIdePanelResumeEnabled() &&
-    isCodexIdePanelImplementationCompatible()
-  );
 }
 
 export function isCodexIdePanelResumeAvailable(): boolean {

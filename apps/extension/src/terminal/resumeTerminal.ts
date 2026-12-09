@@ -1,12 +1,6 @@
 import * as vscode from "vscode";
 import { AgentProvider, AgentSession } from "../history";
 import { t } from "../i18n";
-import { openClaudeCodePanelResumeFlow, shouldResumeClaudeInPanel } from "./claudeCodePanel";
-import {
-  getCodexResumeMode,
-  openCodexIdePanelResumeFlow,
-  shouldResumeCodexInIdePanel
-} from "./codexIdePanel";
 import { buildNewSessionCommand, buildResumeCommand } from "./commandBuilder";
 import { openAlmaThread, openNewAlmaSession } from "./almaApp";
 import { openCodexAppSession } from "./codexApp";
@@ -35,21 +29,6 @@ export function openSessionResume(session: AgentSession, context?: vscode.Extens
     void openHerdrResume(session, context);
     return;
   }
-  if (session.provider === "claude" && shouldResumeClaudeInPanel()) {
-    void openClaudeCodePanelResumeFlow(session, context);
-    return;
-  }
-
-  if (session.provider === "codex" && shouldResumeCodexInIdePanel()) {
-    void openCodexIdePanelResumeFlow(session, context);
-    return;
-  }
-
-  if (session.provider === "codex" && getCodexResumeMode() === "app") {
-    openCodexAppResumeTerminal(session, context);
-    return;
-  }
-
   openResumeTerminal(session, context);
 }
 

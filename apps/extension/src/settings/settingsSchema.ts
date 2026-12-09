@@ -323,31 +323,6 @@ export function getSettingSections(): SettingSection[] {
       title: t("settings.sectionResumeTitle"),
       fields: [
         {
-          key: "claudeResumeMode",
-          label: t("settings.fieldClaudeResumeModeLabel"),
-          description: t("settings.fieldClaudeResumeModeDescription"),
-          type: "enum",
-          default: "panel",
-          enum: ["terminal", "panel"],
-          enumLabels: {
-            terminal: t("settings.enum.claudeResumeModeTerminal"),
-            panel: t("settings.enum.claudeResumeModePanel")
-          }
-        },
-        {
-          key: "codexResumeMode",
-          label: t("settings.fieldCodexResumeModeLabel"),
-          description: t("settings.fieldCodexResumeModeDescription"),
-          type: "enum",
-          default: "terminal",
-          enum: ["terminal", "panel", "app"],
-          enumLabels: {
-            terminal: t("settings.enum.codexResumeModeTerminal"),
-            panel: t("settings.enum.codexResumeModePanel"),
-            app: t("settings.enum.codexResumeModeApp")
-          }
-        },
-        {
           key: "codexIdePanelResume.enabled",
           label: t("settings.fieldCodexIdePanelResumeEnabledLabel"),
           description: t("settings.fieldCodexIdePanelResumeEnabledDescription"),
@@ -487,6 +462,27 @@ export function getSettingSections(): SettingSection[] {
             auto: t("settings.enum.herdrNewSessionModeAuto"),
             always: t("settings.enum.herdrNewSessionModeAlways"),
             never: t("settings.enum.herdrNewSessionModeNever")
+          }
+        }
+      ]
+    },
+    {
+      id: "notifications",
+      title: t("settings.sectionNotificationsTitle"),
+      description: t("settings.sectionNotificationsDescription"),
+      fields: [
+        {
+          key: "notifications.delivery",
+          label: t("settings.fieldNotificationDeliveryLabel"),
+          description: t("settings.fieldNotificationDeliveryDescription"),
+          type: "enum",
+          default: "auto",
+          enum: ["auto", "vscode", "system", "both"],
+          enumLabels: {
+            auto: t("settings.enum.notificationDeliveryAuto"),
+            vscode: t("settings.enum.notificationDeliveryVscode"),
+            system: t("settings.enum.notificationDeliverySystem"),
+            both: t("settings.enum.notificationDeliveryBoth")
           }
         }
       ]

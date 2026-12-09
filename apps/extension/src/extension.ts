@@ -73,11 +73,10 @@ import {
 
 import type { HerdrLinkOutcome, HerdrUnlinkOutcome } from "./terminal/herdrTerminal";
 import { consumePendingResumeForWorkspace, storePendingResume } from "./terminal/pendingResume";
-import { openClaudeCodePanelResumeFlow, shouldResumeClaudeInPanel } from "./terminal/claudeCodePanel";
+import { openClaudeCodePanelResumeFlow } from "./terminal/claudeCodePanel";
 import {
   applyCodexIdePanelContext,
-  openCodexIdePanelResumeFlow,
-  shouldResumeCodexInIdePanel
+  openCodexIdePanelResumeFlow
 } from "./terminal/codexIdePanel";
 import {
   buildResumeCommand,
@@ -2034,14 +2033,7 @@ async function openFolderAndResume(
     return;
   }
 
-  let pendingOptions: { claudePanel?: boolean; codexPanel?: boolean } | undefined;
-  if (session.provider === "claude" && shouldResumeClaudeInPanel()) {
-    pendingOptions = { claudePanel: true };
-  } else if (session.provider === "codex" && shouldResumeCodexInIdePanel()) {
-    pendingOptions = { codexPanel: true };
-  }
-
-  await storePendingResume(context, session, pendingOptions);
+  await storePendingResume(context, session);
   await vscode.commands.executeCommand("vscode.openFolder", projectUri(session.projectPath), true);
 }
 

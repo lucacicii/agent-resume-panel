@@ -584,25 +584,6 @@
           "default": "codex",
           "description": "Agent provider (CLI or ACP Chat) started by the editor title bar New Session button."
         },
-        "agentResume.claudeResumeMode": {
-          "type": "string",
-          "enum": [
-            "terminal",
-            "panel"
-          ],
-          "default": "panel",
-          "description": "How Claude sessions resume from a click or Open Folder and Resume. panel opens the Claude Code VS Code extension; terminal uses the integrated terminal CLI (claude --resume)."
-        },
-        "agentResume.codexResumeMode": {
-          "type": "string",
-          "enum": [
-            "terminal",
-            "panel",
-            "app"
-          ],
-          "default": "terminal",
-          "description": "How Codex sessions resume from a click or Open Folder and Resume. terminal uses the integrated terminal CLI; panel uses the Codex VS Code extension (experimental); app opens the ChatGPT desktop app via codex:// deep link."
-        },
         "agentResume.codexIdePanelResume.enabled": {
           "type": "boolean",
           "default": true,
@@ -661,6 +642,17 @@
           "minimum": 0,
           "maximum": 1440,
           "description": "Minutes a session must stay inactive before background auto-rename generates its title. Only sessions inactive for less than 24 hours are renamed."
+        },
+        "agentResume.notifications.delivery": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "vscode",
+            "system",
+            "both"
+          ],
+          "default": "auto",
+          "description": "How session notifications are delivered: auto (VS Code toasts while the window is focused, native system notifications otherwise), vscode, system, or both."
         },
         "agentResume.projectMenu.mainActions": {
           "type": "array",

@@ -10,19 +10,7 @@ const CLAUDE_CODE_PANEL_COMMANDS = [
   "claude-vscode.editor.open"
 ] as const;
 
-type ClaudeResumeMode = "terminal" | "panel";
-
 type ClaudePanelResumeResult = "opened" | "needsFolderOpen" | "unsupported";
-
-function getClaudeResumeMode(): ClaudeResumeMode {
-  return vscode.workspace
-    .getConfiguration("agentResume")
-    .get<ClaudeResumeMode>("claudeResumeMode", "panel");
-}
-
-export function shouldResumeClaudeInPanel(): boolean {
-  return getClaudeResumeMode() === "panel";
-}
 
 function getClaudeCodeExtension(): vscode.Extension<unknown> | undefined {
   for (const extensionId of CLAUDE_CODE_EXTENSION_IDS) {
