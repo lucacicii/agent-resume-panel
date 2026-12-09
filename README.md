@@ -156,7 +156,7 @@ pnpm install
 # Build core & extension
 pnpm run compile       # Build core + compile extension TypeScript
 pnpm run watch         # Watch mode for extension dev
-pnpm run install:local # Build VSIX & install to local VS Code/Cursor
+pnpm run install:local # Build VSIX & install to local VS Code
 ```
 
 ---
@@ -300,7 +300,7 @@ pnpm install
 # 编译核心库与扩展
 pnpm run compile       # 构建 core 并编译 Extension TypeScript
 pnpm run watch         # 开发监听模式
-pnpm run install:local # 构建 VSIX 并安装至本机 VS Code/Cursor
+pnpm run install:local # 构建 VSIX 并安装至本机 VS Code
 ```
 
 ---

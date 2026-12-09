@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [2.40.1]
 
+#### 变更
+
+- **`install:local` 改为只安装 VS Code**：本地安装脚本固定使用 `--editors=code --require-all`，找不到 `code` CLI 时直接报错；移除冗余的 `install:local-vscode`。Antigravity IDE 仍可用 `install:local-antigravity`。
+
 #### 修复
 
 - **恢复 Herdr Core Bridge 配套扩展集成**：还原 `2.40.0` 中误删的 `Herdr Core Bridge` 配套扩展探测、桥接 API 同步、推荐提示以及 `herdrResumeDisplay` 的 `auto` 选项（旧版侧边栏 TreeView 仍保持移除）。
@@ -927,6 +931,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [2.40.1]
+
+#### Changed
+
+- **`install:local` now installs into VS Code only**: The local install script always uses `--editors=code --require-all` and fails when the `code` CLI is missing; the redundant `install:local-vscode` was removed. Antigravity IDE remains available via `install:local-antigravity`.
 
 #### Fixed
 
