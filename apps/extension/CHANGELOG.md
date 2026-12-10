@@ -8,7 +8,7 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
-### [未发布]
+### [2.40.3]
 
 #### 修复
 
@@ -944,7 +944,7 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## English
 
-### [Unreleased]
+### [2.40.3]
 
 #### Fixed
 
