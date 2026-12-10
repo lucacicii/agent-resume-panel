@@ -8,6 +8,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [Unreleased]
+
 ### [2.40.4]
 
 #### 新增
@@ -955,6 +957,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [Unreleased]
 
 ### [2.40.4]
 
