@@ -8,6 +8,17 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.40.4]
+
+#### 新增
+
+- **把选区投递到会话**：编辑器右键 `Agent Resume: Send Selection to Session...` 与终端右键 `Agent Resume: Send Terminal Selection to Session...`，优先选择当前项目中的 ACP 面板、VS Code 终端或 Herdr 终端。终端选区通过 VS Code 原生复制/粘贴命令读取和写入，多行文本按括号粘贴插入，不会逐行执行，也不会自动回车。
+- **带选区新建智能体**：编辑器、终端与笔记菜单新增 `Agent Resume: New Agent with Selection...`；ACP 会话直接写入草稿，VS Code 终端等待启动后插入，Herdr 启动的 CLI 通过 herdr-bridge `prefillTerminal` 预填。
+
+#### 修复
+
+- **Herdr 新建智能体的选区投递**：启动后等待 1.2 秒再写入新终端，避免文本落到旧 shell；预填不可用时回退剪贴板并提示。
+
 ### [2.40.3]
 
 #### 修复
@@ -943,6 +954,17 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.40.4]
+
+#### Added
+
+- **Send selections to sessions**: the editor context menu's `Agent Resume: Send Selection to Session...` and the terminal context menu's `Agent Resume: Send Terminal Selection to Session...` target ACP panels, VS Code terminals, or Herdr terminals in the current project. Terminal selections are read and written through VS Code's native copy/paste commands, so multi-line text is inserted as a bracketed paste instead of being executed line by line, and nothing is submitted.
+- **New agent with the selection**: `Agent Resume: New Agent with Selection...` is available from the editor, terminal, and notes menus. ACP sessions receive the text as a draft, VS Code terminals are prefilled after launch, and Herdr-launched CLIs are prefilled through herdr-bridge's `prefillTerminal`.
+
+#### Fixed
+
+- **New Agent selection handoff in Herdr**: wait 1.2 s after launch before writing into the new terminal so text does not land in the previous shell; fall back to the clipboard with a notification when prefill is unavailable.
 
 ### [2.40.3]
 

@@ -38,7 +38,7 @@ export const cliHandoffDeliverer: HandoffDeliverer = {
         name: terminalName,
         labels: input.projectPath ? { workspace: input.projectPath } : undefined
       });
-      if (launched) {
+      if (launched.launched) {
         return {
           channel: "cli",
           detail: filePath

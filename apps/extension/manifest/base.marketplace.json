@@ -3,7 +3,7 @@
   "displayName": "Agent Resume Panel V2",
   "publisher": "lucacicii",
   "description": "Local-first AI agent session history, ACP Chat, GTD, Markdown notes & Local MCP server for Claude Code, Codex, Antigravity, Cursor, OpenCode, OMP, Pi, Prime, Grok, Alma & Herdr in VS Code — search, preview, auto-rename, summarize, and resume sessions. Pairs with Herdr Core Bridge for live agent terminals.",
-  "version": "2.40.3",
+  "version": "2.40.4",
   "icon": "resources/icon.png",
   "private": true,
   "author": "lucacicii",
@@ -1158,6 +1158,21 @@
         "category": "Agent Resume"
       },
       {
+        "command": "agentResume.sendSelectionToSession",
+        "title": "Send Selection to Session",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.sendTerminalSelectionToSession",
+        "title": "Send Terminal Selection to Session",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.newAgentHere",
+        "title": "New Agent Here",
+        "category": "Agent Resume"
+      },
+      {
         "command": "agentResume.configureSessionMenu",
         "title": "Customize Session Menu",
         "category": "Agent Resume"
@@ -1320,6 +1335,28 @@
         {
           "command": "agentResume.newSessionFromEditor",
           "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "agentResume.sendSelectionToSession",
+          "when": "editorHasSelection",
+          "group": "navigation@98"
+        },
+        {
+          "command": "agentResume.newAgentHere",
+          "group": "navigation@99"
+        }
+      ],
+      "terminal/context": [
+        {
+          "command": "agentResume.sendTerminalSelectionToSession",
+          "when": "terminalTextSelected",
+          "group": "navigation@98"
+        },
+        {
+          "command": "agentResume.newAgentHere",
+          "group": "navigation@99"
         }
       ],
       "commandPalette": [

@@ -15,6 +15,7 @@ import {
   resolveUniqueHerdrTerminalName
 } from "../herdr/naming";
 import type { AgentSession } from "../history";
+import { insertTerminalText } from "./terminalInput";
 import { t } from "../i18n";
 import { buildResumeCommand } from "./commandBuilder";
 
@@ -595,16 +596,21 @@ export async function unlinkHerdrTerminal(session: AgentSession): Promise<boolea
   return true;
 }
 
+export interface LaunchCommandInHerdrResult {
+  launched: boolean;
+  prefillAddress?: string;
+}
+
 export async function launchCommandInHerdr(options: {
   cwd: string;
   command: string;
   name?: string;
   labels?: Record<string, string>;
   spaceId?: string;
-}): Promise<boolean> {
+}): Promise<LaunchCommandInHerdrResult> {
   const tracker = activeTracker;
   if (!tracker || !tracker.isDaemonAvailable()) {
-    return false;
+    return { launched: false };
   }
 
   const liveNames = tracker
@@ -654,7 +660,7 @@ export async function launchCommandInHerdr(options: {
       await tracker.refresh();
     }
     void maybeRecommendHerdrBridge(extensionContext, tracker);
-    return true;
+    return { launched: true, prefillAddress: res.address };
   }
 
   let created;
@@ -705,12 +711,24 @@ export async function launchCommandInHerdr(options: {
     }
     await tracker.herdrApp.activateHerdrApp();
     void maybeRecommendHerdrBridge(extensionContext, tracker);
-    return true;
+    return { launched: true };
   }
 
   openBuiltInHerdrPseudoterminal(tracker, created.address, options.name || created.address);
   void maybeRecommendHerdrBridge(extensionContext, tracker);
-  return true;
+  return { launched: true };
+}
+
+export async function prefillHerdrTerminal(address: string, text: string): Promise<boolean> {
+  const bridgeApi = activeTracker?.getBridgeApi();
+  if (!bridgeApi?.prefillTerminal) {
+    return false;
+  }
+  try {
+    return await bridgeApi.prefillTerminal(address, text);
+  } catch {
+    return false;
+  }
 }
 
 function findHerdrVsCodeTerminal(address: string): vscode.Terminal | undefined {
@@ -729,6 +747,7 @@ export interface HerdrTerminalNoteTarget {
   label: string;
   provider: string;
   projectPath: string;
+  terminal?: vscode.Terminal;
   prefill: boolean;
   insertText(text: string): Promise<boolean>;
 }
@@ -752,11 +771,9 @@ export function listHerdrTerminalNoteTargets(): HerdrTerminalNoteTarget[] {
           label,
           provider,
           projectPath: term.cwd,
+          terminal: attached,
           prefill: true,
-          insertText: async (text: string) => {
-            attached.sendText(text, false);
-            return true;
-          }
+          insertText: (text: string) => insertTerminalText(attached, text)
         };
       }
       return {

@@ -46,6 +46,7 @@ export interface HerdrBridgeApi {
     spaceId?: string;
   }): Promise<{ address: string; spaceId?: string }>;
   sendTextToActive(text: string): Promise<boolean>;
+  prefillTerminal?(address: string, text: string): Promise<boolean>;
   renameSpace(spaceId: string, name: string): Promise<void>;
   refresh(): Promise<void>;
 }

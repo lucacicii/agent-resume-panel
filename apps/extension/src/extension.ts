@@ -39,6 +39,16 @@ import { loadRenameHomes } from "./history/rename/homes";
 import { basenameOrPath, compactPath, expandHome } from "./history/pathUtils";
 import { t } from "./i18n";
 import { deliverNoteToSession } from "./notes/noteDelivery";
+import {
+  buildTerminalSelectionText,
+  editorSelectionParts,
+  formatEditorSelection,
+  resolveEditorFromArg,
+  sendEditorSelectionToSession,
+  sendTerminalSelectionToSession,
+  terminalProjectPath
+} from "./session/selectionDelivery";
+import { readTerminalText } from "./terminal/terminalInput";
 import { registerLocalizedUiRefreshTargets, refreshAllLocalizedUi } from "./i18n/refresh";
 import { truncateText } from "./util/dialogText";
 import { agentIconPath } from "./icons/agentIcons";
@@ -1053,6 +1063,17 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       }
       await deliverNoteToSession(record, notesStore.absolutePath(record), context);
     }),
+    vscode.commands.registerCommand("agentResume.sendSelectionToSession", (arg?: unknown) =>
+      sendEditorSelectionToSession(context, arg)
+    ),
+    vscode.commands.registerCommand(
+      "agentResume.sendTerminalSelectionToSession",
+      (terminalArg?: unknown) =>
+        sendTerminalSelectionToSession(context, asTerminal(terminalArg))
+    ),
+    vscode.commands.registerCommand("agentResume.newAgentHere", (arg?: unknown) =>
+      newAgentHere(context, tree, acpTree, acpChatManager, arg)
+    ),
     vscode.workspace.onDidSaveTextDocument((document) => {
       if (document.uri.scheme !== "file" || !notesStore) {
         return;
@@ -1746,6 +1767,107 @@ async function newSessionFromEditor(
   }
 
   openNewSessionTerminal(provider, projectPath, context);
+}
+
+async function newAgentHere(
+  context: vscode.ExtensionContext,
+  tree: SessionTreeProvider | undefined,
+  acpTree: AcpChatTreeProvider,
+  acpChatManager: AcpChatManager,
+  arg?: unknown
+): Promise<void> {
+  const terminalArg = asTerminal(arg);
+  const editor = terminalArg ? undefined : resolveEditorFromArg(arg);
+  const terminal = terminalArg ?? (editor ? undefined : vscode.window.activeTerminal);
+  const editorParts = editor ? editorSelectionParts(editor) : undefined;
+  const terminalText =
+    !editorParts && terminal ? (await readTerminalText(terminal))?.trim() : undefined;
+
+  const target = await pickNewSessionTarget(context.extensionUri);
+  if (!target) {
+    return;
+  }
+
+  const projectPath = await resolveProjectForNewAgent(terminal);
+  if (!projectPath) {
+    return;
+  }
+
+  const initialText = editorParts
+    ? formatEditorSelection(editorParts, projectPath)
+    : terminalText && terminal
+      ? buildTerminalSelectionText(terminal.name, terminalText)
+      : undefined;
+
+  if (target === "acp") {
+    const provider = await pickAcpAgentProvider(context.extensionUri);
+    if (!provider) {
+      return;
+    }
+    const record = await createAcpChatSession(projectPath, provider);
+    acpChatManager.open(record);
+    if (initialText) {
+      await acpChatManager.insertDraft(record.id, initialText);
+    }
+    await refreshAcpChats(acpTree, false);
+    tree?.refresh();
+    gtdTree?.refresh();
+    return;
+  }
+
+  if (target === "codexApp") {
+    if (initialText) {
+      await vscode.env.clipboard.writeText(initialText);
+      vscode.window.showInformationMessage(t("notification.selectionCopiedForNewAgent"));
+    }
+    openCodexAppProject(projectPath);
+    return;
+  }
+
+  if (target === "ghostty") {
+    if (initialText) {
+      await vscode.env.clipboard.writeText(initialText);
+      vscode.window.showInformationMessage(t("notification.selectionCopiedForNewAgent"));
+    }
+    await openProjectInGhostty(projectPath);
+    return;
+  }
+
+  openNewSessionTerminal(target, projectPath, context, initialText);
+}
+
+function asTerminal(value: unknown): vscode.Terminal | undefined {
+  if (!value || typeof value !== "object") {
+    return undefined;
+  }
+  const candidate = value as Partial<vscode.Terminal>;
+  return typeof candidate.name === "string" && typeof candidate.sendText === "function"
+    ? (candidate as vscode.Terminal)
+    : undefined;
+}
+
+async function resolveProjectForNewAgent(
+  terminal?: vscode.Terminal
+): Promise<string | undefined> {
+  const cwd = terminal ? terminalProjectPath(terminal) : undefined;
+  if (cwd) {
+    return cwd;
+  }
+
+  const editor = vscode.window.activeTextEditor;
+  if (editor) {
+    const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
+    if (folder) {
+      return folder.uri.fsPath;
+    }
+  }
+
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (folder) {
+    return folder.uri.fsPath;
+  }
+
+  return pickWorkspaceProject();
 }
 
 async function resolveProjectForNewSession(): Promise<string | undefined> {

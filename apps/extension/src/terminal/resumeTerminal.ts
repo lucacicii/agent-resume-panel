@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { AgentProvider, AgentSession } from "../history";
+import { insertTerminalText } from "./terminalInput";
 import { t } from "../i18n";
 import { openClaudeCodePanelResumeFlow, shouldResumeClaudeInPanel } from "./claudeCodePanel";
 import {
@@ -14,6 +15,7 @@ import {
   ensureNewSessionInHerdr,
   launchCommandInHerdr,
   openHerdrResume,
+  prefillHerdrTerminal,
   shouldAutoResumeInHerdr
 } from "./herdrTerminal";
 
@@ -84,7 +86,8 @@ export interface ResumeTerminalNoteTarget {
   label: string;
   provider: string;
   projectPath: string;
-  insertText(text: string): boolean;
+  terminal: vscode.Terminal;
+  insertText(text: string): Promise<boolean>;
 }
 
 export function listResumeTerminalNoteTargets(): ResumeTerminalNoteTarget[] {
@@ -98,13 +101,8 @@ export function listResumeTerminalNoteTargets(): ResumeTerminalNoteTarget[] {
       label: terminal.name,
       provider: session.provider,
       projectPath: session.projectPath ?? "",
-      insertText: (text: string) => {
-        if (terminal.exitStatus !== undefined) {
-          return false;
-        }
-        terminal.sendText(text, false);
-        return true;
-      }
+      terminal,
+      insertText: (text: string) => insertTerminalText(terminal, text)
     });
   }
   return targets;
@@ -115,8 +113,16 @@ export function openCodexAppResumeTerminal(session: AgentSession, context?: vsco
   void openCodexAppSession(session);
 }
 
-export function openNewSessionTerminal(provider: AgentProvider, projectPath: string, context?: vscode.ExtensionContext): void {
+export function openNewSessionTerminal(
+  provider: AgentProvider,
+  projectPath: string,
+  context?: vscode.ExtensionContext,
+  initialText?: string
+): void {
   if (provider === "alma") {
+    if (initialText) {
+      void copySelectionForNewAgent(initialText);
+    }
     void openNewAlmaSession(projectPath);
     return;
   }
@@ -130,22 +136,37 @@ export function openNewSessionTerminal(provider: AgentProvider, projectPath: str
           name: `${provider}-new`,
           labels: projectPath ? { workspace: projectPath } : undefined
         });
-        if (launched) {
+        if (launched.launched) {
+          if (initialText) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 1200));
+            const inserted = launched.prefillAddress
+              ? await prefillHerdrTerminal(launched.prefillAddress, initialText)
+              : false;
+            if (!inserted) {
+              await copySelectionForNewAgent(initialText);
+            }
+          }
           return;
         }
       }
     } catch (error) {
       console.error("[agent-resume-panel] Failed to launch new session in Herdr, falling back:", error);
     }
-    openFallbackNewSessionTerminal(provider, projectPath, command, context);
+    openFallbackNewSessionTerminal(provider, projectPath, command, context, initialText);
   })();
+}
+
+async function copySelectionForNewAgent(text: string): Promise<void> {
+  await vscode.env.clipboard.writeText(text);
+  vscode.window.showInformationMessage(t("notification.selectionCopiedForNewAgent"));
 }
 
 function openFallbackNewSessionTerminal(
   provider: AgentProvider,
   projectPath: string,
   command: string,
-  context?: vscode.ExtensionContext
+  context?: vscode.ExtensionContext,
+  initialText?: string
 ): void {
   void showImageSupportHint(context);
 
@@ -158,6 +179,12 @@ function openFallbackNewSessionTerminal(
 
   terminal.show();
   terminal.sendText(command, true);
+  if (initialText) {
+    void (async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+      await insertTerminalText(terminal, initialText);
+    })();
+  }
 }
 
 function terminalLocation(): vscode.TerminalOptions["location"] {

@@ -633,14 +633,23 @@ export class AcpChatPanel {
     };
   }
 
-  insertNoteReference(rawText: string): boolean {
+  async insertNoteReference(rawText: string): Promise<boolean> {
     const text = rawText.trim();
     if (!text || this.disposed) {
       return false;
     }
     this.panel.reveal();
-    this.post({ type: "insertDraft", text });
-    return true;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        if (await this.post({ type: "insertDraft", text })) {
+          return true;
+        }
+      } catch {
+        // The panel may be disposed between the check and the post.
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 120));
+    }
+    return false;
   }
 
   private async sendInitialPromptIfNeeded(): Promise<void> {
@@ -1076,8 +1085,8 @@ export class AcpChatPanel {
     return `ACP ${providerLabel}${mode}: ${truncate(this.record.title, 28)}`;
   }
 
-  private post(payload: unknown): void {
-    void this.panel.webview.postMessage(payload);
+  private post(payload: unknown): Thenable<boolean> {
+    return this.panel.webview.postMessage(payload);
   }
 
   private renderHtml(): string {

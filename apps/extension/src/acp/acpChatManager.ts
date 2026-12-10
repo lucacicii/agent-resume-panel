@@ -10,7 +10,7 @@ export interface AcpNoteTarget {
   label: string;
   provider: string;
   projectPath: string;
-  insertText(text: string): boolean;
+  insertText(text: string): Promise<boolean>;
 }
 
 export function listOpenAcpChatNoteTargets(): AcpNoteTarget[] {
@@ -67,6 +67,11 @@ export class AcpChatManager {
 
   hasPanel(id: string): boolean {
     return this.panels.has(id);
+  }
+
+  insertDraft(id: string, text: string): Promise<boolean> {
+    const panel = this.panels.get(id);
+    return panel ? panel.insertNoteReference(text) : Promise.resolve(false);
   }
 
   listNoteTargets(): AcpNoteTarget[] {
