@@ -1955,6 +1955,26 @@
         updateComposerChrome(lastInit);
         renderEmptyState();
         break;
+      case "insertDraft": {
+        const text = typeof message.text === "string" ? message.text : "";
+        if (!text) {
+          break;
+        }
+        const start = input.selectionStart ?? input.value.length;
+        const end = input.selectionEnd ?? start;
+        const before = input.value.slice(0, start);
+        const after = input.value.slice(end);
+        const prefix = before && !/\s$/.test(before) ? " " : "";
+        const suffix = after && !/^\s/.test(after) ? " " : "";
+        input.value = `${before}${prefix}${text}${suffix}${after}`;
+        const caret = before.length + prefix.length + text.length;
+        input.focus();
+        input.setSelectionRange(caret, caret);
+        if (lastInit?.chatId) {
+          vscode.setState({ chatId: lastInit.chatId, draft: input.value });
+        }
+        break;
+      }
       case "usage":
         if (lastInit) {
           lastInit.usage = message.usage;

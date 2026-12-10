@@ -61,7 +61,7 @@ Example prompts you can try right after enabling Local MCP:
 
 Pair **Agent Resume Panel** with **[Herdr Core Bridge](https://github.com/lucacicii/herdr-bridge)** ([Marketplace](https://marketplace.visualstudio.com/items?itemName=lucacicii.herdr-core-bridge) · [Open VSX](https://open-vsx.org/extension/lucacicii/herdr-core-bridge)) to connect **session history, GTD & knowledge** with **live `herdr-core` (`hc`) terminals, SSH machines & Herdr Spaces**:
 
-- **Live Status Badges & Seamless Resume**: View live Herdr states (`working` / `needs you` / `done` / `idle`) in Agent Resume Panel, auto-resume Herdr-tracked sessions through Herdr Core Bridge, send handoffs or note `@path` references to live terminals, and sync project aliases to Herdr Space names.
+- **Live Status Badges & Seamless Resume**: View live Herdr states (`working` / `needs you` / `done` / `idle`) in Agent Resume Panel, auto-resume Herdr-tracked sessions through Herdr Core Bridge, insert note `@path` references into any open agent session's input (ACP chat or VS Code terminal; press Enter to send), and sync project aliases to Herdr Space names.
 - **Readable Dynamic Session Titles**: Herdr Core Bridge displays matched Agent Resume Panel session titles across sidebar views, Native terminal tabs, and XTerm Webview panels — updating dynamically on `/new`, `/clear`, or auto-rename.
 - **One-Click Context Actions**: Right-click any terminal in Herdr Bridge to **Preview**, **Open Note**, or **Set GTD Status** directly in Agent Resume Panel.
 - **Manual Link / Unlink & Reveal**: Bind, unbind, or reveal linked terminals and sessions from either extension with conflict protection (**Link Herdr Terminal…** / **Unlink Herdr Terminal** / **Reveal in Herdr**).

@@ -619,6 +619,30 @@ export class AcpChatPanel {
     });
   }
 
+  get noteDeliveryInfo(): {
+    id: string;
+    title: string;
+    provider: string;
+    projectPath: string;
+  } {
+    return {
+      id: this.record.id,
+      title: this.record.title,
+      provider: this.record.provider,
+      projectPath: this.record.projectPath
+    };
+  }
+
+  insertNoteReference(rawText: string): boolean {
+    const text = rawText.trim();
+    if (!text || this.disposed) {
+      return false;
+    }
+    this.panel.reveal();
+    this.post({ type: "insertDraft", text });
+    return true;
+  }
+
   private async sendInitialPromptIfNeeded(): Promise<void> {
     if (!this.initialPrompt || this.initialPromptSent || this.isRunning || this.isConnecting) {
       return;

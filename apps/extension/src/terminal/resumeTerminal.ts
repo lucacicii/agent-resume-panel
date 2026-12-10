@@ -20,6 +20,7 @@ import {
 export { buildNewSessionCommand, buildResumeCommand };
 
 const resumeTerminals = new Map<string, vscode.Terminal>();
+const resumeTerminalSessions = new Map<vscode.Terminal, AgentSession>();
 let closeTerminalListener: vscode.Disposable | undefined;
 
 export function openSessionResume(session: AgentSession, context?: vscode.ExtensionContext): void {
@@ -73,8 +74,40 @@ export function openResumeTerminal(session: AgentSession, context?: vscode.Exten
   });
 
   resumeTerminals.set(terminalKey, terminal);
+  resumeTerminalSessions.set(terminal, session);
   terminal.show();
   terminal.sendText(buildResumeCommand(session), true);
+}
+
+export interface ResumeTerminalNoteTarget {
+  id: string;
+  label: string;
+  provider: string;
+  projectPath: string;
+  insertText(text: string): boolean;
+}
+
+export function listResumeTerminalNoteTargets(): ResumeTerminalNoteTarget[] {
+  const targets: ResumeTerminalNoteTarget[] = [];
+  for (const [terminal, session] of resumeTerminalSessions) {
+    if (terminal.exitStatus !== undefined) {
+      continue;
+    }
+    targets.push({
+      id: `terminal:${session.provider}:${session.id}`,
+      label: terminal.name,
+      provider: session.provider,
+      projectPath: session.projectPath ?? "",
+      insertText: (text: string) => {
+        if (terminal.exitStatus !== undefined) {
+          return false;
+        }
+        terminal.sendText(text, false);
+        return true;
+      }
+    });
+  }
+  return targets;
 }
 
 export function openCodexAppResumeTerminal(session: AgentSession, context?: vscode.ExtensionContext): void {
@@ -145,6 +178,7 @@ function ensureCloseTerminalListener(): void {
   }
 
   closeTerminalListener = vscode.window.onDidCloseTerminal((closedTerminal) => {
+    resumeTerminalSessions.delete(closedTerminal);
     for (const [key, terminal] of resumeTerminals) {
       if (terminal === closedTerminal) {
         resumeTerminals.delete(key);

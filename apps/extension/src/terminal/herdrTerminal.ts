@@ -713,47 +713,72 @@ export async function launchCommandInHerdr(options: {
   return true;
 }
 
-export async function sendTextToActiveHerdrTerminal(text: string): Promise<boolean> {
+function findHerdrVsCodeTerminal(address: string): vscode.Terminal | undefined {
+  const suffix = ` (${address})`;
+  const matches = vscode.window.terminals.filter((terminal) => {
+    if (!terminal.name.startsWith("Herdr: ")) {
+      return false;
+    }
+    return terminal.name === `Herdr: ${address}` || terminal.name.endsWith(suffix);
+  });
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+export interface HerdrTerminalNoteTarget {
+  id: string;
+  label: string;
+  provider: string;
+  projectPath: string;
+  prefill: boolean;
+  insertText(text: string): Promise<boolean>;
+}
+
+export function listHerdrTerminalNoteTargets(): HerdrTerminalNoteTarget[] {
   const tracker = activeTracker;
   if (!tracker || !tracker.isDaemonAvailable()) {
-    vscode.window.showWarningMessage(t("warning.herdrDaemonOffline"));
-    return false;
+    return [];
   }
-
-  const bridgeApi = tracker.getBridgeApi();
-  if (bridgeApi) {
-    const sent = await bridgeApi.sendTextToActive(text);
-    if (sent) {
-      return true;
-    }
-  }
-
-  const list = await tracker.client.listTerminals(false);
-  const live = list.terminals ?? [];
-  if (live.length === 0) {
-    vscode.window.showInformationMessage(t("warning.herdrNoLiveTerminal"));
-    return false;
-  }
-
-  const target =
-    live.length === 1
-      ? live[0]
-      : await vscode.window
-          .showQuickPick(
-            live.map((term) => ({
-              label: term.name?.trim() || term.title?.trim() || term.address,
-              description: `${term.address} · ${term.status?.state ?? term.state}`,
-              detail: term.cwd,
-              term
-            })),
-            { placeHolder: t("quickpick.selectHerdrTerminalToSend") }
-          )
-          .then((picked) => picked?.term);
-
-  if (!target) {
-    return false;
-  }
-
-  await tracker.client.call("terminal.send", { terminal: target.address, text, force: false });
-  return true;
+  return tracker
+    .getTerminals()
+    .filter((term) => term.state === "live")
+    .map((term) => {
+      const label = term.name?.trim() || term.title?.trim() || term.address;
+      const provider = term.status?.app?.trim() || term.foreground?.name?.trim() || "herdr";
+      const attached =
+        attachedTerminals.get(term.address) ?? findHerdrVsCodeTerminal(term.address);
+      if (attached) {
+        return {
+          id: `herdr:${term.address}`,
+          label,
+          provider,
+          projectPath: term.cwd,
+          prefill: true,
+          insertText: async (text: string) => {
+            attached.sendText(text, false);
+            return true;
+          }
+        };
+      }
+      return {
+        id: `herdr:${term.address}`,
+        label,
+        provider,
+        projectPath: term.cwd,
+        prefill: false,
+        insertText: async (text: string) => {
+          try {
+            await tracker.client.call("terminal.send", {
+              terminal: term.address,
+              text,
+              force: false
+            });
+            return true;
+          } catch {
+            return false;
+          }
+        }
+      };
+    });
 }
+
+

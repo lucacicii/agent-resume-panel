@@ -130,7 +130,7 @@ The extension stores its local data under **`~/.agent-resume-panel`**:
 
 When both extensions are installed, they automatically connect via an in-editor extension API:
 
-- **Live Status Badges & Seamless Resume**: Agent Resume Panel displays live Herdr status badges in its tree views, auto-resumes Herdr-tracked sessions through Herdr Core Bridge, delivers handoffs and note `@path` references to Herdr terminals, and syncs project aliases to Herdr Space names.
+- **Live Status Badges & Seamless Resume**: Agent Resume Panel displays live Herdr status badges in its tree views, auto-resumes Herdr-tracked sessions through Herdr Core Bridge, delivers handoffs and inserts note `@path` references into any open agent session's input (ACP chat or VS Code terminal; press Enter to send), and syncs project aliases to Herdr Space names.
 - **Readable Dynamic Session Titles**: Herdr Core Bridge displays matched session titles from Agent Resume Panel across sidebar views, Native terminal tabs, and Webview panels — updating dynamically on `/new`, `/clear`, or auto-rename.
 - **One-Click Context Actions**: Right-click any terminal in Herdr Core Bridge to **Preview**, **Open Note**, or **Set GTD Status** directly in Agent Resume Panel.
 - **Manual Link / Unlink & Reveal**: Link, unlink, or jump between terminals and sessions from either extension with conflict protection (**Link Herdr Terminal…** / **Unlink Herdr Terminal** / **Reveal in Herdr** in Agent Resume Panel, or **Link Terminal to Agent Resume Session...** in Herdr Core Bridge).

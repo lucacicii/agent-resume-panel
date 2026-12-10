@@ -38,6 +38,7 @@ import { renameSession } from "./history/rename";
 import { loadRenameHomes } from "./history/rename/homes";
 import { basenameOrPath, compactPath, expandHome } from "./history/pathUtils";
 import { t } from "./i18n";
+import { deliverNoteToSession } from "./notes/noteDelivery";
 import { registerLocalizedUiRefreshTargets, refreshAllLocalizedUi } from "./i18n/refresh";
 import { truncateText } from "./util/dialogText";
 import { agentIconPath } from "./icons/agentIcons";
@@ -63,7 +64,6 @@ import {
   restoreBuiltInHerdrTerminals,
   revealHerdrTerminal,
   revealHerdrTerminalByAddress,
-  sendTextToActiveHerdrTerminal,
   setHerdrExtensionContext,
   setHerdrSessionTracker,
   setHerdrTerminalWorkspaceState,
@@ -1051,15 +1051,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       if (!record) {
         return;
       }
-      const absPath = notesStore.absolutePath(record);
-      const workspaceFolder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(absPath));
-      const formatted = workspaceFolder
-        ? path.relative(workspaceFolder.uri.fsPath, absPath)
-        : absPath;
-      const sent = await sendTextToActiveHerdrTerminal(`@${formatted} `);
-      if (sent) {
-        vscode.window.showInformationMessage(t("notification.noteSentToHerdr", record.filename));
-      }
+      await deliverNoteToSession(record, notesStore.absolutePath(record), context);
     }),
     vscode.workspace.onDidSaveTextDocument((document) => {
       if (document.uri.scheme !== "file" || !notesStore) {

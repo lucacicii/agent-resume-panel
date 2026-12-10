@@ -1224,7 +1224,7 @@
       },
       {
         "command": "agentResume.sendNoteToHerdr",
-        "title": "Send Note (@path) to Herdr",
+        "title": "Insert Note Reference (@path) into Session",
         "category": "Agent Resume"
       },
       {

@@ -2213,7 +2213,7 @@
       {
         id: "sendNoteToHerdr",
         icon: "terminal",
-        label: uiStrings.sendNoteToHerdr || "Send Note (@path) to Herdr",
+        label: uiStrings.sendNoteToHerdr || "Insert Note Reference (@path) into Session",
         onSelect: () => vscode.postMessage({ type: "noteAction", action: "sendNoteToHerdr", noteId: note.noteId })
       },
       {
