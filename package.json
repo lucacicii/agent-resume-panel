@@ -17,6 +17,8 @@
     "compile": "pnpm run build:core && pnpm run build:mcp && pnpm run build:acp-host && pnpm --filter agent-resume-panel run compile",
     "watch": "pnpm --filter agent-resume-panel run watch",
     "package": "pnpm --filter agent-resume-panel run package",
+    "release:notes": "node scripts/release-notes.mjs --lang en",
+    "release:sync-notes": "node scripts/sync-release-notes.mjs",
     "install:local": "pnpm run compile && pnpm --filter agent-resume-panel run package && node apps/extension/scripts/install-local.mjs --editors=code --require-all",
     "install:local-antigravity": "pnpm run compile && pnpm --filter agent-resume-panel run package && node apps/extension/scripts/install-local.mjs --editors=antigravity-ide --require-all",
     "build:openvsx": "pnpm --filter agent-resume-panel run build:openvsx",
