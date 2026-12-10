@@ -625,17 +625,6 @@
           "maximum": 1440,
           "description": "Minutes a session must stay inactive before background auto-rename generates its title. Only sessions inactive for less than 24 hours are renamed."
         },
-        "agentResume.notifications.delivery": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "vscode",
-            "system",
-            "both"
-          ],
-          "default": "auto",
-          "description": "How session notifications are delivered: auto (VS Code toasts while the window is focused, native system notifications otherwise), vscode, system, or both."
-        },
         "agentResume.projectMenu.mainActions": {
           "type": "array",
           "items": {

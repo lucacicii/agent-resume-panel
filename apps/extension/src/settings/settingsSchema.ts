@@ -467,27 +467,6 @@ export function getSettingSections(): SettingSection[] {
       ]
     },
     {
-      id: "notifications",
-      title: t("settings.sectionNotificationsTitle"),
-      description: t("settings.sectionNotificationsDescription"),
-      fields: [
-        {
-          key: "notifications.delivery",
-          label: t("settings.fieldNotificationDeliveryLabel"),
-          description: t("settings.fieldNotificationDeliveryDescription"),
-          type: "enum",
-          default: "auto",
-          enum: ["auto", "vscode", "system", "both"],
-          enumLabels: {
-            auto: t("settings.enum.notificationDeliveryAuto"),
-            vscode: t("settings.enum.notificationDeliveryVscode"),
-            system: t("settings.enum.notificationDeliverySystem"),
-            both: t("settings.enum.notificationDeliveryBoth")
-          }
-        }
-      ]
-    },
-    {
       id: "acp",
       title: t("settings.sectionAcpTitle"),
       description: t("settings.sectionAcpDescription"),
