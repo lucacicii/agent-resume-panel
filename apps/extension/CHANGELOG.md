@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.40.5]
+
 #### 修复
 
 - **二级菜单不再压住一级菜单**：侧边栏较窄时，弹出的二级菜单（如「更多」「新建会话」）原先会盖在一级菜单上。现在优先展开到一级菜单左侧；两侧都放不下时把二级菜单收窄到可用宽度（文字自动省略），一级菜单保持原位。
@@ -963,6 +965,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.40.5]
 
 #### Fixed
 
