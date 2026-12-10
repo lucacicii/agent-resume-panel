@@ -567,6 +567,25 @@
           "default": "codex",
           "description": "Agent provider (CLI or ACP Chat) started by the editor title bar New Session button."
         },
+        "agentResume.claudeResumeMode": {
+          "type": "string",
+          "enum": [
+            "terminal",
+            "panel"
+          ],
+          "default": "panel",
+          "description": "How Claude sessions resume from a click or Open Folder and Resume. panel opens the Claude Code VS Code extension; terminal uses the integrated terminal CLI (claude --resume)."
+        },
+        "agentResume.codexResumeMode": {
+          "type": "string",
+          "enum": [
+            "terminal",
+            "panel",
+            "app"
+          ],
+          "default": "terminal",
+          "description": "How Codex sessions resume from a click or Open Folder and Resume. terminal uses the integrated terminal CLI; panel uses the Codex VS Code extension (experimental); app uses Codex App."
+        },
         "agentResume.codexIdePanelResume.enabled": {
           "type": "boolean",
           "default": true,

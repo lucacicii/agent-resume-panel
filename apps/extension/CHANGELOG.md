@@ -8,6 +8,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [未发布]
+
+#### 修复
+
+- **恢复「Claude Code 恢复方式」与「Codex 恢复方式」**：重新提供 `agentResume.claudeResumeMode`（`panel` 默认 / `terminal`）与 `agentResume.codexResumeMode`（`terminal` 默认 / `panel` / `app`），点击会话、搜索、管理器与「打开文件夹并恢复」重新按设置选择 Claude Code 扩展面板、Codex IDE 面板、Codex App 或终端；终端仍由 `agentResume.terminalLocation` 决定位置。
+- **Codex `panel` 模式不再触发 `codex://` 深链**：面板恢复只通过 `vscode://openai.chatgpt/local/{threadId}` 交给 Codex 扩展（首次会弹出一次 URI 授权确认）；`codex://threads/{id}` 与 `openai-codex://route/...` 属于桌面 App，未安装 Codex App 时不再弹出“没有对应的应用”。
+
 ### [2.40.2]
 
 #### 变更
@@ -936,6 +943,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [Unreleased]
+
+#### Fixed
+
+- **Restored the Claude Code / Codex resume mode settings**: `agentResume.claudeResumeMode` (`panel` by default, or `terminal`) and `agentResume.codexResumeMode` (`terminal` by default, `panel`, or `app`) are available again. Clicking a session, search, the manager, and Open Folder and Resume honor them again to pick the Claude Code extension panel, the Codex IDE panel, the Codex app, or a terminal; the terminal position still comes from `agentResume.terminalLocation`.
+- **Codex `panel` mode no longer fires `codex://` deep links**: panel resume goes only through `vscode://openai.chatgpt/local/{threadId}` into the Codex extension (one URI-consent prompt on first use); `codex://threads/{id}` and `openai-codex://route/...` belong to the desktop app, so macOS no longer reports "no application set to open the URL" when the Codex app is absent.
 
 ### [2.40.2]
 

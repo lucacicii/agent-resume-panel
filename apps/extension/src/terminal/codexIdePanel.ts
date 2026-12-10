@@ -11,17 +11,23 @@ import { storePendingResume } from "./pendingResume";
 const CODEX_IDE_PANEL_IMPLEMENTATION_VERSION = 1;
 
 const CODEX_IDE_PANEL_IMPLEMENTATION_NOTE =
-  "v1: codex://threads/{id}, openai-codex://route/local/{id}, and {editorScheme}://openai.chatgpt/local/{id}";
+  "v2: {editorScheme}://openai.chatgpt/local/{id} only; codex:// deep links belong to the desktop app (resume mode \"app\")";
 
 const CODEX_EXTENSION_IDS = ["openai.chatgpt", "OpenAI.chatgpt"];
 const CODEX_OPEN_SIDEBAR_COMMAND = "chatgpt.openSidebar";
-const CODEX_ROUTE_SCHEME = "openai-codex";
-const CODEX_ROUTE_AUTHORITY = "route";
 const CODEX_LOCAL_ROUTE_PREFIX = "/local";
 
 const WARNING_STATE_KEY = "agentResume.codexIdePanelWarningShown";
 
+type CodexResumeMode = "terminal" | "panel" | "app";
+
 type CodexIdePanelResumeResult = "opened" | "needsFolderOpen" | "disabled" | "unsupported";
+
+export function getCodexResumeMode(): CodexResumeMode {
+  return vscode.workspace
+    .getConfiguration("agentResume")
+    .get<CodexResumeMode>("codexResumeMode", "terminal");
+}
 
 function isCodexIdePanelResumeEnabled(): boolean {
   return vscode.workspace
@@ -38,6 +44,14 @@ function isCodexIdePanelImplementationCompatible(): boolean {
     );
 
   return expected === CODEX_IDE_PANEL_IMPLEMENTATION_VERSION;
+}
+
+export function shouldResumeCodexInIdePanel(): boolean {
+  return (
+    getCodexResumeMode() === "panel" &&
+    isCodexIdePanelResumeEnabled() &&
+    isCodexIdePanelImplementationCompatible()
+  );
 }
 
 export function isCodexIdePanelResumeAvailable(): boolean {
@@ -157,30 +171,13 @@ async function invokeCodexIdePanelOpen(sessionId: string, extensionId: string): 
     // Sidebar may already be visible; continue with route open attempts.
   }
 
-  const chatGptAppUri = vscode.Uri.parse(`codex://threads/${encodeURIComponent(sessionId)}`);
-  if (await tryOpenExternal(chatGptAppUri)) {
-    return true;
-  }
-
-  const routeUri = buildCodexRouteUri(sessionId);
-  if (await tryOpenUri(routeUri)) {
-    return true;
-  }
-
+  // Panel resume must stay inside the editor. The editor-scheme URI reaches the
+  // Codex extension's UriHandler (`vscode.open` → handleUri → webview route
+  // /local/{id}, which attaches and resumes the thread). `codex://threads/{id}`
+  // and `openai-codex://route/local/{id}` are resolved by the OS instead: with no
+  // Codex desktop app installed, macOS reports "no application set to open the URL".
   const handlerUri = buildCodexExtensionHandlerUri(sessionId, extensionId);
-  if (await tryOpenUri(handlerUri)) {
-    return true;
-  }
-
-  return false;
-}
-
-function buildCodexRouteUri(sessionId: string): vscode.Uri {
-  return vscode.Uri.from({
-    scheme: CODEX_ROUTE_SCHEME,
-    authority: CODEX_ROUTE_AUTHORITY,
-    path: `${CODEX_LOCAL_ROUTE_PREFIX}/${sessionId}`
-  });
+  return tryOpenUri(handlerUri);
 }
 
 function buildCodexExtensionHandlerUri(sessionId: string, extensionId: string): vscode.Uri {
@@ -194,14 +191,6 @@ async function tryOpenUri(uri: vscode.Uri): Promise<boolean> {
   try {
     await vscode.commands.executeCommand("vscode.open", uri);
     return true;
-  } catch {
-    return false;
-  }
-}
-
-async function tryOpenExternal(uri: vscode.Uri): Promise<boolean> {
-  try {
-    return await vscode.env.openExternal(uri);
   } catch {
     return false;
   }
