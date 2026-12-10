@@ -8,6 +8,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [2.40.2]
+
+#### 变更
+
+- **恢复会话统一在终端打开**：移除「Claude Code 恢复方式」`agentResume.claudeResumeMode` 与「Codex 恢复方式」`agentResume.codexResumeMode`。任何 agent 的会话恢复都直接打开终端，不再按 agent 选择 ACP 面板或应用；终端打开位置统一由「终端打开位置」`agentResume.terminalLocation`（默认 `editorBeside`，可选 `panel`）决定。
+- 在 ACP 面板中打开 Claude Code / Codex 会话的独立命令保持不变。
+
 ### [2.40.1]
 
 #### 变更
@@ -929,6 +936,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 - 更新 README 与扩展描述，涵盖搜索、重命名、预览功能。
 
 ## English
+
+### [2.40.2]
+
+#### Changed
+
+- **Sessions always resume in a terminal**: Removed the per-agent resume mode settings `agentResume.claudeResumeMode` and `agentResume.codexResumeMode`. Resuming any session now opens a terminal instead of choosing between the ACP panel, the Codex app, or a terminal per agent; where the terminal opens is governed by `agentResume.terminalLocation` (`editorBeside` by default, or `panel`).
+- The separate commands that open Claude Code / Codex sessions in the ACP panel are unchanged.
 
 ### [2.40.1]
 
