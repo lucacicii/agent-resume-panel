@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 修复
+
+- **二级菜单不再压住一级菜单**：侧边栏较窄时，弹出的二级菜单（如「更多」「新建会话」）原先会盖在一级菜单上。现在优先展开到一级菜单左侧；两侧都放不下时把二级菜单收窄到可用宽度（文字自动省略），一级菜单保持原位。
+
 ### [2.40.4]
 
 #### 新增
@@ -959,6 +963,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Fixed
+
+- **Submenus no longer overlap their parent menu**: in a narrow sidebar, pop-up submenus (Show More, New Session) used to be drawn on top of the menu they came from. Submenus now open to the left of the parent menu when the right side is full; when neither side fits, the submenu narrows to the available width (labels ellipsize) and the parent menu stays put.
 
 ### [2.40.4]
 

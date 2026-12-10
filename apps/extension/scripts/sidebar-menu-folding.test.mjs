@@ -101,7 +101,7 @@ function createFakeElement(tagName, id = "") {
       }
     },
     getBoundingClientRect() {
-      return { left: 20, top: 20, right: 200, bottom: 44, width: 180, height: 24 };
+      return this._rect || { left: 20, top: 20, right: 200, bottom: 44, width: 180, height: 24 };
     },
     contains(node) {
       if (node === this) return true;
@@ -210,6 +210,7 @@ function createSidebarHarness() {
   return {
     elements,
     postedMessages,
+    window: windowObj,
     sendState(state) {
       windowObj.dispatchMessage({ type: "state", ...state });
     }
@@ -1140,6 +1141,116 @@ function menuButtonLabels(menuEl) {
     curProjRow.querySelectorAll(".row-action-btn").map((btn) => btn.dataset.tooltip),
     ["Open Folder", "New Codex Session", "New Claude Session", "New ACP Chat", "More actions"]
   );
+}
+
+// 11. A submenu opens beside its parent menu, never on top of it: in a panel too
+// narrow for either side the submenu narrows to fit and the parent never moves
+// (moving the anchor makes the pointer leave and re-enter it, so both flicker).
+{
+  const h = createSidebarHarness();
+  const menu = h.elements.get("context-menu");
+  const submenu = h.elements.get("context-submenu");
+  h.window.innerWidth = 418;
+  h.window.innerHeight = 800;
+  menu._rect = { left: 125, top: 60, right: 313, bottom: 340, width: 188, height: 280 };
+  submenu._rect = { left: 0, top: 0, right: 170, bottom: 250, width: 170, height: 250 };
+  h.sendState(
+    makeState({
+      projects: [
+        {
+          key: "p1",
+          projectPath: "/tmp/p1",
+          displayName: "p1",
+          sessionCount: 1,
+          favorited: false,
+          hasNote: false,
+          tooltip: "",
+          sortMode: "updatedDesc",
+          expanded: false,
+          sessions: [],
+          remaining: 0
+        }
+      ]
+    })
+  );
+  const projectRow = h.elements.get("tree-root").querySelectorAll(".project-row")[0];
+  projectRow.dispatchEvent("contextmenu", { clientX: 125, clientY: 60 });
+
+  const items = menuButtonLabels(menu);
+  items.forEach((item, index) => {
+    const top = 64 + index * 24;
+    item.el._rect = { left: 125, top, right: 313, bottom: top + 22, width: 188, height: 22 };
+  });
+  const showMoreEntry = items.find((i) => i.label === "Show More");
+  showMoreEntry.el.dispatchEvent("mouseenter");
+
+  const parentLeft = parseFloat(menu.style.left);
+  const subLeft = parseFloat(submenu.style.left);
+  const subWidth = parseFloat(submenu.style.maxWidth);
+  assert.equal(parentLeft, 125, "parent menu never moves in a narrow panel");
+  assert.equal(subWidth, 119, "submenu narrows to the roomier side");
+  assert.equal(submenu.style.minWidth, "119px", "narrowed submenu keeps its measured width");
+  assert.equal(subLeft, 4, "narrowed submenu opens to the left of the parent menu");
+  assert.ok(
+    subLeft + subWidth <= parentLeft - 2,
+    `submenu (${subLeft}..${subLeft + subWidth}) must not cover the parent menu (${parentLeft}..${parentLeft + 188})`
+  );
+  assert.ok(subLeft + subWidth <= h.window.innerWidth - 4, "submenu stays inside the viewport");
+
+  // Hovering a plain item hides the submenu, and re-hovering the parent entry
+  // reproduces the same geometry: no drift, no pointer-leave oscillation.
+  items.find((i) => i.label === "Open Folder").el.dispatchEvent("mouseenter");
+  assert.ok(submenu.classList.contains("hidden"), "submenu is hidden when a plain item is hovered");
+  assert.equal(parseFloat(menu.style.left), 125, "parent menu stays put once the submenu closes");
+  showMoreEntry.el.dispatchEvent("mouseenter");
+  assert.equal(parseFloat(submenu.style.left), subLeft, "submenu reopens at the same place");
+  assert.equal(parseFloat(submenu.style.maxWidth), subWidth, "submenu reopens at the same width");
+  assert.equal(parseFloat(menu.style.left), 125, "parent menu stays put across submenu opens");
+}
+
+// 12. Wide panel: the submenu flips to the left of the parent menu instead of
+// dragging the parent menu around.
+{
+  const h = createSidebarHarness();
+  const menu = h.elements.get("context-menu");
+  const submenu = h.elements.get("context-submenu");
+  h.window.innerWidth = 600;
+  h.window.innerHeight = 800;
+  menu._rect = { left: 408, top: 60, right: 596, bottom: 340, width: 188, height: 280 };
+  submenu._rect = { left: 0, top: 0, right: 170, bottom: 250, width: 170, height: 250 };
+  h.sendState(
+    makeState({
+      projects: [
+        {
+          key: "p1",
+          projectPath: "/tmp/p1",
+          displayName: "p1",
+          sessionCount: 1,
+          favorited: false,
+          hasNote: false,
+          tooltip: "",
+          sortMode: "updatedDesc",
+          expanded: false,
+          sessions: [],
+          remaining: 0
+        }
+      ]
+    })
+  );
+  const projectRow = h.elements.get("tree-root").querySelectorAll(".project-row")[0];
+  projectRow.dispatchEvent("contextmenu", { clientX: 408, clientY: 60 });
+  const items = menuButtonLabels(menu);
+  items.forEach((item, index) => {
+    const top = 64 + index * 24;
+    item.el._rect = { left: 408, top, right: 596, bottom: top + 22, width: 188, height: 22 };
+  });
+  items.find((i) => i.label === "Show More").el.dispatchEvent("mouseenter");
+
+  assert.equal(parseFloat(menu.style.left), 408, "parent menu stays put when the submenu can flip left");
+  const subLeft = parseFloat(submenu.style.left);
+  assert.equal(subLeft, 408 - 170 - 2, "submenu sits just left of the parent menu");
+  assert.ok(subLeft >= 4, "flipped submenu stays inside the viewport");
+  assert.equal(submenu.style.maxWidth, "", "flipped submenu keeps its natural width");
 }
 
 console.log("sidebar-menu-folding.test.mjs: all assertions passed");

@@ -32,6 +32,8 @@
   );
   let activeMenuAnchorEl = null;
   let openSubmenuParentId = null;
+  // Left edge of the open context menu before it was nudged left to make room
+  // for a submenu; null when the menu sits at its original position.
   let tooltipTimer = null;
   let lastTooltipHiddenAt = 0;
 
@@ -526,6 +528,10 @@
 
   function positionMenu(menuEl, x, y) {
     menuEl.classList.remove("hidden");
+    // Measure from the viewport origin: a fixed panel's width is shrink-to-fit
+    // and would be capped by whatever left/top it held before.
+    menuEl.style.left = "0px";
+    menuEl.style.top = "0px";
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const rect = menuEl.getBoundingClientRect();
@@ -581,16 +587,39 @@
             btn.classList.add("active");
           }
           renderMenuItems(contextSubmenuEl, entry.children, true);
-          const itemRect = btn.getBoundingClientRect();
+          // Measure the submenu from the viewport origin with no width cap, so a
+          // leftover position or size cannot shrink its shrink-to-fit width.
+          contextSubmenuEl.style.left = "0px";
+          contextSubmenuEl.style.top = "0px";
+          contextSubmenuEl.style.minWidth = "";
+          contextSubmenuEl.style.maxWidth = "";
           contextSubmenuEl.classList.remove("hidden");
+          const vw = window.innerWidth;
+          const vh = window.innerHeight;
           const subRect = contextSubmenuEl.getBoundingClientRect();
+          const itemRect = btn.getBoundingClientRect();
           let subLeft = itemRect.right - 2;
-          if (subLeft + subRect.width > window.innerWidth - 4) {
-            subLeft = Math.max(4, itemRect.left - subRect.width + 2);
+          if (subLeft + subRect.width > vw - 4) {
+            const flippedLeft = itemRect.left - subRect.width - 2;
+            if (flippedLeft >= 4) {
+              // Open to the left of the parent menu, never over it.
+              subLeft = flippedLeft;
+            } else {
+              // Neither side fits: narrow the submenu to the roomier side instead
+              // of moving or covering the parent menu. Moving the anchor menu
+              // makes the pointer leave and re-enter it, which flickers both.
+              const rightRoom = vw - 4 - (itemRect.right - 2);
+              const leftRoom = itemRect.left - 6;
+              const useLeft = leftRoom >= rightRoom;
+              const width = Math.min(subRect.width, Math.max(useLeft ? leftRoom : rightRoom, 96));
+              contextSubmenuEl.style.minWidth = `${width}px`;
+              contextSubmenuEl.style.maxWidth = `${width}px`;
+              subLeft = useLeft ? Math.max(4, itemRect.left - width - 2) : itemRect.right - 2;
+            }
           }
           let subTop = itemRect.top;
-          if (subTop + subRect.height > window.innerHeight - 4) {
-            subTop = Math.max(4, window.innerHeight - subRect.height - 4);
+          if (subTop + subRect.height > vh - 4) {
+            subTop = Math.max(4, vh - subRect.height - 4);
           }
           contextSubmenuEl.style.left = `${subLeft}px`;
           contextSubmenuEl.style.top = `${subTop}px`;
