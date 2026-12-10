@@ -65,9 +65,13 @@ jobs:
             echo "OVSX_PAT secret not set; skipping Open VSX."
           fi
 
+      - name: Generate release notes from CHANGELOG.md
+        run: node scripts/release-notes.mjs --lang en --out "$RUNNER_TEMP/release-notes.md"
+
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: apps/extension/dist/agent-resume-panel-*.vsix
+          body_path: ${{ runner.temp }}/release-notes.md
           generate_release_notes: true

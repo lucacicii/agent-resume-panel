@@ -13,7 +13,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 #### 新增
 
 - **把选区投递到会话**：编辑器右键 `Agent Resume: Send Selection to Session...` 与终端右键 `Agent Resume: Send Terminal Selection to Session...`，优先选择当前项目中的 ACP 面板、VS Code 终端或 Herdr 终端。终端选区通过 VS Code 原生复制/粘贴命令读取和写入，多行文本按括号粘贴插入，不会逐行执行，也不会自动回车。
-- **带选区新建智能体**：编辑器、终端与笔记菜单新增 `Agent Resume: New Agent with Selection...`；ACP 会话直接写入草稿，VS Code 终端等待启动后插入，Herdr 启动的 CLI 通过 herdr-bridge `prefillTerminal` 预填。
+- **把笔记引用发送到会话**：笔记右键「发送笔记 (@path) 到会话」不再只投递到 Herdr 活动终端，而是优先选择笔记所在项目的 ACP 面板、VS Code 终端或 Herdr 终端；多个候选时弹出选择列表，并按项目记住上次选择。文本只插入、不回车，项目外的笔记使用绝对路径。
+- **带选区新建智能体**：编辑器与终端菜单新增 `Agent Resume: New Agent with Selection...`；ACP 会话直接写入草稿，VS Code 终端等待启动后插入，Herdr 启动的 CLI 通过 herdr-bridge `prefillTerminal` 预填。
 
 #### 修复
 
@@ -960,7 +961,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 #### Added
 
 - **Send selections to sessions**: the editor context menu's `Agent Resume: Send Selection to Session...` and the terminal context menu's `Agent Resume: Send Terminal Selection to Session...` target ACP panels, VS Code terminals, or Herdr terminals in the current project. Terminal selections are read and written through VS Code's native copy/paste commands, so multi-line text is inserted as a bracketed paste instead of being executed line by line, and nothing is submitted.
-- **New agent with the selection**: `Agent Resume: New Agent with Selection...` is available from the editor, terminal, and notes menus. ACP sessions receive the text as a draft, VS Code terminals are prefilled after launch, and Herdr-launched CLIs are prefilled through herdr-bridge's `prefillTerminal`.
+- **Send note references to sessions**: the notes context menu's Send Note (@path) to Session action no longer targets only the active Herdr terminal. It prefers sessions in the note's project across ACP panels, VS Code terminals, and Herdr terminals, shows a picker when several match, and remembers the last target per project. Text is inserted without submitting; notes outside the project use an absolute path.
+- **New agent with the selection**: `Agent Resume: New Agent with Selection...` is available from the editor and terminal menus. ACP sessions receive the text as a draft, VS Code terminals are prefilled after launch, and Herdr-launched CLIs are prefilled through herdr-bridge's `prefillTerminal`.
 
 #### Fixed
 
