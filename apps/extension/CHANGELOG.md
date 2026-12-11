@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.40.7]
+
 #### 变更
 
 - **工作报告包含已归档会话**：报告的日历日期标记、周期会话列表与 LLM 报告生成现在都会纳入已归档会话及归档项目下的会话；列表中会为已归档项显示「已归档」徽标（支持搜索过滤），并支持直接点击打开预览。
@@ -989,6 +991,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.40.7]
 
 #### Changed
 
