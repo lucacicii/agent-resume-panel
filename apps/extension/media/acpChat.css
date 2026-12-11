@@ -476,6 +476,7 @@ body.chat-shell {
 }
 
 /* Markdown typography (shared across chat turns and Markdown artifacts) */
+.turn-card .text.markdown-body,
 .markdown-body {
   white-space: normal;
   line-height: 1.65;

@@ -97,3 +97,13 @@ describe("AcpMarkdown.renderMarkdown", () => {
     assert.ok(html.includes("$5 and $10"));
   });
 });
+
+describe("acpChat.css markdown typography", () => {
+  it("overrides .turn-card .text white-space: pre-wrap on .markdown-body turns", () => {
+    const css = fs.readFileSync(path.join(extRoot, "media", "acpChat.css"), "utf8");
+    assert.match(
+      css,
+      /\.turn-card\s+\.text\.markdown-body\s*,\s*\.markdown-body\s*\{[^}]*white-space:\s*normal;/
+    );
+  });
+});

@@ -14,6 +14,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 - **工作报告包含已归档会话**：报告的日历日期标记、周期会话列表与 LLM 报告生成现在都会纳入已归档会话及归档项目下的会话；列表中会为已归档项显示「已归档」徽标（支持搜索过滤），并支持直接点击打开预览。
 
+#### 修复
+
+- **ACP 对话 Markdown 段落与列表间距过大**：修复 `.turn-card .text`（`white-space: pre-wrap`）选择器优先级高于 `.markdown-body`（`white-space: normal`），导致 HTML 块级标签间的源码换行符被渲染成额外空行的问题。
+
 ### [2.40.6]
 
 #### 新增
@@ -989,6 +993,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 #### Changed
 
 - **Work Reports include archived sessions**: the report calendar markers, period session list, and LLM report generation now include archived sessions and sessions under archived projects. Archived entries show an **Archived** badge in the list (searchable via the filter box) and open normally in the preview panel.
+
+#### Fixed
+
+- **Excessive spacing between ACP chat Markdown paragraphs and lists**: raised the specificity of `.markdown-body` over `.turn-card .text` (`white-space: pre-wrap`) so `white-space: normal` applies to Markdown turns and raw HTML newlines between block elements no longer render as extra blank lines.
 
 ### [2.40.6]
 
