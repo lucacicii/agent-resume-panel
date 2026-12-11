@@ -692,6 +692,40 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
 
     return [];
   }
+
+  /**
+   * All active projects for the sidebar's name filter, before the Projects
+   * section's visible-page cut. Favorites are included and flagged so a search
+   * covers the whole list; archived projects stay in the Archived section.
+   */
+  async getProjectSearchPool(): Promise<ProjectNode[]> {
+    if (this.catalogConfig) {
+      const groups = await this.loadCatalogProjectGroups();
+      this.cachedProjectGroups = groups;
+      return groups.map((group) => ({
+        kind: "project" as const,
+        projectPath: group.projectPath,
+        projectId: group.projectId,
+        groupKey: group.groupKey,
+        sessionCount: group.sessionCount,
+        candidatePaths: group.candidatePaths,
+        sessions: [],
+        favorited: group.favorited
+      }));
+    }
+
+    const memorySessions = this.filteredMemorySessions();
+    const memoryFavorites = this.projectFilter
+      ? this.favoriteProjects.filter((favoritePath) =>
+          matchesProjectScope(favoritePath, this.projectFilter!)
+        )
+      : this.favoriteProjects;
+    return [
+      ...buildFavoriteProjectNodes(memoryFavorites, memorySessions),
+      ...groupByProject(memorySessions, new Set(memoryFavorites))
+    ];
+  }
+
   refresh(): void {
     this.queryDedupCache.clear();
     this.invalidateSessionsCache();
@@ -815,6 +849,20 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     return override ? { ...session, sessionSummary: override } : session;
   }
 
+  /** All active project groups before any page cut; shared by both project roots. */
+  private loadCatalogProjectGroups(): Promise<CatalogProjectGroupSummary[]> {
+    const cfg = this.catalogConfig!;
+    const scopeKey = JSON.stringify(this.projectFilter ?? null);
+    return this.dedupeQuery(`groups:root:${scopeKey}:${this.sessionKindFilter}`, () =>
+      queryProjectGroupSummaries(
+        cfg.dbPath,
+        this.favoriteProjects,
+        this.projectFilter,
+        this.sessionKindFilter
+      )
+    );
+  }
+
   private async getCatalogChildren(element: TreeNode): Promise<TreeNode[]> {
     // Catalog pages refresh on every traversal; drop the memoized session list so
     // getSessions() never serves stale pages.
@@ -893,14 +941,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     if (element.kind === "favoritesRoot" || element.kind === "projectsRoot") {
       const scopeKey = JSON.stringify(this.projectFilter ?? null);
       const [projectGroups, archivedProjects] = await Promise.all([
-        this.dedupeQuery(`groups:root:${scopeKey}:${this.sessionKindFilter}`, () =>
-          queryProjectGroupSummaries(
-            cfg.dbPath,
-            this.favoriteProjects,
-            this.projectFilter,
-            this.sessionKindFilter
-          )
-        ),
+        this.loadCatalogProjectGroups(),
         element.kind === "favoritesRoot"
           ? this.dedupeQuery(`archproj:${scopeKey}:${this.sessionKindFilter}`, () =>
               queryArchivedProjects(cfg.dbPath, this.projectFilter, this.sessionKindFilter)

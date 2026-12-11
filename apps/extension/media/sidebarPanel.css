@@ -373,6 +373,117 @@ body.vscode-high-contrast-light .provider-icon-dark {
   height: 12px;
 }
 
+.row-filter-btn {
+  width: 15px;
+  height: 15px;
+  align-self: center;
+  flex: 0 0 auto;
+  color: var(--vscode-descriptionForeground);
+  opacity: 0.7;
+}
+
+.row-filter-btn:hover {
+  opacity: 1;
+  background: transparent;
+  color: var(--vscode-foreground);
+}
+
+.row-filter-btn.active {
+  opacity: 1;
+  color: var(--vscode-focusBorder);
+}
+
+.row-filter-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+.project-filter-row {
+  height: 26px;
+  gap: 4px;
+  cursor: default;
+}
+
+.project-filter-row:hover {
+  background: transparent;
+}
+
+.project-filter-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  color: var(--vscode-descriptionForeground);
+}
+
+.project-filter-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+.project-filter-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 20px;
+  padding: 0 6px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--vscode-input-foreground, var(--vscode-foreground));
+  background: var(--vscode-input-background, transparent);
+  border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
+  border-radius: 3px;
+  outline: none;
+}
+
+.project-filter-input:focus {
+  border-color: var(--vscode-focusBorder);
+}
+
+.project-filter-input::placeholder {
+  color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground));
+  opacity: 1;
+}
+
+.project-filter-clear {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--vscode-descriptionForeground);
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 3px;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.project-filter-clear:hover {
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.16));
+  color: var(--vscode-foreground);
+}
+
+.project-filter-clear.hidden {
+  display: none;
+}
+
+.filter-hint-row {
+  height: auto;
+  min-height: 22px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  cursor: default;
+}
+
+.filter-hint-row:hover {
+  background: transparent;
+}
+
+.filter-hint-row .row-label {
+  color: var(--vscode-descriptionForeground);
+  white-space: normal;
+  line-height: 1.35;
+}
+
 .row-badges {
   display: inline-flex;
   align-items: center;

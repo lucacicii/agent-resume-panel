@@ -37,6 +37,7 @@ import {
 import { getMcpStatusSummary } from "../mcp/configureMcpCommand";
 import { NotesStore } from "../notes/notesStore";
 import { NotesTreeNode, NotesTreeProvider } from "../notes/notesTree";
+import { filterProjectNames } from "../projects/projectNameFilter";
 import { isCodexIdePanelResumeAvailable } from "../terminal/codexIdePanel";
 import { getHerdrSessionTracker } from "../terminal/herdrTerminal";
 import {
@@ -58,7 +59,9 @@ const EXPANDED_PROJECTS_KEY = "agentResume.sidebar.expandedProjects";
 const COLLAPSED_CURRENT_PARENTS_KEY = "agentResume.sidebar.collapsedCurrentParents";
 const EXPANDED_GTD_KEY = "agentResume.sidebar.expandedGtd";
 const MCP_PROMO_DISMISSED_KEY = "agentResume.sidebar.mcpPromoDismissed";
-const WEBVIEW_ASSET_VERSION = "18";
+/** Hard stop for the Projects name filter; keeps huge workspaces responsive. */
+const PROJECT_NAME_FILTER_LIMIT = 200;
+const WEBVIEW_ASSET_VERSION = "19";
 
 const HANDOFF_SOURCE_PROVIDERS = new Set([
   "codex",
@@ -183,6 +186,7 @@ interface WebviewIncomingMessage {
   relDir?: string;
   ownerKind?: string;
   sessionId?: string;
+  query?: string;
 }
 
 export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
@@ -203,6 +207,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
 
   private sessionCache = new Map<string, AgentSession>();
   private projectCache = new Map<string, ProjectNode>();
+  private projectNameFilter = "";
   private noteCache = new Map<string, NoteRecord>();
   private noteFolderCache = new Map<string, NotesTreeNode>();
 
@@ -1002,6 +1007,17 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         }
         return;
 
+      case "filterProjects": {
+        const query = typeof message.query === "string" ? message.query : "";
+        if (query === this.projectNameFilter) {
+          return;
+        }
+        this.projectNameFilter = query;
+        this.markTabsDirty(["sessions"]);
+        await this.postState();
+        return;
+      }
+
       case "toggleProject": {
         const key = typeof message.projectKey === "string" ? message.projectKey : "";
         if (!key) {
@@ -1527,6 +1543,8 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       }
     }
 
+    const projectQuery = this.projectNameFilter.trim();
+
     const recentChildren = await this.deps.tree.getChildren({ kind: "recentRoot" });
     const recentItems: SidebarSessionDto[] = [];
     let recentRemaining = 0;
@@ -1603,6 +1621,19 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       return { items, remaining };
     };
 
+    const buildFilteredProjects = async (query: string) => {
+      const pool = await this.deps.tree.getProjectSearchPool();
+      const matches = filterProjectNames(query, pool, (node) => ({
+        name: this.deps.tree.getProjectDisplayName(node.projectPath),
+        projectPath: node.projectPath,
+        sessionCount: node.sessionCount ?? node.sessions.length
+      }));
+      const items = await Promise.all(
+        matches.slice(0, PROJECT_NAME_FILTER_LIMIT).map((child) => serializeProjectNode(child))
+      );
+      return { items, remaining: 0, filterText: query, totalMatches: matches.length };
+    };
+
     const buildArchived = async () => {
       const children = await this.deps.tree.getChildren({ kind: "archivedRoot" });
       const projects: SidebarProjectDto[] = [];
@@ -1668,7 +1699,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         ? buildProjects("currentProjectRoot")
         : Promise.resolve({ items: [] as SidebarProjectDto[], remaining: 0 }),
       buildProjects("favoritesRoot"),
-      buildProjects("projectsRoot"),
+      projectQuery ? buildFilteredProjects(projectQuery) : buildProjects("projectsRoot"),
       buildArchived()
     ]);
 

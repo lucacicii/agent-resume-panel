@@ -48,6 +48,16 @@
   let lastStaticJson = "";
   let pendingHiddenRender = false;
 
+  // Inline Projects name filter. The input owns the live text; the host echoes
+  // the active query back in sessionsTab.projects.filterText.
+  let projectFilterQuery = "";
+  let projectFilterPosted = false;
+  let projectFilterExpanded = false;
+  let projectFilterFocusRequested = false;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let projectFilterTimer = null;
+  let projectFilterComposing = false;
+
   function rowSig(...parts) {
     return `${staticRevToken}|${parts.join("\u0001")}`;
   }
@@ -124,15 +134,16 @@
         desired.push(node);
       }
     }
+    const desiredSet = new Set(desired);
+    for (let i = treeRootEl.children.length - 1; i >= 0; i--) {
+      const child = treeRootEl.children.item(i);
+      if (child && !desiredSet.has(child)) {
+        child.remove();
+      }
+    }
     for (let i = 0; i < desired.length; i++) {
       if (treeRootEl.children.item(i) !== desired[i]) {
         treeRootEl.insertBefore(desired[i], treeRootEl.children.item(i) || null);
-      }
-    }
-    for (let i = treeRootEl.children.length - 1; i >= desired.length; i--) {
-      const extra = treeRootEl.children.item(i);
-      if (extra) {
-        extra.remove();
       }
     }
     treeRows = [];
@@ -1702,6 +1713,30 @@
     return row;
   }
 
+  function renderFilterHintRow(listed, total) {
+    const key = "hint:projectsFilter";
+    const sig = rowSig(listed, total);
+    const reused = reusableRow(key, sig);
+    if (reused) {
+      return reused;
+    }
+    const row = document.createElement("div");
+    row.className = "tree-row filter-hint-row";
+    row.dataset.key = key;
+    row.dataset.sig = sig;
+    row.style.paddingLeft = `${8 + 14}px`;
+    const label = document.createElement("span");
+    label.className = "row-label";
+    label.textContent = String(
+      uiStrings.filterProjectsTruncated ||
+        "Showing the first {0} of {1} matches. Type more to narrow the filter."
+    )
+      .replace("{0}", String(listed))
+      .replace("{1}", String(total));
+    row.appendChild(label);
+    return row;
+  }
+
   function renderShowMoreRow(level, remaining, onClick, rowKey = "") {
     const key = `more:${rowKey}`;
     const sig = rowSig(level, remaining);
@@ -1732,8 +1767,130 @@
     return row;
   }
 
-  function renderSectionHeader(id, label, iconName, countText, moveMeta, helpText) {
+  function postProjectFilter(query) {
+    clearTimeout(projectFilterTimer);
+    projectFilterTimer = null;
+    projectFilterPosted = true;
+    vscode.postMessage({ type: "filterProjects", query });
+  }
+
+  function scheduleProjectFilterPost() {
+    clearTimeout(projectFilterTimer);
+    projectFilterPosted = true;
+    projectFilterTimer = setTimeout(() => {
+      projectFilterTimer = null;
+      vscode.postMessage({ type: "filterProjects", query: projectFilterQuery });
+    }, 120);
+  }
+
+  function toggleProjectsFilterInput() {
+    closeMenus();
+    if (projectFilterExpanded && !projectFilterQuery) {
+      projectFilterExpanded = false;
+      postProjectFilter("");
+    } else {
+      projectFilterExpanded = true;
+      projectFilterFocusRequested = true;
+      collapsedSections["sessions:projects"] = false;
+      persistLocalState();
+    }
+    renderTree();
+  }
+
+  function renderProjectFilterRow() {
+    const key = "proj:filter";
+    const sig = rowSig("project-filter");
+    const reused = reusableRow(key, sig);
+    if (reused) {
+      pushTreeRow(reused);
+      return;
+    }
+    const row = document.createElement("div");
+    row.className = "tree-row project-filter-row";
+    row.dataset.key = key;
+    row.dataset.sig = sig;
+    row.setAttribute("role", "search");
+    row.style.paddingLeft = `${8 + 14}px`;
+
+    const icon = document.createElement("span");
+    icon.className = "row-codicon project-filter-icon";
+    icon.appendChild(svgIcon("search"));
+    row.appendChild(icon);
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "project-filter-input";
+    input.value = projectFilterQuery;
+    input.placeholder = uiStrings.filterProjectsPlaceholder || "Filter projects by name";
+    input.setAttribute("aria-label", uiStrings.filterProjects || "Filter Projects");
+    input.spellcheck = false;
+    row.appendChild(input);
+
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "project-filter-clear";
+    clearBtn.textContent = "×";
+    clearBtn.title = uiStrings.clearProjectFilter || "Clear Project Filter";
+    clearBtn.setAttribute("aria-label", clearBtn.title);
+    row.appendChild(clearBtn);
+
+    const syncClear = () => clearBtn.classList.toggle("hidden", input.value.length === 0);
+    syncClear();
+
+    input.addEventListener("input", () => {
+      projectFilterQuery = input.value;
+      syncClear();
+      if (!projectFilterComposing) {
+        scheduleProjectFilterPost();
+      }
+    });
+    input.addEventListener("compositionstart", () => {
+      projectFilterComposing = true;
+    });
+    input.addEventListener("compositionend", () => {
+      projectFilterComposing = false;
+      projectFilterQuery = input.value;
+      syncClear();
+      scheduleProjectFilterPost();
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (input.value) {
+          input.value = "";
+          projectFilterQuery = "";
+          syncClear();
+          postProjectFilter("");
+        } else {
+          projectFilterExpanded = false;
+          postProjectFilter("");
+          renderTree();
+        }
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        postProjectFilter(projectFilterQuery);
+      }
+    });
+    clearBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      input.value = "";
+      projectFilterQuery = "";
+      syncClear();
+      input.focus();
+      postProjectFilter("");
+    });
+    row.addEventListener("click", (e) => {
+      if (e.target !== input && e.target !== clearBtn) {
+        input.focus();
+      }
+    });
+    pushTreeRow(row);
+  }
+
+  function renderSectionHeader(id, label, iconName, countText, moveMeta, helpText, options = {}) {
     const expanded = !collapsedSections[id];
+    const filterActive = Boolean(options.filterActive);
     const key = `sec:${id}`;
     const sig = rowSig(
       expanded ? 1 : 0,
@@ -1743,7 +1900,8 @@
       moveMeta ? moveMeta.kind : "",
       moveMeta && moveMeta.canUp ? 1 : 0,
       moveMeta && moveMeta.canDown ? 1 : 0,
-      helpText || ""
+      helpText || "",
+      filterActive ? 1 : 0
     );
     const reused = reusableRow(key, sig);
     if (reused) {
@@ -1769,6 +1927,16 @@
     main.appendChild(labelEl);
     if (helpText) {
       main.appendChild(createHelpBtn(helpText));
+    }
+    if (options.onFilter) {
+      main.appendChild(
+        createIconBtn(
+          "filter",
+          uiStrings.filterProjects || "Filter Projects",
+          options.onFilter,
+          `icon-btn row-filter-btn${filterActive ? " active" : ""}`
+        )
+      );
     }
     row.appendChild(main);
 
@@ -1878,6 +2046,7 @@
       currentProjects.length === 0 &&
       data.favorites.length === 0 &&
       data.projects.items.length === 0 &&
+      !data.projects.filterText &&
       archivedCount === 0 &&
       !data.recent.emptyMessage
     ) {
@@ -1970,16 +2139,42 @@
           renderProjectList(data.favorites, 1, false, "fav");
         }
       } else if (sectionKind === "projectsRoot") {
+        const projectsFilterText = String(data.projects.filterText || "");
+        const projectCountText = projectsFilterText
+          ? String(data.projects.totalMatches ?? data.projects.items.length)
+          : data.projects.items.length
+            ? String(data.projects.items.length)
+            : "";
         const { row, expanded } = renderSectionHeader(
           "sessions:projects",
           uiStrings.sectionProjects || "Projects",
           "folder",
-          data.projects.items.length ? String(data.projects.items.length) : "",
+          projectCountText,
           moveMeta,
-          uiStrings.helpSectionProjects
+          uiStrings.helpSectionProjects,
+          {
+            filterActive: Boolean(projectsFilterText) || projectFilterExpanded,
+            onFilter: toggleProjectsFilterInput
+          }
         );
         pushTreeRow(row);
         if (expanded) {
+          if (projectFilterExpanded || projectsFilterText) {
+            renderProjectFilterRow();
+          }
+          if (projectsFilterText) {
+            const totalMatches = Number(data.projects.totalMatches ?? data.projects.items.length);
+            if (data.projects.items.length < totalMatches) {
+              pushTreeRow(renderFilterHintRow(data.projects.items.length, totalMatches));
+            }
+          }
+          if (projectsFilterText && data.projects.items.length === 0) {
+            renderEmptyState(
+              uiStrings.filterProjectsEmpty || "No projects match the filter",
+              undefined,
+              "projectsFilter"
+            );
+          }
           for (const proj of data.projects.items) {
             const childScope = `top:${proj.key}`;
             pushTreeRow(renderProjectRow(proj, 1, { keyScope: "top" }));
@@ -1999,7 +2194,7 @@
               }
             }
           }
-          if (data.projects.remaining > 0) {
+          if (!projectsFilterText && data.projects.remaining > 0) {
             pushTreeRow(
               renderShowMoreRow(
                 1,
@@ -2948,6 +3143,15 @@
 
   function renderTree() {
     refreshStaticRev();
+    const focusedFilterInput =
+      document.activeElement &&
+      document.activeElement.classList &&
+      document.activeElement.classList.contains("project-filter-input")
+        ? document.activeElement
+        : null;
+    const filterCaret = focusedFilterInput
+      ? [focusedFilterInput.selectionStart, focusedFilterInput.selectionEnd]
+      : null;
     treeRows = [];
     existingRowByKey = new Map();
     for (const child of treeRootEl.children) {
@@ -2973,6 +3177,21 @@
       }
     }
     commitTreeRows();
+    if (projectFilterFocusRequested) {
+      const filterInput = treeRootEl.querySelector(".project-filter-input");
+      if (filterInput) {
+        projectFilterFocusRequested = false;
+        filterInput.focus();
+      }
+    } else if (focusedFilterInput) {
+      const filterInput = treeRootEl.querySelector(".project-filter-input");
+      if (filterInput && document.activeElement !== filterInput) {
+        filterInput.focus({ preventScroll: true });
+        if (filterCaret && typeof filterInput.setSelectionRange === "function") {
+          filterInput.setSelectionRange(filterCaret[0], filterCaret[1]);
+        }
+      }
+    }
   }
 
   function renderMcpPromoBanner() {
@@ -3219,6 +3438,13 @@
       providerIcons,
       menuConfig: msg.menuConfig !== undefined ? msg.menuConfig : lastMenuConfig
     });
+    const hostProjectFilter = msg.sessionsTab && msg.sessionsTab.projects
+      ? msg.sessionsTab.projects.filterText
+      : "";
+    if (!projectFilterPosted && hostProjectFilter) {
+      projectFilterQuery = String(hostProjectFilter);
+      projectFilterExpanded = true;
+    }
     renderAll();
   });
 

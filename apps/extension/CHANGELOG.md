@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **「项目」按名称筛选**：项目分组标题右侧新增漏斗按钮，打开后可按名称或路径实时模糊筛选。匹配在分页之前对全部活跃项目执行（收藏项目也包含在内）；无结果提示、× / Esc 清空，以及超过 200 条时的截断提示均已处理。
+
 #### 变更
 
 - **「当前打开项目」默认置顶**：侧栏分组默认顺序改为「当前打开项目 → 最近会话 → 收藏 → 项目 → 归档」。未手动调整过分组顺序的用户升级后即生效；悬停分组标题仍可用 ↑ / ↓ 自定义顺序并记住。
@@ -973,6 +977,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **Filter Projects by name**: a funnel button next to the Projects section header opens a live name/path fuzzy filter. Matching runs over every active project before the page cut (favorites included); empty results, clearing with × / Esc, and a truncation hint beyond 200 matches are handled.
 
 #### Changed
 
