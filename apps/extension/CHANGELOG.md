@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 变更
+
+- **「当前打开项目」默认置顶**：侧栏分组默认顺序改为「当前打开项目 → 最近会话 → 收藏 → 项目 → 归档」。未手动调整过分组顺序的用户升级后即生效；悬停分组标题仍可用 ↑ / ↓ 自定义顺序并记住。
+
 ### [2.40.5]
 
 #### 修复
@@ -965,6 +969,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Changed
+
+- **Current Project section now sits on top**: the default sidebar section order is now Current Project → Recent Sessions → Favorites → Projects → Archived. Users who never reordered sections see it after upgrading; the hover ↑/↓ buttons still reorder sections and persist the choice.
 
 ### [2.40.5]
 

@@ -1866,8 +1866,8 @@
     renderWarnings(data.warnings);
     const currentProjects = data.currentProjects || [];
     const order = data.sectionOrder || [
-      "recentRoot",
       "currentProjectRoot",
+      "recentRoot",
       "favoritesRoot",
       "projectsRoot",
       "archivedRoot"

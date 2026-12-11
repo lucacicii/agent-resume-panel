@@ -10,8 +10,8 @@ export type SectionKind =
 const STORAGE_KEY = "agentResume.sectionOrder";
 
 const ALL_SECTIONS: SectionKind[] = [
-  "recentRoot",
   "currentProjectRoot",
+  "recentRoot",
   "favoritesRoot",
   "projectsRoot",
   "archivedRoot"
@@ -62,17 +62,7 @@ function normalizeSectionOrder(order: string[]): SectionKind[] {
   for (const kind of ALL_SECTIONS) {
     if (!seen.has(kind)) {
       if (kind === "currentProjectRoot") {
-        const favIndex = output.indexOf("favoritesRoot");
-        if (favIndex !== -1) {
-          output.splice(favIndex, 0, kind);
-        } else {
-          const recentIndex = output.indexOf("recentRoot");
-          if (recentIndex !== -1) {
-            output.splice(recentIndex + 1, 0, kind);
-          } else {
-            output.unshift(kind);
-          }
-        }
+        output.unshift(kind);
       } else {
         output.push(kind);
       }
