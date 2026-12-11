@@ -49,6 +49,7 @@ interface ReportSessionPayload {
   projectName: string;
   updatedAtMs: number;
   updatedAtLabel: string;
+  archived: boolean;
 }
 
 interface MonthPayload {
@@ -249,7 +250,9 @@ async function handleOpenSession(provider: AgentSession["provider"], id: string)
   if (!activeTree || !activeRefreshTree || !activeContext || !activeAcpChatManager) {
     return;
   }
-  const session = await querySessionById(loadCatalogSettings().dbPath, provider, id);
+  const session = await querySessionById(loadCatalogSettings().dbPath, provider, id, {
+    includeArchived: true
+  });
   if (!session) {
     vscode.window.showWarningMessage(t("notification.previewFailed", `${provider}:${id}`));
     return;
@@ -386,7 +389,8 @@ async function postFocus(webview: vscode.Webview): Promise<void> {
     projectPath: s.projectPath,
     projectName: s.projectPath ? path.basename(s.projectPath) || s.projectPath : "Workspace",
     updatedAtMs: s.updatedAt,
-    updatedAtLabel: relativeTime(s.updatedAt)
+    updatedAtLabel: relativeTime(s.updatedAt),
+    archived: Boolean(s.archived || s.panelArchived)
   }));
 
   void webview.postMessage({

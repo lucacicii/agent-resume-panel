@@ -103,12 +103,13 @@ test("report store upserts in catalog.db and merges non-conflicting legacy deskt
 });
 const HOUR = 3_600_000;
 
-test("report session queries return visible sessions newest-first with a light projection", async () => {
+test("report session queries include active and archived sessions newest-first", async () => {
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "arp-report-sessions-"));
   try {
     const catalogDb = path.join(tempDir, "catalog.db");
-    const dayA = Date.UTC(2026, 10, 2, 12);
-    const dayC = Date.UTC(2026, 10, 5, 12);
+    const dayA = new Date(2026, 10, 2, 10, 0, 0).getTime();
+    const dayB = new Date(2026, 10, 4, 10, 0, 0).getTime();
+    const dayC = new Date(2026, 10, 5, 10, 0, 0).getTime();
     const fromMs = dayA - HOUR;
     const toMs = dayC + HOUR;
 
@@ -129,6 +130,7 @@ test("report session queries return visible sessions newest-first with a light p
         ('claude', 's-archived', 'Archived', '/p', ${dayA + 3 * HOUR}, 1, 0, NULL, NULL, NULL, 'p1', NULL),
         ('claude', 's-panel-archived', 'PanelArchived', '/p', ${dayA + 4 * HOUR}, 0, 1, NULL, NULL, NULL, 'p1', 1),
         ('claude', 's-hidden-project', 'HiddenProject', '/p', ${dayA + 5 * HOUR}, 0, 0, NULL, NULL, NULL, 'p2', NULL),
+        ('claude', 's-archived-only-day', 'ArchivedOnlyDay', '/p', ${dayB}, 0, 1, NULL, NULL, NULL, 'p1', 2),
         ('omp', 's-other-day', 'Other', '/p', ${dayC}, 0, 0, NULL, NULL, NULL, 'p1', NULL),
         ('claude', 's-before', 'Before', '/p', ${dayA - 3 * HOUR}, 0, 0, NULL, NULL, NULL, 'p1', NULL),
         ('claude', 's-after', 'After', '/p', ${dayC + 3 * HOUR}, 0, 0, NULL, NULL, NULL, 'p1', NULL);
@@ -139,24 +141,42 @@ test("report session queries return visible sessions newest-first with a light p
     const sessions = await listSessionsInRange(catalogDb, fromMs, toMs);
     assert.deepEqual(
       sessions.map((session) => session.id),
-      ["s-other-day", "s-unlinked", "s-newer", "s-older"]
+      [
+        "s-other-day",
+        "s-archived-only-day",
+        "s-hidden-project",
+        "s-panel-archived",
+        "s-archived",
+        "s-unlinked",
+        "s-newer",
+        "s-older"
+      ]
     );
-    assert.deepEqual(sessions[3], {
+    assert.deepEqual(sessions[7], {
       provider: "claude",
       id: "s-older",
       title: "Older",
       projectPath: "/p",
       updatedAt: dayA
     });
-    assert.equal(sessions[2].title, "Renamed");
+    assert.equal(sessions[6].title, "Renamed");
+    assert.equal(sessions[4].archived, true);
+    assert.equal(sessions[4].panelArchived, undefined);
+    assert.equal(sessions[3].panelArchived, true);
+    assert.equal(sessions[3].panelArchivedAtMs, 1);
+    assert.equal(sessions[2].panelArchived, true);
     assert.deepEqual(
       (await listSessionsInRange(catalogDb, fromMs, toMs, 2)).map((session) => session.id),
-      ["s-other-day", "s-unlinked"]
+      ["s-other-day", "s-archived-only-day"]
     );
 
     assert.deepEqual(
       [...(await listSessionDayKeysInRange(catalogDb, fromMs, toMs))].sort(),
-      [dayKeyFromDate(new Date(dayC)), dayKeyFromDate(new Date(dayA))].sort()
+      [
+        dayKeyFromDate(new Date(dayA)),
+        dayKeyFromDate(new Date(dayB)),
+        dayKeyFromDate(new Date(dayC))
+      ].sort()
     );
 
     const missingDb = path.join(tempDir, "missing.db");

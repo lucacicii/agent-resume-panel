@@ -64,6 +64,7 @@ test("buildReportSystemPrompt injects period label, custom format, grounding rul
   assert.match(daily, /Follow this user-defined output format and structure strictly:/);
   assert.match(daily, /## 今日完成/);
   assert.match(daily, /Do not invent work that is not in the input\./);
+  assert.match(daily, /Treat archived sessions as completed or filed-away work/);
   assert.match(daily, /Write in Chinese\./);
 
   const weekly = buildReportSystemPrompt("week", "Write in English.", {

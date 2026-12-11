@@ -410,6 +410,7 @@ export function getReportViewerUiStrings(): Record<string, string> {
     sessionsCount: t("webview.report.sessionsCount"),
     projectsCount: t("webview.report.projectsCount"),
     updatedAt: t("webview.report.updatedAt"),
+    archivedBadge: t("webview.report.archivedBadge"),
     llmNotConfiguredHint: t("webview.report.llmNotConfiguredHint"),
     openSettings: t("webview.report.openSettings")
   };

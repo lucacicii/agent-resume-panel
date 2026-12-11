@@ -72,7 +72,8 @@ async function buildSessionDigestLines(
       }
     }
 
-    const header = `### [${project}] ${session.title} (${session.provider})`;
+    const archivedTag = session.archived || session.panelArchived ? ", archived" : "";
+    const header = `### [${project}] ${session.title} (${session.provider}${archivedTag})`;
     const block = detail ? `${header}\n${detail}` : header;
     const remaining = maxBudgetChars - used;
     const clipped = block.length > remaining ? `${block.slice(0, Math.max(0, remaining - 3))}...` : block;

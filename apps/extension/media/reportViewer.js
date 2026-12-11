@@ -378,7 +378,8 @@
           (s) =>
             (s.title || "").toLowerCase().includes(q) ||
             (s.projectName || "").toLowerCase().includes(q) ||
-            (s.provider || "").toLowerCase().includes(q)
+            (s.provider || "").toLowerCase().includes(q) ||
+            (s.archived && (uiStrings.archivedBadge || "Archived").toLowerCase().includes(q))
         )
       : allSessions;
 
@@ -401,7 +402,7 @@
     for (const s of filtered) {
       const item = document.createElement("button");
       item.type = "button";
-      item.className = "session-item";
+      item.className = s.archived ? "session-item is-archived" : "session-item";
 
       const title = document.createElement("div");
       title.className = "session-title";
@@ -414,6 +415,14 @@
       providerPill.className = "session-provider-pill";
       providerPill.textContent = s.provider;
 
+      const metaChildren = [providerPill];
+      if (s.archived) {
+        const archivedPill = document.createElement("span");
+        archivedPill.className = "session-archived-pill";
+        archivedPill.textContent = uiStrings.archivedBadge || "Archived";
+        metaChildren.push(archivedPill);
+      }
+
       const projectSpan = document.createElement("span");
       projectSpan.className = "session-project";
       projectSpan.textContent = s.projectName;
@@ -422,7 +431,8 @@
       timeSpan.className = "session-time";
       timeSpan.textContent = s.updatedAtLabel;
 
-      meta.append(providerPill, projectSpan, timeSpan);
+      metaChildren.push(projectSpan, timeSpan);
+      meta.append(...metaChildren);
       item.append(title, meta);
       item.addEventListener("click", () => {
         vscode.postMessage({ type: "openSession", provider: s.provider, id: s.id });

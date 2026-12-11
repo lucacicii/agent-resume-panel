@@ -489,6 +489,18 @@ body {
   flex-shrink: 0;
 }
 
+.session-archived-pill {
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  border: 1px solid color-mix(in srgb, var(--vscode-panel-border) 70%, transparent);
+  background: color-mix(in srgb, var(--vscode-descriptionForeground, #888) 12%, transparent);
+  color: var(--vscode-descriptionForeground, inherit);
+  flex-shrink: 0;
+}
+
 .session-project {
   overflow: hidden;
   text-overflow: ellipsis;

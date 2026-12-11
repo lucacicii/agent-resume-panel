@@ -199,8 +199,8 @@ export async function listReportEntryIdsInRange(
   return rows.map((row) => row.id);
 }
 
-/** Visible sessions updated in [fromMs, toMs): not archived, not hidden, project not hidden. */
-async function queryVisibleSessions<T>(
+/** Sessions updated in [fromMs, toMs), including archived and hidden sessions/projects. */
+async function querySessionsInRange<T>(
   catalogDbPath: string,
   fromMs: number,
   toMs: number,
@@ -216,10 +216,7 @@ async function queryVisibleSessions<T>(
     FROM sessions s
     LEFT JOIN projects p
       ON p.project_id = s.project_id
-    WHERE s.archived = 0
-      AND s.hidden = 0
-      AND COALESCE(p.hidden, 0) = 0
-      AND s.updated_at_ms >= ${Math.floor(fromMs)}
+    WHERE s.updated_at_ms >= ${Math.floor(fromMs)}
       AND s.updated_at_ms < ${Math.floor(toMs)}
     ${tail};
   `;
@@ -234,8 +231,9 @@ async function queryVisibleSessions<T>(
 }
 
 /**
- * Sessions updated in [fromMs, toMs), newest first. Light projection for lists and digests:
- * identity, display title, project path and update time only.
+ * Sessions updated in [fromMs, toMs), newest first (including archived sessions and
+ * sessions under archived projects). Light projection for lists and digests: identity,
+ * display title, project path, update time, and archive state.
  */
 export async function listSessionsInRange(
   catalogDbPath: string,
@@ -244,23 +242,33 @@ export async function listSessionsInRange(
   limit = 500
 ): Promise<AgentSession[]> {
   const capped = Math.max(1, Math.min(limit, 2000));
-  const rows = await queryVisibleSessions<CatalogSessionKeyRow>(
+  const rows = await querySessionsInRange<CatalogSessionKeyRow>(
     catalogDbPath,
     fromMs,
     toMs,
-    "s.provider, s.agent_session_id, s.project_path, s.title, s.user_title, s.updated_at_ms",
+    [
+      "s.provider",
+      "s.agent_session_id",
+      "s.project_path",
+      "s.title",
+      "s.user_title",
+      "s.updated_at_ms",
+      "s.archived",
+      "CASE WHEN s.hidden != 0 OR COALESCE(p.hidden, 0) != 0 THEN 1 ELSE 0 END AS hidden",
+      "s.panel_archived_at_ms"
+    ].join(", "),
     `ORDER BY s.updated_at_ms DESC LIMIT ${capped}`
   );
   return rows.map((row) => toAgentSession(row));
 }
 
-/** Day keys (dayKeyFromMs) of the visible sessions updated in [fromMs, toMs). */
+/** Day keys (dayKeyFromMs) of sessions updated in [fromMs, toMs), including archived ones. */
 export async function listSessionDayKeysInRange(
   catalogDbPath: string,
   fromMs: number,
   toMs: number
 ): Promise<string[]> {
-  const rows = await queryVisibleSessions<{ updated_at_ms: number }>(
+  const rows = await querySessionsInRange<{ updated_at_ms: number }>(
     catalogDbPath,
     fromMs,
     toMs,

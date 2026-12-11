@@ -84,6 +84,7 @@ export function buildReportSystemPrompt(
     instructions,
     "Rules:",
     "- Do not invent work that is not in the input.",
+    "- Treat archived sessions as completed or filed-away work that still counts toward the period's accomplishments.",
     "- Keep it scannable, concrete, and high-signal.",
     languageDirective
   ]
