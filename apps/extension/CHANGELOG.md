@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.40.6]
+
 #### 新增
 
 - **项目右键「从终端打开」**：在项目上右键选择「从终端打开」，直接在该项目目录启动 VS Code 集成终端，位置遵循「终端打开位置」设置；也可在「自定义项目菜单」中调整位置或收进「显示更多」。
@@ -17,6 +19,7 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 #### 变更
 
+- **项目菜单设置分组**：项目菜单配置拆成「新建 Agent」和「其他操作」两组，组内拖动排序。「新建 Agent」的勾选控制是否出现在项目行悬浮按钮；「其他操作」同时控制主菜单与悬浮按钮。
 - **「当前打开项目」默认置顶**：侧栏分组默认顺序改为「当前打开项目 → 最近会话 → 收藏 → 项目 → 归档」。未手动调整过分组顺序的用户升级后即生效；悬停分组标题仍可用 ↑ / ↓ 自定义顺序并记住。
 
 #### 修复
@@ -979,6 +982,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.40.6]
+
 #### Added
 
 - **Open project in terminal**: right-click a project and choose **Open in Terminal** to start a VS Code integrated terminal in that project directory. The terminal position follows the **Terminal Location** setting, and the action can be reordered or moved under **Show More** in **Customize Project Menu**.
@@ -986,6 +991,7 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 #### Changed
 
+- **Grouped project menu settings**: the project menu editor now separates **New Agent** and **Other Actions**, with drag reordering scoped to each group. The New Agent checkbox controls hover icons on project rows; Other Actions controls both the main menu and hover icons.
 - **Current Project section now sits on top**: the default sidebar section order is now Current Project → Recent Sessions → Favorites → Projects → Archived. Users who never reordered sections see it after upgrading; the hover ↑/↓ buttons still reorder sections and persist the choice.
 
 #### Fixed
