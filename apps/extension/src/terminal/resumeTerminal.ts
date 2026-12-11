@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { AgentProvider, AgentSession } from "../history";
 import { insertTerminalText } from "./terminalInput";
+import { terminalLocation } from "./terminalLocation";
 import { t } from "../i18n";
 import { openClaudeCodePanelResumeFlow, shouldResumeClaudeInPanel } from "./claudeCodePanel";
 import {
@@ -187,17 +188,6 @@ function openFallbackNewSessionTerminal(
   }
 }
 
-function terminalLocation(): vscode.TerminalOptions["location"] {
-  const config = vscode.workspace.getConfiguration("agentResume");
-  const configured = config.get<string>("terminalLocation", "editorBeside");
-  if (configured === "panel") {
-    return vscode.TerminalLocation.Panel;
-  }
-
-  return {
-    viewColumn: vscode.ViewColumn.Beside
-  };
-}
 
 function ensureCloseTerminalListener(): void {
   if (closeTerminalListener) {

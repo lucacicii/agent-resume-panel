@@ -14,6 +14,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 - **「当前打开项目」默认置顶**：侧栏分组默认顺序改为「当前打开项目 → 最近会话 → 收藏 → 项目 → 归档」。未手动调整过分组顺序的用户升级后即生效；悬停分组标题仍可用 ↑ / ↓ 自定义顺序并记住。
 
+#### 修复
+
+- **「终端打开位置」设置对 Herdr 恢复生效**：`agentResume.terminalLocation`（`panel` / `editorBeside`）此前只决定 VS Code 原生终端与内置 Herdr PTY 的位置；走 Herdr Core Bridge（`herdrResumeDisplay` 为 `auto`）恢复或新建会话时，位置被桥接层吞掉，终端总开在编辑器侧。现在恢复与新建会话把位置透传给桥接扩展（需桥接支持位置能力；不支持的旧版桥接在请求 `panel` 时自动回退内置 Herdr PTY，在编辑器旁仍走旧桥接），桥接内部打开的终端也可用 `herdrBridge.terminalLocation` 单独设置。Webview 面板无法放进底部面板区，桥接层在请求 `panel` 时改用原生终端在底部面板打开。
+
 ### [2.40.5]
 
 #### 修复
@@ -973,6 +977,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 #### Changed
 
 - **Current Project section now sits on top**: the default sidebar section order is now Current Project → Recent Sessions → Favorites → Projects → Archived. Users who never reordered sections see it after upgrading; the hover ↑/↓ buttons still reorder sections and persist the choice.
+
+#### Fixed
+
+- **`terminalLocation` now applies to Herdr resumes**: `agentResume.terminalLocation` (`panel` / `editorBeside`) previously only decided where VS Code native terminals and the built-in Herdr PTY open; resuming or starting a new session through Herdr Core Bridge (`herdrResumeDisplay` = `auto`) swallowed the setting and always opened beside the editor. Resume and new-session launches now pass the location to the bridge extension (older bridges without location support fall back to the built-in Herdr PTY when `panel` is requested, and stay on the bridge for `editorBeside`), and terminals the bridge itself opens can be placed with `herdrBridge.terminalLocation`. Webview panels cannot live in the bottom panel area, so the bridge opens a `panel` request with a native terminal in the bottom panel instead.
 
 ### [2.40.5]
 

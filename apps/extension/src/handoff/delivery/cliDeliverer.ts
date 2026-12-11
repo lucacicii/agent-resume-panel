@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { AgentProvider } from "../../history";
 import { ensureHerdrForHandoff, launchCommandInHerdr } from "../../terminal/herdrTerminal";
+import { terminalLocation } from "../../terminal/terminalLocation";
 import { HandoffDeliverer } from "./types";
 import { writeHandoffFile } from "./handoffFileWriter";
 import { buildHandoffCliLaunchCommand } from "./cliLaunch";
@@ -62,14 +63,6 @@ export const cliHandoffDeliverer: HandoffDeliverer = {
   }
 };
 
-function terminalLocation(): vscode.TerminalOptions["location"] {
-  const config = vscode.workspace.getConfiguration("agentResume");
-  const configured = config.get<string>("terminalLocation", "editorBeside");
-  if (configured === "panel") {
-    return vscode.TerminalLocation.Panel;
-  }
-  return { viewColumn: vscode.ViewColumn.Beside };
-}
 
 function providerLabel(provider: AgentProvider): string {
   switch (provider) {

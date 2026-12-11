@@ -33,17 +33,23 @@ export interface HerdrBridgeSpace {
 
 export interface HerdrBridgeApi {
   readonly version: 1;
+  readonly supportsTerminalLocation?: true;
   isConnected(): boolean;
   getTerminals(): HcTerminal[];
   getSpaces(): HerdrBridgeSpace[];
   readonly onDidChange: vscode.Event<void>;
-  openTerminal(address: string, mode?: "native" | "webview"): Promise<void>;
+  openTerminal(
+    address: string,
+    mode?: "native" | "webview",
+    options?: { location?: "panel" | "editorBeside" }
+  ): Promise<void>;
   runAndOpen(params: {
     cwd?: string;
     line?: string;
     name?: string;
     labels?: Record<string, string>;
     spaceId?: string;
+    location?: "panel" | "editorBeside";
   }): Promise<{ address: string; spaceId?: string }>;
   sendTextToActive(text: string): Promise<boolean>;
   prefillTerminal?(address: string, text: string): Promise<boolean>;

@@ -18,6 +18,7 @@ import type { AgentSession } from "../history";
 import { insertTerminalText } from "./terminalInput";
 import { t } from "../i18n";
 import { buildResumeCommand } from "./commandBuilder";
+import { terminalLocation, terminalLocationSetting } from "./terminalLocation";
 
 const PERSISTED_HERDR_TERMINALS_KEY = "agentResume.openHerdrTerminals.v1";
 
@@ -145,14 +146,6 @@ export async function ensureHerdrForHandoff(): Promise<boolean> {
   return ready.available;
 }
 
-function terminalLocation(): vscode.TerminalOptions["location"] {
-  const config = vscode.workspace.getConfiguration("agentResume");
-  const configured = config.get<string>("terminalLocation", "editorBeside");
-  if (configured === "panel") {
-    return vscode.TerminalLocation.Panel;
-  }
-  return { viewColumn: vscode.ViewColumn.Beside };
-}
 
 function openBuiltInHerdrPseudoterminal(
   tracker: HerdrSessionTracker,
@@ -379,9 +372,12 @@ async function openHerdrTerminalByAddress(
   }
 
   const bridgeApi = tracker.getBridgeApi();
-  if (display === "auto" && bridgeApi) {
+  const location = terminalLocationSetting();
+  const bridgeSupportsLocation = bridgeApi?.supportsTerminalLocation === true;
+  const canUseBridge = display === "auto" && bridgeApi && (bridgeSupportsLocation || location !== "panel");
+  if (canUseBridge) {
     try {
-      await bridgeApi.openTerminal(address);
+      await bridgeApi.openTerminal(address, undefined, { location });
       return;
     } catch {
       // fall back to built-in Pseudoterminal
@@ -392,9 +388,13 @@ async function openHerdrTerminalByAddress(
     vscode.extensions.getExtension("lucacicii.herdr-core-bridge") ??
       vscode.extensions.getExtension("lucacicii.herdr-bridge")
   );
-  if (display === "auto" && hasHerdrBridge) {
+  const canUseBridgeCommand = display === "auto" && hasHerdrBridge && (bridgeSupportsLocation || location !== "panel");
+  if (canUseBridgeCommand) {
     try {
-      await vscode.commands.executeCommand("herdrBridge.openTerminal", address);
+      await vscode.commands.executeCommand(
+        "herdrBridge.openTerminal",
+        bridgeSupportsLocation ? { terminalId: address, location } : address
+      );
       return;
     } catch {
       // fall back to built-in Pseudoterminal if command fails
@@ -626,7 +626,10 @@ export async function launchCommandInHerdr(options: {
     .get<string>("herdrResumeDisplay", "auto");
 
   const bridgeApi = tracker.getBridgeApi();
-  if (display === "auto" && bridgeApi) {
+  const location = terminalLocationSetting();
+  const bridgeSupportsLocation = bridgeApi?.supportsTerminalLocation === true;
+  const canUseBridge = display === "auto" && bridgeApi && (bridgeSupportsLocation || location !== "panel");
+  if (canUseBridge) {
     let res: { address: string; spaceId?: string };
     try {
       res = await bridgeApi.runAndOpen({
@@ -634,7 +637,8 @@ export async function launchCommandInHerdr(options: {
         line: options.command,
         name: uniqueName,
         labels: options.labels,
-        spaceId: targetSpaceId
+        spaceId: targetSpaceId,
+        location
       });
     } catch (err) {
       if (uniqueName && isHerdrNameConflictError(err)) {
@@ -643,7 +647,8 @@ export async function launchCommandInHerdr(options: {
           line: options.command,
           name: undefined,
           labels: options.labels,
-          spaceId: targetSpaceId
+          spaceId: targetSpaceId,
+          location
         });
       } else {
         throw err;
