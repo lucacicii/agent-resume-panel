@@ -452,6 +452,7 @@
       favorite: "star",
       setProjectAlias: "edit",
       openFolder: "folderOpen",
+      openTerminal: "terminal",
       openProject: "folderOpen",
       openInGhostty: "terminal",
       newChatSession: "chat",

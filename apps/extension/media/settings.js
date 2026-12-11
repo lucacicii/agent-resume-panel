@@ -23,14 +23,18 @@
 
   /** @type {string[]} */
   let projectMenuOrder = [];
+  /** @type {Array<{ id: string, title?: string, hint?: string, actions: string[] }>} */
+  let projectMenuGroups = [];
   /** @type {Set<string>} */
   let projectMenuChecked = new Set();
   /** @type {Record<string, string>} */
   let projectMenuLabels = {};
   /** @type {string[]} */
   let projectMenuDefaultMainActions = [];
-  /** @type {number | null} */
-  let draggedProjectMenuIndex = null;
+  /** @type {string | null} */
+  let draggedProjectMenuActionId = null;
+  /** @type {string | null} */
+  let draggedProjectMenuGroupId = null;
   let projectMenuDirty = false;
 
   /** @type {string[]} */
@@ -254,18 +258,51 @@
 
     if (!projectMenu) {
       projectMenuOrder = [];
+      projectMenuGroups = [];
       projectMenuChecked = new Set();
       projectMenuLabels = {};
       projectMenuDefaultMainActions = [];
       return;
     }
 
+    projectMenuGroups = Array.isArray(projectMenu.groups)
+      ? projectMenu.groups.filter(
+          (group) => group && typeof group.id === "string" && Array.isArray(group.actions)
+        )
+      : [];
+    if (projectMenuGroups.length === 0) {
+      projectMenuGroups = [{ id: "other", actions: [] }];
+    }
     projectMenuOrder = Array.isArray(projectMenu.order) ? [...projectMenu.order] : [];
+    projectMenuOrder = normalizeProjectMenuGroupOrder(projectMenuOrder);
+    if (projectMenuGroups[0]?.actions.length === 0) {
+      projectMenuGroups[0].actions = [...projectMenuOrder];
+    }
     projectMenuChecked = new Set(Array.isArray(projectMenu.mainActions) ? projectMenu.mainActions : []);
     projectMenuLabels = projectMenu.labels || {};
     projectMenuDefaultMainActions = Array.isArray(projectMenu.defaultMainActions)
       ? [...projectMenu.defaultMainActions]
       : [];
+  }
+
+  function normalizeProjectMenuGroupOrder(order) {
+    const ordered = [];
+    const seen = new Set();
+    for (const group of projectMenuGroups) {
+      for (const actionId of order) {
+        if (group.actions.includes(actionId) && !seen.has(actionId)) {
+          ordered.push(actionId);
+          seen.add(actionId);
+        }
+      }
+    }
+    for (const actionId of order) {
+      if (!seen.has(actionId)) {
+        ordered.push(actionId);
+        seen.add(actionId);
+      }
+    }
+    return ordered;
   }
 
   function loadSessionMenuState(sessionMenu) {
@@ -319,7 +356,7 @@
       }
     }
 
-    projectMenuOrder = order;
+    projectMenuOrder = normalizeProjectMenuGroupOrder(order);
     projectMenuChecked = new Set(projectMenuDefaultMainActions);
   }
 
@@ -641,99 +678,177 @@
     }
 
     projectMenuList.innerHTML = "";
+    const groups = projectMenuGroups.length
+      ? projectMenuGroups
+      : [{ id: "other", actions: [...projectMenuOrder] }];
+    const renderedActions = new Set();
 
-    projectMenuOrder.forEach((actionId, index) => {
-      const row = document.createElement("div");
-      row.className = "project-menu-row";
-      row.dataset.index = String(index);
+    for (const group of groups) {
+      const groupActions = projectMenuOrder.filter((actionId) => group.actions.includes(actionId));
+      if (groupActions.length === 0) {
+        continue;
+      }
+      for (const actionId of groupActions) {
+        renderedActions.add(actionId);
+      }
+      projectMenuList.appendChild(renderProjectMenuGroup(group, groupActions));
+    }
 
-      const handle = document.createElement("button");
-      handle.type = "button";
-      handle.className = "project-menu-drag-handle";
-      handle.title = uiStrings.dragHandleTitle || "Drag to reorder";
-      handle.setAttribute("aria-label", uiStrings.dragHandleTitle || "Drag to reorder");
-      handle.draggable = true;
-      handle.textContent = "⋮⋮";
+    const orphanActions = projectMenuOrder.filter((actionId) => !renderedActions.has(actionId));
+    if (orphanActions.length > 0) {
+      projectMenuList.appendChild(
+        renderProjectMenuGroup({ id: "other", actions: orphanActions }, orphanActions)
+      );
+    }
+  }
 
-      handle.addEventListener("dragstart", (event) => {
-        draggedProjectMenuIndex = index;
-        row.classList.add("is-dragging");
-        if (event.dataTransfer) {
-          event.dataTransfer.effectAllowed = "move";
-          event.dataTransfer.setData("text/plain", String(index));
-        }
-      });
+  function renderProjectMenuGroup(group, actionIds) {
+    const section = document.createElement("section");
+    section.className = "project-menu-group";
 
-      handle.addEventListener("dragend", () => {
-        draggedProjectMenuIndex = null;
-        clearProjectMenuDragState();
-      });
+    if (group.title) {
+      const title = document.createElement("h3");
+      title.className = "project-menu-group-title";
+      title.textContent = group.title;
+      section.appendChild(title);
+    }
 
-      row.addEventListener("dragover", (event) => {
-        event.preventDefault();
-        if (event.dataTransfer) {
-          event.dataTransfer.dropEffect = "move";
-        }
-        row.classList.add("drag-over");
-      });
+    if (group.hint) {
+      const hint = document.createElement("p");
+      hint.className = "project-menu-group-hint";
+      hint.textContent = group.hint;
+      section.appendChild(hint);
+    }
 
-      row.addEventListener("dragleave", () => {
-        row.classList.remove("drag-over");
-      });
+    const list = document.createElement("div");
+    list.className = "project-menu-list";
+    for (const actionId of actionIds) {
+      list.appendChild(renderProjectMenuRow(actionId, group));
+    }
+    section.appendChild(list);
+    return section;
+  }
 
-      row.addEventListener("drop", (event) => {
-        event.preventDefault();
-        const fromIndex =
-          draggedProjectMenuIndex ?? Number(event.dataTransfer?.getData("text/plain") ?? Number.NaN);
-        reorderProjectMenuItem(fromIndex, index);
-        clearProjectMenuDragState();
-      });
+  function renderProjectMenuRow(actionId, group) {
+    const row = document.createElement("div");
+    row.className = "project-menu-row";
+    row.dataset.actionId = actionId;
 
-      const checkbox = document.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.checked = projectMenuChecked.has(actionId);
-      checkbox.addEventListener("change", () => {
-        if (checkbox.checked) {
-          projectMenuChecked.add(actionId);
-        } else {
-          projectMenuChecked.delete(actionId);
-        }
-        projectMenuDirty = true;
-      });
+    const handle = document.createElement("button");
+    handle.type = "button";
+    handle.className = "project-menu-drag-handle";
+    handle.title = uiStrings.dragHandleTitle || "Drag to reorder";
+    handle.setAttribute("aria-label", uiStrings.dragHandleTitle || "Drag to reorder");
+    handle.draggable = true;
+    handle.textContent = "⋮⋮";
 
-      const label = document.createElement("span");
-      label.className = "project-menu-label";
-      label.textContent = projectMenuLabels[actionId] || actionId;
-
-      row.appendChild(handle);
-      row.appendChild(checkbox);
-      row.appendChild(label);
-      projectMenuList.appendChild(row);
+    handle.addEventListener("dragstart", (event) => {
+      draggedProjectMenuActionId = actionId;
+      draggedProjectMenuGroupId = group.id;
+      row.classList.add("is-dragging");
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", actionId);
+      }
     });
+
+    handle.addEventListener("dragend", () => {
+      clearProjectMenuDragState();
+    });
+
+    row.addEventListener("dragover", (event) => {
+      if (draggedProjectMenuGroupId !== group.id) {
+        return;
+      }
+      event.preventDefault();
+      if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = "move";
+      }
+      row.classList.add("drag-over");
+    });
+
+    row.addEventListener("dragleave", () => {
+      row.classList.remove("drag-over");
+    });
+
+    row.addEventListener("drop", (event) => {
+      event.preventDefault();
+      if (draggedProjectMenuGroupId !== group.id) {
+        clearProjectMenuDragState();
+        return;
+      }
+      const sourceActionId =
+        draggedProjectMenuActionId ?? event.dataTransfer?.getData("text/plain") ?? null;
+      reorderProjectMenuItem(sourceActionId, actionId);
+      clearProjectMenuDragState();
+    });
+
+    row.appendChild(handle);
+
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = projectMenuChecked.has(actionId);
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) {
+        projectMenuChecked.add(actionId);
+      } else {
+        projectMenuChecked.delete(actionId);
+      }
+      projectMenuDirty = true;
+    });
+    row.appendChild(checkbox);
+
+    const label = document.createElement("span");
+    label.className = "project-menu-label";
+    label.textContent = projectMenuLabels[actionId] || actionId;
+    row.appendChild(label);
+    return row;
   }
 
   function clearProjectMenuDragState() {
+    draggedProjectMenuActionId = null;
+    draggedProjectMenuGroupId = null;
     projectMenuList.querySelectorAll(".project-menu-row").forEach((row) => {
       row.classList.remove("is-dragging", "drag-over");
     });
   }
 
-  function reorderProjectMenuItem(fromIndex, toIndex) {
-    if (
-      !Number.isInteger(fromIndex) ||
-      !Number.isInteger(toIndex) ||
-      fromIndex === toIndex ||
-      fromIndex < 0 ||
-      toIndex < 0 ||
-      fromIndex >= projectMenuOrder.length ||
-      toIndex >= projectMenuOrder.length
-    ) {
+  function reorderProjectMenuItem(sourceActionId, targetActionId) {
+    if (!sourceActionId || !targetActionId || sourceActionId === targetActionId) {
       return;
     }
 
-    const next = [...projectMenuOrder];
-    const [item] = next.splice(fromIndex, 1);
-    next.splice(toIndex, 0, item);
+    const group = projectMenuGroups.find(
+      (entry) => entry.actions.includes(sourceActionId) && entry.actions.includes(targetActionId)
+    );
+    if (!group) {
+      return;
+    }
+
+    const groupOrder = projectMenuOrder.filter((actionId) => group.actions.includes(actionId));
+    const fromIndex = groupOrder.indexOf(sourceActionId);
+    const toIndex = groupOrder.indexOf(targetActionId);
+    if (fromIndex < 0 || toIndex < 0) {
+      return;
+    }
+
+    const [item] = groupOrder.splice(fromIndex, 1);
+    groupOrder.splice(toIndex, 0, item);
+
+    const next = [];
+    for (const entry of projectMenuGroups) {
+      if (entry.id === group.id) {
+        next.push(...groupOrder);
+      } else {
+        next.push(...projectMenuOrder.filter((actionId) => entry.actions.includes(actionId)));
+      }
+    }
+    for (const actionId of projectMenuOrder) {
+      if (!next.includes(actionId)) {
+        next.push(actionId);
+      }
+    }
+
     projectMenuOrder = next;
     projectMenuDirty = true;
     renderProjectMenuList();

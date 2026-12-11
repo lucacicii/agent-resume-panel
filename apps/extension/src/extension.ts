@@ -54,6 +54,7 @@ import { truncateText } from "./util/dialogText";
 import { agentIconPath } from "./icons/agentIcons";
 import { openCodexAppProject } from "./terminal/codexApp";
 import { openInGhostty, openProjectInGhostty } from "./terminal/ghosttyTerminal";
+import { terminalLocation } from "./terminal/terminalLocation";
 import { HerdrSessionTracker } from "./herdr/herdrSessionTracker";
 import {
   installHerdrCoreInTerminal,
@@ -787,6 +788,9 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       vscode.window.showInformationMessage(t("notification.resumeCommandCopied"));
     }),
     vscode.commands.registerCommand("agentResume.openFolder", (node?: unknown) => openFolder(tree, node)),
+    vscode.commands.registerCommand("agentResume.openProjectTerminal", (node?: unknown) =>
+      openProjectInTerminal(tree, node)
+    ),
     vscode.commands.registerCommand("agentResume.openProject", (nodeOrSession?: unknown) =>
       openFolderAndResume(context, tree, nodeOrSession)
     ),
@@ -2136,6 +2140,20 @@ async function openFolder(tree: SessionTreeProvider, node: unknown): Promise<voi
   }
 
   await vscode.commands.executeCommand("vscode.openFolder", projectUri(projectPath), true);
+}
+
+function openProjectInTerminal(tree: SessionTreeProvider, node: unknown): void {
+  const projectPath = tree.getProjectFromNode(node);
+  if (!projectPath) {
+    return;
+  }
+
+  const terminal = vscode.window.createTerminal({
+    name: basenameOrPath(projectPath),
+    cwd: projectUri(projectPath),
+    location: terminalLocation()
+  });
+  terminal.show();
 }
 
 async function openFolderAndResume(

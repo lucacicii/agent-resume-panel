@@ -5,6 +5,7 @@ export type ProjectMenuAction =
   | "favorite"
   | "setProjectAlias"
   | "openFolder"
+  | "openTerminal"
   | "openProject"
   | "openInGhostty"
   | "newChatSession"
@@ -24,6 +25,7 @@ export type ProjectMenuAction =
 
 export const ALL_PROJECT_MENU_ACTIONS: ProjectMenuAction[] = [
   "openFolder",
+  "openTerminal",
   "favorite",
   "setProjectAlias",
   "openProject",
@@ -44,7 +46,12 @@ export const ALL_PROJECT_MENU_ACTIONS: ProjectMenuAction[] = [
   "archiveProject"
 ];
 
-const DEFAULT_MAIN_ACTIONS: ProjectMenuAction[] = ["openFolder", "newCodexSession", "newClaudeSession"];
+const DEFAULT_MAIN_ACTIONS: ProjectMenuAction[] = [
+  "openFolder",
+  "openTerminal",
+  "newCodexSession",
+  "newClaudeSession"
+];
 
 const CONFIG_KEY = "projectMenu.mainActions";
 const ORDER_CONFIG_KEY = "projectMenu.itemOrder";
@@ -54,6 +61,7 @@ export function getProjectMenuActionLabels(): Record<ProjectMenuAction, string> 
     favorite: t("menu.project.favorite"),
     setProjectAlias: t("menu.project.setProjectAlias"),
     openFolder: t("menu.openFolder"),
+    openTerminal: t("menu.project.openTerminal"),
     openProject: t("menu.project.openProject"),
     openInGhostty: t("menu.project.openInGhostty"),
     newChatSession: t("menu.project.newChatSession"),
@@ -73,12 +81,20 @@ export function getProjectMenuActionLabels(): Record<ProjectMenuAction, string> 
   };
 }
 
+export interface ProjectMenuEditorGroup {
+  id: "newAgent" | "other";
+  title: string;
+  hint: string;
+  actions: ProjectMenuAction[];
+}
+
 export interface ProjectMenuEditorState {
   order: ProjectMenuAction[];
   mainActions: ProjectMenuAction[];
   allActions: ProjectMenuAction[];
   labels: Record<ProjectMenuAction, string>;
   defaultMainActions: ProjectMenuAction[];
+  groups: ProjectMenuEditorGroup[];
 }
 
 export function loadMainActions(config: vscode.WorkspaceConfiguration): ProjectMenuAction[] {
@@ -113,12 +129,34 @@ export function buildProjectMenuEditorState(
   const normalized = normalizeMainActions(mainActions);
   const order = normalizeItemOrder(itemOrder);
 
+  const newAgentActions: ProjectMenuAction[] = [];
+  const otherActions: ProjectMenuAction[] = [];
+  // New-session actions always render in the New Session submenu.
+  // Keep in sync with isProjectNewSessionAction in media/sidebarPanel.js.
+  for (const action of ALL_PROJECT_MENU_ACTIONS) {
+    (action.startsWith("new") && action.endsWith("Session") ? newAgentActions : otherActions).push(action);
+  }
+
   return {
     order,
     mainActions: normalized,
     allActions: ALL_PROJECT_MENU_ACTIONS,
     labels: getProjectMenuActionLabels(),
-    defaultMainActions: [...DEFAULT_MAIN_ACTIONS]
+    defaultMainActions: [...DEFAULT_MAIN_ACTIONS],
+    groups: [
+      {
+        id: "newAgent",
+        title: t("webview.settings.projectMenuGroupNewAgent"),
+        hint: t("webview.settings.projectMenuGroupNewAgentHint"),
+        actions: newAgentActions
+      },
+      {
+        id: "other",
+        title: t("webview.settings.projectMenuGroupOther"),
+        hint: t("webview.settings.projectMenuGroupOtherHint"),
+        actions: otherActions
+      }
+    ]
   };
 }
 

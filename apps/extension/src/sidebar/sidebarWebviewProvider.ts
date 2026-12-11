@@ -1333,6 +1333,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       unfavorite: "agentResume.unfavoriteProject",
       setProjectAlias: "agentResume.setProjectAlias",
       openFolder: "agentResume.openFolder",
+      openTerminal: "agentResume.openProjectTerminal",
       openProject: "agentResume.openProject",
       openInGhostty: "agentResume.openInGhostty",
       newChatSession: "agentResume.newChatSession",

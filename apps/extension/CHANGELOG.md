@@ -12,6 +12,7 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 #### 新增
 
+- **项目右键「从终端打开」**：在项目上右键选择「从终端打开」，直接在该项目目录启动 VS Code 集成终端，位置遵循「终端打开位置」设置；也可在「自定义项目菜单」中调整位置或收进「显示更多」。
 - **「项目」按名称筛选**：项目分组标题右侧新增漏斗按钮，打开后可按名称或路径实时模糊筛选。匹配在分页之前对全部活跃项目执行（收藏项目也包含在内）；无结果提示、× / Esc 清空，以及超过 200 条时的截断提示均已处理。
 
 #### 变更
@@ -980,6 +981,7 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 #### Added
 
+- **Open project in terminal**: right-click a project and choose **Open in Terminal** to start a VS Code integrated terminal in that project directory. The terminal position follows the **Terminal Location** setting, and the action can be reordered or moved under **Show More** in **Customize Project Menu**.
 - **Filter Projects by name**: a funnel button next to the Projects section header opens a live name/path fuzzy filter. Matching runs over every active project before the page cut (favorites included); empty results, clearing with × / Esc, and a truncation hint beyond 200 matches are handled.
 
 #### Changed

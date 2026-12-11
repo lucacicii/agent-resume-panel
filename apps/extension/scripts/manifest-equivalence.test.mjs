@@ -11,17 +11,17 @@ const extensionRoot = path.join(scriptDir, "..");
 
 const BASELINES = {
   openvsx: {
-    commands: 103,
-    menuEntries: 31,
+    commands: 104,
+    menuEntries: 32,
     submenus: 0,
-    activationEvents: 57,
+    activationEvents: 58,
     views: 1
   },
   marketplace: {
-    commands: 97,
-    menuEntries: 31,
+    commands: 98,
+    menuEntries: 32,
     submenus: 0,
-    activationEvents: 48,
+    activationEvents: 49,
     views: 1
   }
 };

@@ -80,6 +80,7 @@
     "onCommand:agentResume.openSessionManager",
     "onCommand:agentResume.newSession",
     "onCommand:agentResume.openFolder",
+    "onCommand:agentResume.openProjectTerminal",
     "onCommand:agentResume.openProject",
     "onCommand:agentResume.openInGhostty",
     "onCommand:agentResume.openInHerdr",
@@ -650,6 +651,7 @@
             "type": "string",
             "enum": [
               "openFolder",
+              "openTerminal",
               "favorite",
               "setProjectAlias",
               "openProject",
@@ -672,6 +674,7 @@
           },
           "default": [
             "openFolder",
+            "openTerminal",
             "newCodexSession",
             "newClaudeSession"
           ],
@@ -683,6 +686,7 @@
             "type": "string",
             "enum": [
               "openFolder",
+              "openTerminal",
               "favorite",
               "setProjectAlias",
               "openProject",
@@ -704,6 +708,7 @@
           },
           "default": [
             "openFolder",
+            "openTerminal",
             "favorite",
             "setProjectAlias",
             "openProject",
@@ -967,6 +972,11 @@
       {
         "command": "agentResume.openFolder",
         "title": "Open Folder",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.openProjectTerminal",
+        "title": "Open Project in Terminal",
         "category": "Agent Resume"
       },
       {
@@ -1374,6 +1384,10 @@
         },
         {
           "command": "agentResume.openProject",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openProjectTerminal",
           "when": "false"
         },
         {
