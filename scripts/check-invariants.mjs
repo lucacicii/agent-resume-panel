@@ -24,6 +24,7 @@ const INNER_HTML_ALLOWLIST = new Set([
   "apps/extension/media/previewMarkdown.js:el.innerHTML = html;",
   "apps/extension/media/sessionPreview.js:text.innerHTML = cached.html;",
   "apps/extension/media/sidebarPanel.js:svg.innerHTML = paths[name] || paths.more;",
+  "apps/extension/media/sidebarPanel.js:body.innerHTML = html;",
 ]);
 
 const SECRET_PATTERNS = [
