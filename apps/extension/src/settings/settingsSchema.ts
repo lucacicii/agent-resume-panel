@@ -55,6 +55,13 @@ export function getSettingSections(): SettingSection[] {
           enumLabels: Object.fromEntries(UI_LANGUAGE_OPTIONS.map((value) => [value, getUiLanguageOptionLabel(value)]))
         },
         {
+          key: "nestProjectsByDirectory",
+          label: t("settings.fieldNestProjectsByDirectoryLabel"),
+          description: t("settings.fieldNestProjectsByDirectoryDescription"),
+          type: "boolean",
+          default: true
+        },
+        {
           key: "editorNewSessionProvider",
           label: t("settings.fieldEditorNewSessionProviderLabel"),
           description: t("settings.fieldEditorNewSessionProviderDescription"),

@@ -487,13 +487,17 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     }, 200);
   };
   const replaceFavoriteDirWatcher = (favorites: string[]) => {
-    const nextPathsKey = [...favorites].map((favorite) => path.resolve(favorite)).sort().join("\n");
+    const scanEnabled = vscode.workspace
+      .getConfiguration("agentResume")
+      .get<boolean>("nestProjectsByDirectory", true);
+    const watchedFavorites = scanEnabled ? favorites : [];
+    const nextPathsKey = [...watchedFavorites].map((favorite) => path.resolve(favorite)).sort().join("\n");
     if (favoriteDirWatcher && favoriteDirWatcherPaths === nextPathsKey) {
       return;
     }
     favoriteDirWatcher?.dispose();
     const disposables: vscode.Disposable[] = [];
-    for (const favorite of favorites) {
+    for (const favorite of watchedFavorites) {
       const watcher = vscode.workspace.createFileSystemWatcher(
         new vscode.RelativePattern(vscode.Uri.file(path.resolve(favorite)), "*")
       );
@@ -519,6 +523,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
   tree.setSectionOrder(loadSectionOrder(context));
   tree.setProjectSessionSortMode((projectPath) => getProjectSessionSortMode(context, projectPath));
   const initialConfig = vscode.workspace.getConfiguration("agentResume");
+  tree.setNestProjectsByDirectory(initialConfig.get<boolean>("nestProjectsByDirectory", true));
   const herdrTracker = new HerdrSessionTracker(
     context,
     initialConfig.get<string>("herdrSocketPath", ""),
@@ -1145,6 +1150,12 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       })
     ),
     vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("agentResume.nestProjectsByDirectory")) {
+        tree.setNestProjectsByDirectory(
+          vscode.workspace.getConfiguration("agentResume").get<boolean>("nestProjectsByDirectory", true)
+        );
+        replaceFavoriteDirWatcher(tree.getFavoriteProjects());
+      }
       if (
         event.affectsConfiguration("agentResume.projectMenu.mainActions") ||
         event.affectsConfiguration("agentResume.projectMenu.itemOrder")

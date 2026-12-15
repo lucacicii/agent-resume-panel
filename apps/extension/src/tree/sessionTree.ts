@@ -152,6 +152,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private cachedArchivedProjectSessions = new Map<string, AgentSession[]>();
   private cachedArchivedStandaloneSessions: AgentSession[] = [];
   private favoriteDirectoryScanCache = new Map<string, string[]>();
+  private nestProjectsByDirectory = true;
   private summaryOverrides = new Map<string, string>();
   private projectSessionSortMode: (projectPath: string) => ProjectSessionSortMode = () => "updatedDesc";
   private projectAliasResolver: (projectPath: string) => string | undefined = () => undefined;
@@ -378,6 +379,15 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   setFavoriteProjects(projectPaths: string[]): void {
     this.favoriteProjects = projectPaths;
     this.queryDedupCache.clear();
+    this.favoriteDirectoryScanCache.clear();
+    this.onDidChangeTreeDataEmitter.fire();
+  }
+
+  setNestProjectsByDirectory(enabled: boolean): void {
+    if (this.nestProjectsByDirectory === enabled) {
+      return;
+    }
+    this.nestProjectsByDirectory = enabled;
     this.favoriteDirectoryScanCache.clear();
     this.onDidChangeTreeDataEmitter.fire();
   }
@@ -650,19 +660,26 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
           groupKey: `current:${projectTreeItemId(group.projectPath)}`,
           sessions: group.sessions,
           favorited: group.favorited
-        })
+        }),
+        this.nestProjectsByDirectory
       );
     }
 
     if (element.kind === "favoritesRoot") {
-      return await buildFavoriteProjectNodes(memoryFavorites, memorySessions, (favoritePath) =>
-        this.getFavoriteChildDirectories(favoritePath)
+      return await buildFavoriteProjectNodes(
+        memoryFavorites,
+        memorySessions,
+        this.nestProjectsByDirectory
+          ? (favoritePath) => this.getFavoriteChildDirectories(favoritePath)
+          : undefined,
+        this.nestProjectsByDirectory
       );
     }
 
     if (element.kind === "projectsRoot") {
       const allProjects = nestProjectNodesByPath(
-        groupByProject(memorySessions, new Set(memoryFavorites))
+        groupByProject(memorySessions, new Set(memoryFavorites)),
+        this.nestProjectsByDirectory
       );
       const visibleProjects: TreeNode[] = allProjects.slice(0, this.projectsVisibleCount);
       const remaining = Math.max(0, allProjects.length - visibleProjects.length);
@@ -978,7 +995,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
           candidatePaths: group.candidatePaths,
           sessions: [],
           favorited: group.favorited
-        })
+        }),
+        this.nestProjectsByDirectory
       );
     }
 
@@ -1023,7 +1041,10 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
             favorited: group.favorited
           }),
           (favoritePath) => !isArchivedFavorite(favoritePath),
-          (favoritePath) => this.getFavoriteChildDirectories(favoritePath)
+          this.nestProjectsByDirectory
+            ? (favoritePath) => this.getFavoriteChildDirectories(favoritePath)
+            : undefined,
+          this.nestProjectsByDirectory
         );
       }
 
@@ -1037,7 +1058,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
           sessionCount: g.sessionCount,
           candidatePaths: g.candidatePaths,
           sessions: [] as AgentSession[]
-        }))
+        })),
+        this.nestProjectsByDirectory
       );
       const visible: TreeNode[] = allProjects.slice(0, this.projectsVisibleCount);
       const remaining = Math.max(0, allProjects.length - visible.length);
@@ -1381,7 +1403,13 @@ function isStrictAncestorPath(ancestorPath: string, descendantPath: string): boo
   return normDescendant.startsWith(prefix);
 }
 
-function nestProjectNodesByPath(nodes: ProjectNode[]): ProjectNode[] {
+function nestProjectNodesByPath(nodes: ProjectNode[], enabled = true): ProjectNode[] {
+  if (!enabled) {
+    for (const node of nodes) {
+      node.childProjects = [];
+    }
+    return nodes;
+  }
   if (nodes.length <= 1) {
     return nodes;
   }
@@ -1432,7 +1460,8 @@ function collectCurrentProjectNodes<T extends { projectPath: string }>(
   groups: T[],
   favoritePaths: string[],
   matches: (group: T, scope: ProjectFilterScope) => boolean,
-  toNode: (group: T) => ProjectNode
+  toNode: (group: T) => ProjectNode,
+  nestProjects = true
 ): ProjectNode[] {
   if (!workspaceRoots.length) {
     return [];
@@ -1477,7 +1506,7 @@ function collectCurrentProjectNodes<T extends { projectPath: string }>(
       });
     }
   }
-  return nestProjectNodesByPath(collected);
+  return nestProjectNodesByPath(collected, nestProjects);
 }
 
 const IGNORED_FAVORITE_CHILD_DIRS: Record<string, true> = { node_modules: true };
@@ -1509,7 +1538,8 @@ async function collectFavoriteProjectNodes<T extends { projectPath: string }>(
   isExactFavorite: (group: T, favoritePath: string) => boolean,
   toNode: (group: T) => ProjectNode,
   shouldIncludeEmptyFavorite?: (favoritePath: string) => boolean,
-  getChildDirectories?: (favoritePath: string) => Promise<string[]>
+  getChildDirectories?: (favoritePath: string) => Promise<string[]>,
+  nestProjects = true
 ): Promise<ProjectNode[]> {
   const collected: ProjectNode[] = [];
   const seenPaths = new Set<string>();
@@ -1574,13 +1604,14 @@ async function collectFavoriteProjectNodes<T extends { projectPath: string }>(
       }
     }
   }
-  return nestProjectNodesByPath(collected);
+  return nestProjectNodesByPath(collected, nestProjects);
 }
 
 async function buildFavoriteProjectNodes(
   favoritePaths: string[],
   sessions: AgentSession[],
-  getChildDirectories?: (favoritePath: string) => Promise<string[]>
+  getChildDirectories?: (favoritePath: string) => Promise<string[]>,
+  nestProjects = true
 ): Promise<ProjectNode[]> {
   const groups = buildProjectList(sessions, favoritePaths);
   return await collectFavoriteProjectNodes(
@@ -1598,7 +1629,8 @@ async function buildFavoriteProjectNodes(
       favorited: group.favorited
     }),
     undefined,
-    getChildDirectories
+    getChildDirectories,
+    nestProjects
   );
 }
 

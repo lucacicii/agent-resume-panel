@@ -400,6 +400,11 @@
           "default": "editorBeside",
           "description": "Where VS Code integrated resume terminals should open."
         },
+        "agentResume.nestProjectsByDirectory": {
+          "type": "boolean",
+          "default": true,
+          "description": "Nest child projects under ancestor directory nodes in the sidebar project tree. Disable to show all projects flat."
+        },
         "agentResume.enableVsCodeTerminalImagesHint": {
           "type": "boolean",
           "default": true,
