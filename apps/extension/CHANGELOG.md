@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.40.8]
+
 #### 新增
 
 - **更新后展示更新内容**：扩展升级后会在侧边栏弹出更新内容，完整展示 `CHANGELOG.md` 的全部版本历史，支持 Markdown 渲染与滚动浏览；也可随时通过命令 `Agent Resume: Show What's New` 手动打开。与扩展重载提示同时触发时会跳过本次，避免打断重载。
@@ -997,6 +999,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.40.8]
 
 #### Added
 
