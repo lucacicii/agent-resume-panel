@@ -56,7 +56,7 @@ export type SidebarTabId = "sessions" | "gtd" | "notes";
 const ACTIVE_TAB_STORAGE_KEY = "agentResume.sidebar.activeTab";
 const SESSION_KIND_FILTER_KEY = "agentResume.sidebar.sessionKindFilter";
 const EXPANDED_PROJECTS_KEY = "agentResume.sidebar.expandedProjects";
-const COLLAPSED_CURRENT_PARENTS_KEY = "agentResume.sidebar.collapsedCurrentParents";
+const COLLAPSED_PROJECT_PARENTS_KEY = "agentResume.sidebar.collapsedProjectParents";
 const EXPANDED_GTD_KEY = "agentResume.sidebar.expandedGtd";
 const MCP_PROMO_DISMISSED_KEY = "agentResume.sidebar.mcpPromoDismissed";
 /** Hard stop for the Projects name filter; keeps huge workspaces responsive. */
@@ -195,7 +195,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
   private view?: vscode.WebviewView;
   private activeTab: SidebarTabId;
   private expandedProjects: Set<string>;
-  private collapsedCurrentParents: Set<string>;
+  private collapsedProjectParents: Set<string>;
   private expandedGtdStatuses: Set<GtdStatus>;
   private pendingPostTimer: ReturnType<typeof setTimeout> | undefined;
   private descriptionText: string | undefined;
@@ -226,8 +226,8 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     this.expandedProjects = new Set(
       deps.context.workspaceState.get<string[]>(EXPANDED_PROJECTS_KEY, [])
     );
-    this.collapsedCurrentParents = new Set(
-      deps.context.workspaceState.get<string[]>(COLLAPSED_CURRENT_PARENTS_KEY, [])
+    this.collapsedProjectParents = new Set(
+      deps.context.workspaceState.get<string[]>(COLLAPSED_PROJECT_PARENTS_KEY, [])
     );
     const savedGtd = deps.context.workspaceState.get<string[]>(EXPANDED_GTD_KEY, []);
     this.expandedGtdStatuses = new Set(savedGtd.filter(isGtdStatus));
@@ -1024,16 +1024,16 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
           return;
         }
         const cached = this.projectCache.get(key);
-        const isCurrentParent = key.startsWith("current:") && Boolean(cached?.childProjects?.length);
-        if (isCurrentParent) {
+        const hasChildProjects = Boolean(cached?.childProjects?.length);
+        if (hasChildProjects) {
           if (message.expanded) {
-            this.collapsedCurrentParents.delete(key);
+            this.collapsedProjectParents.delete(key);
           } else {
-            this.collapsedCurrentParents.add(key);
+            this.collapsedProjectParents.add(key);
           }
           await this.deps.context.workspaceState.update(
-            COLLAPSED_CURRENT_PARENTS_KEY,
-            [...this.collapsedCurrentParents]
+            COLLAPSED_PROJECT_PARENTS_KEY,
+            [...this.collapsedProjectParents]
           );
         } else {
           if (message.expanded) {
@@ -1072,16 +1072,16 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       case "collapseAll":
         this.expandedProjects.clear();
         for (const [key, node] of this.projectCache.entries()) {
-          if (key.startsWith("current:") && Boolean(node.childProjects?.length)) {
-            this.collapsedCurrentParents.add(key);
+          if (Boolean(node.childProjects?.length)) {
+            this.collapsedProjectParents.add(key);
           }
         }
         this.expandedGtdStatuses.clear();
         await Promise.all([
           this.deps.context.workspaceState.update(EXPANDED_PROJECTS_KEY, []),
           this.deps.context.workspaceState.update(
-            COLLAPSED_CURRENT_PARENTS_KEY,
-            [...this.collapsedCurrentParents]
+            COLLAPSED_PROJECT_PARENTS_KEY,
+            [...this.collapsedProjectParents]
           ),
           this.deps.context.workspaceState.update(EXPANDED_GTD_KEY, [])
         ]);
@@ -1564,10 +1564,9 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       const key = child.groupKey ?? projectTreeItemId(child.projectPath);
       this.projectCache.set(key, child);
       const hasChildProjects = Boolean(child.childProjects && child.childProjects.length > 0);
-      const expanded =
-        key.startsWith("current:") && hasChildProjects
-          ? !this.collapsedCurrentParents.has(key)
-          : this.expandedProjects.has(key);
+      const expanded = hasChildProjects
+        ? !this.collapsedProjectParents.has(key)
+        : this.expandedProjects.has(key);
       const sessions: SidebarSessionDto[] = [];
       let projectRemaining = 0;
       if (expanded) {

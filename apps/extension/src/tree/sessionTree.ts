@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { AgentSession, basenameOrPath, compactPath } from "../history";
@@ -150,6 +151,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private cachedProjectSessions = new Map<string, AgentSession[]>();
   private cachedArchivedProjectSessions = new Map<string, AgentSession[]>();
   private cachedArchivedStandaloneSessions: AgentSession[] = [];
+  private favoriteDirectoryScanCache = new Map<string, string[]>();
   private summaryOverrides = new Map<string, string>();
   private projectSessionSortMode: (projectPath: string) => ProjectSessionSortMode = () => "updatedDesc";
   private projectAliasResolver: (projectPath: string) => string | undefined = () => undefined;
@@ -376,11 +378,24 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   setFavoriteProjects(projectPaths: string[]): void {
     this.favoriteProjects = projectPaths;
     this.queryDedupCache.clear();
+    this.favoriteDirectoryScanCache.clear();
     this.onDidChangeTreeDataEmitter.fire();
   }
 
   getFavoriteProjects(): string[] {
     return this.favoriteProjects;
+  }
+
+  private getFavoriteChildDirectories(favoritePath: string): Promise<string[]> {
+    const normalized = normalizeComparePath(favoritePath);
+    const cached = this.favoriteDirectoryScanCache.get(normalized);
+    if (cached) {
+      return Promise.resolve(cached);
+    }
+    return readFavoriteChildDirectories(favoritePath).then((childPaths) => {
+      this.favoriteDirectoryScanCache.set(normalized, childPaths);
+      return childPaths;
+    });
   }
 
   setSectionOrder(order: SectionKind[]): void {
@@ -536,11 +551,14 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
         item.description = `${count}`;
         item.tooltip = buildProjectTooltip(element.projectPath, alias, this.hasProjectNoteResolver(element.projectPath));
         const isCurrent = Boolean(element.groupKey?.startsWith("current:"));
+        const isFavorite = Boolean(element.groupKey?.startsWith("favorite:"));
         item.id = element.archived
           ? `agentResume.project.archived:${element.projectId ?? projectTreeItemId(element.projectPath)}`
           : isCurrent
             ? `agentResume.project.current:${element.projectId ?? projectTreeItemId(element.projectPath)}`
-            : projectTreeItemId(element.projectPath);
+            : isFavorite
+              ? `agentResume.project.favorite:${element.projectId ?? projectTreeItemId(element.projectPath)}`
+              : projectTreeItemId(element.projectPath);
         item.iconPath = new vscode.ThemeIcon(
           element.archived ? "archive" : element.favorited ? "star-full" : "folder"
         );
@@ -637,11 +655,15 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     }
 
     if (element.kind === "favoritesRoot") {
-      return buildFavoriteProjectNodes(memoryFavorites, memorySessions);
+      return await buildFavoriteProjectNodes(memoryFavorites, memorySessions, (favoritePath) =>
+        this.getFavoriteChildDirectories(favoritePath)
+      );
     }
 
     if (element.kind === "projectsRoot") {
-      const allProjects = groupByProject(memorySessions, new Set(memoryFavorites));
+      const allProjects = nestProjectNodesByPath(
+        groupByProject(memorySessions, new Set(memoryFavorites))
+      );
       const visibleProjects: TreeNode[] = allProjects.slice(0, this.projectsVisibleCount);
       const remaining = Math.max(0, allProjects.length - visibleProjects.length);
       if (remaining > 0) {
@@ -720,14 +742,36 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
           matchesProjectScope(favoritePath, this.projectFilter!)
         )
       : this.favoriteProjects;
-    return [
-      ...buildFavoriteProjectNodes(memoryFavorites, memorySessions),
-      ...groupByProject(memorySessions, new Set(memoryFavorites))
-    ];
+    const byPath = new Map<string, ProjectNode>();
+    for (const group of buildProjectList(memorySessions, memoryFavorites)) {
+      byPath.set(normalizeComparePath(group.projectPath), {
+        kind: "project",
+        projectPath: group.projectPath,
+        sessions: group.sessions,
+        favorited: group.favorited
+      });
+    }
+    for (const favoritePath of memoryFavorites) {
+      const resolved = path.resolve(favoritePath);
+      const norm = normalizeComparePath(resolved);
+      if (byPath.has(norm)) {
+        continue;
+      }
+      byPath.set(norm, {
+        kind: "project",
+        projectPath: resolved,
+        groupKey: projectTreeItemId(resolved),
+        sessionCount: 0,
+        sessions: [],
+        favorited: true
+      });
+    }
+    return [...byPath.values()];
   }
 
   refresh(): void {
     this.queryDedupCache.clear();
+    this.favoriteDirectoryScanCache.clear();
     this.invalidateSessionsCache();
     this.onDidChangeTreeDataEmitter.fire();
   }
@@ -950,7 +994,6 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       ]);
       this.cachedProjectGroups = projectGroups;
       if (element.kind === "favoritesRoot") {
-        const withSessions = this.cachedProjectGroups.filter((g) => g.favorited);
         const scopedFavorites = this.projectFilter
           ? this.favoriteProjects.filter((favoritePath) => matchesProjectScope(favoritePath, this.projectFilter!))
           : this.favoriteProjects;
@@ -960,50 +1003,44 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
               isFavoriteProject([favoritePath], ap.projectPath) ||
               ap.candidatePaths.some((candidate) => isFavoriteProject([favoritePath], candidate))
           );
-        const emptyFavorites = scopedFavorites
-          .filter(
-            (favoritePath) =>
-              !isArchivedFavorite(favoritePath) &&
-              !withSessions.some(
-                (g) =>
-                  isFavoriteProject([favoritePath], g.projectPath) ||
-                  g.candidatePaths.some((candidate) => isFavoriteProject([favoritePath], candidate))
-              )
-          )
-          .map((favoritePath) => ({
+        return await collectFavoriteProjectNodes(
+          scopedFavorites,
+          this.cachedProjectGroups,
+          (group, scope) =>
+            matchesProjectScope(group.projectPath, scope) ||
+            group.candidatePaths.some((candidate) => matchesProjectScope(candidate, scope)),
+          (group, favoritePath) =>
+            isFavoriteProject([favoritePath], group.projectPath) ||
+            group.candidatePaths.some((candidate) => isFavoriteProject([favoritePath], candidate)),
+          (group) => ({
             kind: "project" as const,
-            projectPath: path.resolve(favoritePath),
-            groupKey: projectTreeItemId(favoritePath),
-            sessionCount: 0,
+            projectPath: group.projectPath,
+            projectId: group.projectId,
+            groupKey: `favorite:${group.groupKey}`,
+            sessionCount: group.sessionCount,
+            candidatePaths: group.candidatePaths,
             sessions: [] as AgentSession[],
-            favorited: true
-          }));
-        return [
-          ...withSessions.map((g) => ({
-            kind: "project" as const,
-            projectPath: g.projectPath,
-            projectId: g.projectId,
-            groupKey: g.groupKey,
-            sessionCount: g.sessionCount,
-            candidatePaths: g.candidatePaths,
-            sessions: [] as AgentSession[],
-            favorited: true
-          })),
-          ...emptyFavorites
-        ];
+            favorited: group.favorited
+          }),
+          (favoritePath) => !isArchivedFavorite(favoritePath),
+          (favoritePath) => this.getFavoriteChildDirectories(favoritePath)
+        );
       }
 
       const nonFavorites = this.cachedProjectGroups.filter((g) => !g.favorited);
-      const visible: TreeNode[] = nonFavorites.slice(0, this.projectsVisibleCount).map((g) => ({
-        kind: "project" as const,
-        projectPath: g.projectPath,
-        projectId: g.projectId,
-        groupKey: g.groupKey,
-        sessionCount: g.sessionCount,
-        candidatePaths: g.candidatePaths,
-        sessions: [] as AgentSession[]
-      }));
-      const remaining = Math.max(0, nonFavorites.length - visible.length);
+      const allProjects = nestProjectNodesByPath(
+        nonFavorites.map((g) => ({
+          kind: "project" as const,
+          projectPath: g.projectPath,
+          projectId: g.projectId,
+          groupKey: g.groupKey,
+          sessionCount: g.sessionCount,
+          candidatePaths: g.candidatePaths,
+          sessions: [] as AgentSession[]
+        }))
+      );
+      const visible: TreeNode[] = allProjects.slice(0, this.projectsVisibleCount);
+      const remaining = Math.max(0, allProjects.length - visible.length);
       if (remaining > 0) {
         visible.push({ kind: "showMoreProjects", remaining });
       }
@@ -1443,32 +1480,126 @@ function collectCurrentProjectNodes<T extends { projectPath: string }>(
   return nestProjectNodesByPath(collected);
 }
 
-function buildFavoriteProjectNodes(favoritePaths: string[], sessions: AgentSession[]): ProjectNode[] {
-  const withSessions = buildProjectList(sessions, favoritePaths).filter((group) => group.favorited);
-  const emptyFavorites = favoritePaths
-    .filter(
-      (favoritePath) =>
-        !withSessions.some(
-          (group) =>
-            isFavoriteProject([favoritePath], group.projectPath) ||
-            group.sessions.some((session) => isFavoriteProject([favoritePath], session.projectPath))
-        )
-    )
-    .map((favoritePath) => ({
-      kind: "project" as const,
-      projectPath: path.resolve(favoritePath),
-      sessions: [] as AgentSession[],
-      favorited: true
-    }));
-  return [
-    ...withSessions.map((group) => ({
+const IGNORED_FAVORITE_CHILD_DIRS: Record<string, true> = { node_modules: true };
+
+async function readFavoriteChildDirectories(favoritePath: string): Promise<string[]> {
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(favoritePath, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const childPaths: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) {
+      continue;
+    }
+    if (entry.name.startsWith(".") || IGNORED_FAVORITE_CHILD_DIRS[entry.name]) {
+      continue;
+    }
+    childPaths.push(path.join(favoritePath, entry.name));
+  }
+  return childPaths.sort((a, b) => path.basename(a).localeCompare(path.basename(b)));
+}
+
+async function collectFavoriteProjectNodes<T extends { projectPath: string }>(
+  favoritePaths: string[],
+  groups: T[],
+  matches: (group: T, scope: ProjectFilterScope) => boolean,
+  isExactFavorite: (group: T, favoritePath: string) => boolean,
+  toNode: (group: T) => ProjectNode,
+  shouldIncludeEmptyFavorite?: (favoritePath: string) => boolean,
+  getChildDirectories?: (favoritePath: string) => Promise<string[]>
+): Promise<ProjectNode[]> {
+  const collected: ProjectNode[] = [];
+  const seenPaths = new Set<string>();
+  for (const rawFavoritePath of favoritePaths) {
+    const favoritePath = path.resolve(rawFavoritePath);
+    const normFavorite = normalizeComparePath(favoritePath);
+    if (seenPaths.has(normFavorite)) {
+      continue;
+    }
+    const scope = buildProjectFilterScope([favoritePath]);
+    const matched = groups.filter((group) => matches(group, scope));
+    const hasExactFavorite = matched.some((group) => isExactFavorite(group, favoritePath));
+    const descendantMatchedCount = matched.filter(
+      (group) => normalizeComparePath(group.projectPath) !== normFavorite
+    ).length;
+    const includeEmptyFavorite =
+      !shouldIncludeEmptyFavorite || shouldIncludeEmptyFavorite(favoritePath);
+    if (!hasExactFavorite && includeEmptyFavorite) {
+      seenPaths.add(normFavorite);
+      collected.push({
+        kind: "project",
+        projectPath: favoritePath,
+        groupKey: `favorite:${projectTreeItemId(favoritePath)}`,
+        sessionCount: 0,
+        sessions: [],
+        favorited: true
+      });
+    }
+    for (const group of matched) {
+      const norm = normalizeComparePath(group.projectPath);
+      if (seenPaths.has(norm)) {
+        continue;
+      }
+      seenPaths.add(norm);
+      collected.push(toNode(group));
+    }
+    const hasProjectMarker = descendantMatchedCount === 0 && fs.existsSync(path.join(favoritePath, ".git"));
+    if (
+      includeEmptyFavorite &&
+      getChildDirectories &&
+      !hasProjectMarker &&
+      (!hasExactFavorite || descendantMatchedCount > 0)
+    ) {
+      const childPaths = await getChildDirectories(favoritePath);
+      for (const childPath of childPaths) {
+        if (shouldIncludeEmptyFavorite && !shouldIncludeEmptyFavorite(childPath)) {
+          continue;
+        }
+        const normChild = normalizeComparePath(childPath);
+        if (seenPaths.has(normChild)) {
+          continue;
+        }
+        seenPaths.add(normChild);
+        collected.push({
+          kind: "project",
+          projectPath: childPath,
+          groupKey: `favorite:${projectTreeItemId(childPath)}`,
+          sessionCount: 0,
+          sessions: [],
+          favorited: isFavoriteProject(favoritePaths, childPath)
+        });
+      }
+    }
+  }
+  return nestProjectNodesByPath(collected);
+}
+
+async function buildFavoriteProjectNodes(
+  favoritePaths: string[],
+  sessions: AgentSession[],
+  getChildDirectories?: (favoritePath: string) => Promise<string[]>
+): Promise<ProjectNode[]> {
+  const groups = buildProjectList(sessions, favoritePaths);
+  return await collectFavoriteProjectNodes(
+    favoritePaths,
+    groups,
+    (group, scope) =>
+      matchesProjectScope(group.projectPath, scope) ||
+      group.sessions.some((session) => matchesProjectScope(session.projectPath, scope)),
+    (group, favoritePath) => isFavoriteAmong([favoritePath], group.projectPath, group.sessions),
+    (group) => ({
       kind: "project" as const,
       projectPath: group.projectPath,
+      groupKey: `favorite:${projectTreeItemId(group.projectPath)}`,
       sessions: group.sessions,
-      favorited: true
-    })),
-    ...emptyFavorites
-  ];
+      favorited: group.favorited
+    }),
+    undefined,
+    getChildDirectories
+  );
 }
 
 function groupByProject(sessions: AgentSession[], excludeFavoritePaths = new Set<string>()): ProjectNode[] {

@@ -2176,25 +2176,7 @@
               "projectsFilter"
             );
           }
-          for (const proj of data.projects.items) {
-            const childScope = `top:${proj.key}`;
-            pushTreeRow(renderProjectRow(proj, 1, { keyScope: "top" }));
-            if (proj.expanded) {
-              for (const s of proj.sessions) {
-                pushTreeRow(renderSessionRow(s, 2, childScope));
-              }
-              if (proj.remaining > 0) {
-                pushTreeRow(
-                  renderShowMoreRow(
-                    2,
-                    proj.remaining,
-                    () => vscode.postMessage({ type: "showMore", target: "projectSessions", projectKey: proj.key }),
-                    `top:${proj.key}`
-                  )
-                );
-              }
-            }
-          }
+          renderProjectList(data.projects.items, 1, false, "top");
           if (!projectsFilterText && data.projects.remaining > 0) {
             pushTreeRow(
               renderShowMoreRow(

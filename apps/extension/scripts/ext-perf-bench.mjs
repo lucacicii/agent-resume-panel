@@ -748,7 +748,7 @@ async function runStatusPatchRegressionScenario() {
   provider.dirtyTabs = new Set();
   provider.deps.context = { workspaceState: { update: async () => undefined } };
   provider.expandedProjects = new Set();
-  provider.collapsedCurrentParents = new Set();
+  provider.collapsedProjectParents = new Set();
   provider.expandedGtdStatuses = new Set();
   await provider.handleMessage({ type: "toggleProject", projectKey: "p1", expanded: true });
   const dirtyAfterProject = provider.dirtyTabs.has("sessions");

@@ -476,7 +476,46 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       void refreshAcpChats(acpTree, false);
     }, 250);
   };
-  tree.setFavoriteProjects(loadFavoriteProjects(context));
+  let favoriteDirWatcher: vscode.Disposable | undefined;
+  let favoriteDirWatcherPaths = "";
+  let favoriteDirRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleFavoriteDirRefresh = () => {
+    clearTimeout(favoriteDirRefreshTimer);
+    favoriteDirRefreshTimer = setTimeout(() => {
+      favoriteDirRefreshTimer = undefined;
+      tree.refresh();
+    }, 200);
+  };
+  const replaceFavoriteDirWatcher = (favorites: string[]) => {
+    const nextPathsKey = [...favorites].map((favorite) => path.resolve(favorite)).sort().join("\n");
+    if (favoriteDirWatcher && favoriteDirWatcherPaths === nextPathsKey) {
+      return;
+    }
+    favoriteDirWatcher?.dispose();
+    const disposables: vscode.Disposable[] = [];
+    for (const favorite of favorites) {
+      const watcher = vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(vscode.Uri.file(path.resolve(favorite)), "*")
+      );
+      disposables.push(
+        watcher,
+        watcher.onDidCreate(scheduleFavoriteDirRefresh),
+        watcher.onDidChange(scheduleFavoriteDirRefresh),
+        watcher.onDidDelete(scheduleFavoriteDirRefresh)
+      );
+    }
+    favoriteDirWatcher = {
+      dispose: () => {
+        for (const disposable of disposables) {
+          disposable.dispose();
+        }
+      }
+    };
+    favoriteDirWatcherPaths = nextPathsKey;
+  };
+  const initialFavorites = loadFavoriteProjects(context);
+  tree.setFavoriteProjects(initialFavorites);
+  replaceFavoriteDirWatcher(initialFavorites);
   tree.setSectionOrder(loadSectionOrder(context));
   tree.setProjectSessionSortMode((projectPath) => getProjectSessionSortMode(context, projectPath));
   const initialConfig = vscode.workspace.getConfiguration("agentResume");
@@ -677,6 +716,8 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
         if (configRefreshTimer) {
           clearTimeout(configRefreshTimer);
         }
+        clearTimeout(favoriteDirRefreshTimer);
+        favoriteDirWatcher?.dispose();
       }
     },
     vscode.commands.registerCommand("agentResume.refresh", () => refresh(tree, true)),
@@ -856,8 +897,12 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     vscode.commands.registerCommand("agentResume.newOmpSession", (node?: unknown) => openNewSession(tree, node, "omp", context)),
     vscode.commands.registerCommand("agentResume.newAlmaSession", (node?: unknown) => openNewSession(tree, node, "alma", context)),
     vscode.commands.registerCommand("agentResume.newCodexAppSession", (node?: unknown) => openNewCodexAppSession(tree, node)),
-    vscode.commands.registerCommand("agentResume.favoriteProject", (node?: unknown) => favoriteProject(context, tree, node)),
-    vscode.commands.registerCommand("agentResume.unfavoriteProject", (node?: unknown) => unfavoriteProject(context, tree, node)),
+    vscode.commands.registerCommand("agentResume.favoriteProject", (node?: unknown) =>
+      favoriteProject(context, tree, node, replaceFavoriteDirWatcher)
+    ),
+    vscode.commands.registerCommand("agentResume.unfavoriteProject", (node?: unknown) =>
+      unfavoriteProject(context, tree, node, replaceFavoriteDirWatcher)
+    ),
     vscode.commands.registerCommand("agentResume.archiveProject", (node?: unknown) => void archiveProjectCommand(tree, node)),
     vscode.commands.registerCommand("agentResume.unarchiveProject", (node?: unknown) => void unarchiveProjectCommand(tree, node)),
     vscode.commands.registerCommand("agentResume.setProjectAlias", (node?: unknown) =>
@@ -2457,7 +2502,8 @@ function resolveProjectArchiveTarget(
 async function favoriteProject(
   context: vscode.ExtensionContext,
   tree: SessionTreeProvider,
-  node: unknown
+  node: unknown,
+  onFavoritesChanged?: (favorites: string[]) => void
 ): Promise<void> {
   const projectPath = tree.getProjectFromNode(node);
   if (!projectPath) {
@@ -2466,13 +2512,15 @@ async function favoriteProject(
 
   const favorites = await addFavoriteProject(context, projectPath);
   tree.setFavoriteProjects(favorites);
+  onFavoritesChanged?.(favorites);
   vscode.window.showInformationMessage(t("notification.projectAddedToFavorites"));
 }
 
 async function unfavoriteProject(
   context: vscode.ExtensionContext,
   tree: SessionTreeProvider,
-  node: unknown
+  node: unknown,
+  onFavoritesChanged?: (favorites: string[]) => void
 ): Promise<void> {
   const projectPath = tree.getProjectFromNode(node);
   if (!projectPath) {
@@ -2481,6 +2529,7 @@ async function unfavoriteProject(
 
   const favorites = await removeFavoriteProject(context, projectPath);
   tree.setFavoriteProjects(favorites);
+  onFavoritesChanged?.(favorites);
   vscode.window.showInformationMessage(t("notification.projectRemovedFromFavorites"));
 }
 
