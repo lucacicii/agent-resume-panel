@@ -10,6 +10,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **更新后展示更新内容**：扩展升级后会在侧边栏弹出更新内容，完整展示 `CHANGELOG.md` 的全部版本历史，支持 Markdown 渲染与滚动浏览；也可随时通过命令 `Agent Resume: Show What's New` 手动打开。与扩展重载提示同时触发时会跳过本次，避免打断重载。
+- **收藏项目目录树**：收藏项目中的子项目会按目录层级嵌套显示；收藏的父目录还会扫描并监听直接子目录，没有会话的空子目录也会显示，隐藏目录与 `node_modules` 会被忽略。
+- **按目录嵌套项目设置**：新增 `agentResume.nestProjectsByDirectory`（默认开启）。关闭后 Favorites、当前项目与项目列表全部平铺显示，并停止收藏目录扫描与监听。
+
 ### [2.40.7]
 
 #### 变更
@@ -991,6 +997,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **What's New after updates**: after upgrading, the extension shows an update notice in the sidebar with the full release history from `CHANGELOG.md`, rendered as Markdown with scrolling. Run `Agent Resume: Show What's New` anytime to open it manually. If the extension reload prompt is shown, the update notice waits until the next activation.
+- **Nested favorite project directories**: child projects under favorites are nested by directory hierarchy. Favorite container directories are also scanned and watched so empty direct subdirectories without sessions are shown, skipping hidden directories and `node_modules`.
+- **Nest projects by directory setting**: added `agentResume.nestProjectsByDirectory` (enabled by default). Disable it to show Favorites, Current Projects, and Projects flat and stop favorite-directory scanning and watching.
 
 ### [2.40.7]
 

@@ -49,6 +49,7 @@ import { saveSectionOrder, SectionKind } from "../tree/sectionOrder";
 import { ProjectNode, SessionNode, SessionTreeProvider } from "../tree/sessionTree";
 import { relativeTime } from "../util/relativeTime";
 import { promptReloadWindow } from "../upgrade/contributionSync";
+import type { SidebarWhatsNewNotice } from "../upgrade/whatsNew";
 import { getSidebarPanelUiStrings } from "../webview/uiStrings";
 
 export type SidebarTabId = "sessions" | "gtd" | "notes";
@@ -61,7 +62,7 @@ const EXPANDED_GTD_KEY = "agentResume.sidebar.expandedGtd";
 const MCP_PROMO_DISMISSED_KEY = "agentResume.sidebar.mcpPromoDismissed";
 /** Hard stop for the Projects name filter; keeps huge workspaces responsive. */
 const PROJECT_NAME_FILTER_LIMIT = 200;
-const WEBVIEW_ASSET_VERSION = "19";
+const WEBVIEW_ASSET_VERSION = "21";
 
 const HANDOFF_SOURCE_PROVIDERS = new Set([
   "codex",
@@ -204,6 +205,10 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
   private readyReloadAttempts = 0;
   private reloadPromptShown = false;
   private viewDisposables: vscode.Disposable[] = [];
+  private pendingWhatsNew:
+    | { id: number; notice: SidebarWhatsNewNotice; onShown?: () => void; shown: boolean }
+    | undefined;
+  private nextWhatsNewId = 1;
 
   private sessionCache = new Map<string, AgentSession>();
   private projectCache = new Map<string, ProjectNode>();
@@ -291,6 +296,29 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     if (this.view) {
       this.view.description = description;
     }
+  }
+
+  showWhatsNewNotice(notice: SidebarWhatsNewNotice, options?: { onShown?: () => void; reveal?: boolean }): void {
+    this.pendingWhatsNew = {
+      id: this.nextWhatsNewId,
+      notice,
+      onShown: options?.onShown,
+      shown: false
+    };
+    this.nextWhatsNewId += 1;
+    if (options?.reveal) {
+      void (async () => {
+        try {
+          await vscode.commands.executeCommand("workbench.view.extension.agentResume");
+          await vscode.commands.executeCommand(`${SidebarWebviewProvider.viewId}.focus`);
+        } catch {
+          // The view may already be visible; refresh below still posts the notice.
+        }
+        this.scheduleRefresh(20);
+      })();
+      return;
+    }
+    this.scheduleRefresh(10);
   }
 
   scheduleRefresh(delayMs = 50): void {
@@ -773,6 +801,10 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     }
     const mcpPromoDismissed = this.deps.context.globalState.get<boolean>(MCP_PROMO_DISMISSED_KEY, false);
     const showMcpPromo = !mcpPromoDismissed && getMcpStatusSummary().registeredClients.length === 0;
+    const visibleWhatsNew =
+      this.view.visible && this.webviewReadyReceived && this.pendingWhatsNew
+        ? this.pendingWhatsNew
+        : undefined;
     const message = {
       type: "state",
       activeTab: this.activeTab,
@@ -795,6 +827,13 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       mcpPromo: {
         visible: showMcpPromo
       },
+      whatsNew: visibleWhatsNew
+        ? {
+            id: visibleWhatsNew.id,
+            version: visibleWhatsNew.notice.version,
+            releases: visibleWhatsNew.notice.releases
+          }
+        : null,
       sessionsTab,
       gtdTab,
       notesTab
@@ -803,6 +842,10 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     this.lastHerdrAvailable = herdrAvailable;
     this.initialStateSent = true;
     await this.view.webview.postMessage(message);
+    if (visibleWhatsNew && !visibleWhatsNew.shown) {
+      visibleWhatsNew.shown = true;
+      visibleWhatsNew.onShown?.();
+    }
     if (measure) {
       const elapsed = Date.now() - startedAt;
       const bytes = JSON.stringify(message).length;
@@ -910,7 +953,9 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       enableScripts: true,
       localResourceRoots: [
         vscode.Uri.joinPath(this.deps.context.extensionUri, "media"),
-        vscode.Uri.joinPath(this.deps.context.extensionUri, "resources", "agents")
+        vscode.Uri.joinPath(this.deps.context.extensionUri, "resources", "agents"),
+        vscode.Uri.joinPath(this.deps.context.extensionUri, "node_modules", "marked", "lib"),
+        vscode.Uri.joinPath(this.deps.context.extensionUri, "node_modules", "dompurify", "dist")
       ]
     };
 
@@ -964,6 +1009,12 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     const scriptUri = webview.asWebviewUri(
       vscode.Uri.joinPath(extensionUri, "media", `sidebarPanel.js`)
     );
+    const markedUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(extensionUri, "node_modules", "marked", "lib", "marked.umd.js")
+    );
+    const purifyUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(extensionUri, "node_modules", "dompurify", "dist", "purify.min.js")
+    );
     const nonce = createNonce();
     const versionQuery = `v=${WEBVIEW_ASSET_VERSION}${cacheBust ? `&r=${cacheBust}` : ""}`;
     return fs
@@ -971,6 +1022,8 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       .replaceAll("{{cspSource}}", webview.cspSource)
       .replaceAll("{{nonce}}", nonce)
       .replaceAll("{{styleUri}}", `${styleUri.toString()}?${versionQuery}`)
+      .replaceAll("{{markedUri}}", markedUri.toString())
+      .replaceAll("{{purifyUri}}", purifyUri.toString())
       .replaceAll("{{scriptUri}}", `${scriptUri.toString()}?${versionQuery}`);
   }
 
@@ -1134,6 +1187,13 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       case "dismissMcpPromo":
         await this.deps.context.globalState.update(MCP_PROMO_DISMISSED_KEY, true);
         await this.postState();
+        return;
+
+      case "dismissWhatsNew":
+        if (this.pendingWhatsNew) {
+          this.pendingWhatsNew = undefined;
+          await this.postState();
+        }
         return;
 
       case "openActiveSessions": {

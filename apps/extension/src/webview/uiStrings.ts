@@ -349,6 +349,8 @@ export function getSidebarPanelUiStrings(): Record<string, string> {
     mcpPromoConfigure: t("webview.sidebar.mcpPromoConfigure"),
     mcpPromoLearnMore: t("webview.sidebar.mcpPromoLearnMore"),
     mcpPromoDismiss: t("webview.sidebar.mcpPromoDismiss"),
+    whatsNewTitle: t("webview.sidebar.whatsNewTitle"),
+    whatsNewDismiss: t("webview.sidebar.whatsNewDismiss"),
     helpSectionRecent: t("webview.sidebar.helpSectionRecent"),
     helpSectionFavorites: t("webview.sidebar.helpSectionFavorites"),
     helpSectionProjects: t("webview.sidebar.helpSectionProjects"),

@@ -139,11 +139,18 @@ function createSidebarHarness() {
     ["context-menu", createFakeElement("div", "context-menu")],
     ["context-submenu", createFakeElement("div", "context-submenu")],
     ["hover-tooltip", createFakeElement("div", "hover-tooltip")],
-    ["mcp-promo-banner", createFakeElement("aside", "mcp-promo-banner")]
+    ["mcp-promo-banner", createFakeElement("aside", "mcp-promo-banner")],
+    ["whats-new-overlay", createFakeElement("div", "whats-new-overlay")],
+    ["whats-new-title", createFakeElement("h2", "whats-new-title")],
+    ["whats-new-version", createFakeElement("span", "whats-new-version")],
+    ["whats-new-close", createFakeElement("button", "whats-new-close")],
+    ["whats-new-body", createFakeElement("div", "whats-new-body")],
+    ["whats-new-dismiss", createFakeElement("button", "whats-new-dismiss")]
   ]);
   elements.get("context-menu").classList.add("hidden");
   elements.get("context-submenu").classList.add("hidden");
   elements.get("hover-tooltip").classList.add("hidden");
+  elements.get("whats-new-overlay").classList.add("hidden");
 
   const postedMessages = [];
   const docListeners = new Map();
@@ -1356,6 +1363,33 @@ function menuButtonLabels(menuEl) {
   assert.ok(parseInt(favChildSession.style.paddingLeft) > parseInt(favChild.style.paddingLeft));
   assert.ok(parseInt(projChild.style.paddingLeft) > parseInt(projParent.style.paddingLeft));
   assert.ok(parseInt(projChildSession.style.paddingLeft) > parseInt(projChild.style.paddingLeft));
+}
+
+// 14. Whats New overlay is confined to the sidebar webview and dismissible
+{
+  const h = createSidebarHarness();
+  const state = makeState();
+  state.whatsNew = {
+    id: 1,
+    version: "2.40.7",
+    releases: [{ version: "2.40.7", body: "新增\n• 更新内容" }]
+  };
+  h.sendState(state);
+  const overlay = h.elements.get("whats-new-overlay");
+  assert.equal(overlay.classList.contains("hidden"), false, "overlay becomes visible");
+  assert.equal(h.elements.get("whats-new-title").textContent, "What's New");
+  assert.equal(h.elements.get("whats-new-version").textContent, "v2.40.7");
+  assert.equal(h.elements.get("whats-new-body").querySelectorAll(".whats-new-release").length, 1);
+  h.elements.get("whats-new-dismiss").dispatchEvent("click");
+  assert.equal(overlay.classList.contains("hidden"), true, "dismiss hides overlay immediately");
+  assert.ok(h.postedMessages.some((msg) => msg.type === "dismissWhatsNew"));
+
+  h.sendState({ ...state, whatsNew: { ...state.whatsNew, id: 1 } });
+  assert.equal(overlay.classList.contains("hidden"), true, "same notice does not reopen after dismiss");
+  h.sendState({ ...state, whatsNew: { ...state.whatsNew, id: 2 } });
+  assert.equal(overlay.classList.contains("hidden"), false, "new notice reopens overlay");
+  h.sendState({ ...state, whatsNew: null });
+  assert.equal(overlay.classList.contains("hidden"), true, "clearing notice hides overlay");
 }
 
 console.log("sidebar-menu-folding.test.mjs: all assertions passed");

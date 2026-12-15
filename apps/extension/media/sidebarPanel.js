@@ -11,6 +11,12 @@
   const contextSubmenuEl = document.getElementById("context-submenu");
   const hoverTooltipEl = document.getElementById("hover-tooltip");
   const mcpPromoBannerEl = document.getElementById("mcp-promo-banner");
+  const whatsNewOverlayEl = document.getElementById("whats-new-overlay");
+  const whatsNewTitleEl = document.getElementById("whats-new-title");
+  const whatsNewVersionEl = document.getElementById("whats-new-version");
+  const whatsNewCloseEl = document.getElementById("whats-new-close");
+  const whatsNewBodyEl = document.getElementById("whats-new-body");
+  const whatsNewDismissEl = document.getElementById("whats-new-dismiss");
 
   /** @type {Record<string, string>} */
   let uiStrings = {};
@@ -57,6 +63,8 @@
   /** @type {ReturnType<typeof setTimeout> | null} */
   let projectFilterTimer = null;
   let projectFilterComposing = false;
+  let renderedWhatsNewId = null;
+  let dismissedWhatsNewId = null;
 
   function rowSig(...parts) {
     return `${staticRevToken}|${parts.join("\u0001")}`;
@@ -3269,6 +3277,108 @@
     ])}`;
   }
 
+  let whatsNewSanitizeHookRegistered = false;
+
+  function ensureWhatsNewSanitizeHook() {
+    if (whatsNewSanitizeHookRegistered || typeof DOMPurify === "undefined" || typeof DOMPurify.addHook !== "function") {
+      return;
+    }
+    whatsNewSanitizeHookRegistered = true;
+    DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+      if (node.tagName === "A" && node.hasAttribute("href")) {
+        node.setAttribute("target", "_blank");
+        node.setAttribute("rel", "noopener noreferrer");
+      }
+    });
+  }
+
+  function renderWhatsNewMarkdown(markdown) {
+    if (typeof marked === "undefined" || typeof DOMPurify === "undefined") {
+      return null;
+    }
+    try {
+      ensureWhatsNewSanitizeHook();
+      const html = marked.parse(markdown || "", { gfm: true, breaks: false });
+      return DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
+    } catch {
+      return null;
+    }
+  }
+
+  function hideWhatsNewOverlay() {
+    if (!whatsNewOverlayEl) {
+      return;
+    }
+    whatsNewOverlayEl.classList.add("hidden");
+  }
+
+  function renderWhatsNewOverlay() {
+    if (!whatsNewOverlayEl) {
+      return;
+    }
+    const notice = appState && appState.whatsNew;
+    if (
+      !notice ||
+      !Array.isArray(notice.releases) ||
+      notice.releases.length === 0 ||
+      notice.id === dismissedWhatsNewId
+    ) {
+      hideWhatsNewOverlay();
+      return;
+    }
+    if (renderedWhatsNewId !== notice.id) {
+      renderedWhatsNewId = notice.id;
+      if (whatsNewTitleEl) {
+        whatsNewTitleEl.textContent = uiStrings.whatsNewTitle || "What's New";
+      }
+      if (whatsNewVersionEl) {
+        whatsNewVersionEl.textContent = "v" + (notice.version || "");
+      }
+      if (whatsNewDismissEl) {
+        whatsNewDismissEl.textContent = uiStrings.whatsNewDismiss || "Got it";
+      }
+      if (whatsNewCloseEl) {
+        whatsNewCloseEl.setAttribute("aria-label", uiStrings.whatsNewDismiss || "Got it");
+      }
+      if (whatsNewBodyEl) {
+        whatsNewBodyEl.innerHTML = "";
+        for (const release of notice.releases) {
+          const section = document.createElement("section");
+          section.className = "whats-new-release";
+          if (notice.releases.length > 1) {
+            const title = document.createElement("h3");
+            title.className = "whats-new-release-title";
+            title.textContent = "v" + release.version;
+            section.appendChild(title);
+          }
+          const body = document.createElement("div");
+          body.className = "whats-new-release-body";
+          const markdown = typeof release.markdown === "string" ? release.markdown : "";
+          const html = renderWhatsNewMarkdown(markdown);
+          if (html !== null) {
+            body.innerHTML = html;
+            body.classList.add("markdown-body");
+          } else {
+            body.textContent = release.body || "";
+          }
+          section.appendChild(body);
+          whatsNewBodyEl.appendChild(section);
+        }
+        whatsNewBodyEl.scrollTop = 0;
+      }
+    }
+    whatsNewOverlayEl.classList.remove("hidden");
+  }
+
+  function dismissWhatsNew() {
+    const id = appState && appState.whatsNew ? appState.whatsNew.id : null;
+    if (id !== null && id !== undefined) {
+      dismissedWhatsNewId = id;
+    }
+    hideWhatsNewOverlay();
+    vscode.postMessage({ type: "dismissWhatsNew" });
+  }
+
   function renderAll() {
     if (!appState) {
       return;
@@ -3290,6 +3400,7 @@
       renderMcpPromoBanner();
     }
     renderTree();
+    renderWhatsNewOverlay();
   }
 
   document.addEventListener("visibilitychange", () => {
@@ -3431,6 +3542,12 @@
     renderAll();
   });
 
+  if (whatsNewCloseEl) {
+    whatsNewCloseEl.addEventListener("click", dismissWhatsNew);
+  }
+  if (whatsNewDismissEl) {
+    whatsNewDismissEl.addEventListener("click", dismissWhatsNew);
+  }
   document.addEventListener("click", (e) => {
     if (!contextMenuEl.contains(e.target) && !contextSubmenuEl.contains(e.target)) {
       closeMenus();
@@ -3438,6 +3555,10 @@
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if (whatsNewOverlayEl && !whatsNewOverlayEl.classList.contains("hidden")) {
+        dismissWhatsNew();
+        return;
+      }
       hideTooltip();
       closeMenus();
     }

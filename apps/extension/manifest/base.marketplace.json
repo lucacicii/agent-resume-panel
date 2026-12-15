@@ -109,6 +109,7 @@
     "onCommand:agentResume.renameAcpChat",
     "onCommand:agentResume.openAcpSettings",
     "onCommand:agentResume.openSettings",
+    "onCommand:agentResume.showWhatsNew",
     "onCommand:agentResume.configureMcp",
     "onCommand:agentResume.autoRenameSession"
   ],
@@ -1320,6 +1321,11 @@
       {
         "command": "agentResume.openDocumentation",
         "title": "Open Documentation",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.showWhatsNew",
+        "title": "Show What's New",
         "category": "Agent Resume"
       },
       {

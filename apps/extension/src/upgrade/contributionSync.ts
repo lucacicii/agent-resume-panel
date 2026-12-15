@@ -22,19 +22,20 @@ async function isAgentResumeSettingRegistered(key: string): Promise<boolean> {
   }
 }
 
-export async function promptReloadIfContributionsStale(context: vscode.ExtensionContext): Promise<void> {
+export async function promptReloadIfContributionsStale(context: vscode.ExtensionContext): Promise<boolean> {
   const declaresUiLanguage = Boolean(
     context.extension.packageJSON?.contributes?.configuration?.properties?.["agentResume.uiLanguage"]
   );
   if (!declaresUiLanguage) {
-    return;
+    return false;
   }
 
   if (await isAgentResumeSettingRegistered("uiLanguage")) {
-    return;
+    return false;
   }
 
   await promptReloadWindow(t("warning.extensionReloadRequiredAfterUpgrade"));
+  return true;
 }
 
 export async function promptReloadWindow(message: string): Promise<void> {

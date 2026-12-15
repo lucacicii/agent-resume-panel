@@ -183,6 +183,7 @@ import { PANEL_DOC_ISSUES, PANEL_DOC_README } from "./constants/docLinks";
 import { configureMcpCommand, syncBundledMcpIfInstalled } from "./mcp/configureMcpCommand";
 import { SidebarWebviewProvider } from "./sidebar/sidebarWebviewProvider";
 import { promptReloadIfContributionsStale } from "./upgrade/contributionSync";
+import { loadCurrentWhatsNewNotice, loadUpdateNotice, markWhatsNewShown } from "./upgrade/whatsNew";
 
 type NewSessionTarget = AgentProvider | "acp" | "codexApp" | "ghostty";
 type EditorCliProvider = Extract<
@@ -296,7 +297,7 @@ function normalizePathForMatch(dir?: string): string {
 
 export function activate(context: vscode.ExtensionContext): AgentResumePanelApi {
   extensionContext = context;
-  void promptReloadIfContributionsStale(context);
+  const reloadPrompt = promptReloadIfContributionsStale(context);
   syncBundledMcpIfInstalled(context);
   const tree = new SessionTreeProvider(context.extensionUri);
   const acpTree = new AcpChatTreeProvider(context.extensionUri);
@@ -593,6 +594,24 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     onOpenSettingsToSessionMenu: () => openSettingsPanelToSessionMenu(context),
     onOpenSettingsToMcp: () => openSettingsPanelToMcp(context)
   });
+  void reloadPrompt
+    .then(async (reloadPrompted) => {
+      if (reloadPrompted) {
+        return;
+      }
+      const pending = await loadUpdateNotice(context);
+      if (!pending) {
+        return;
+      }
+      sidebarProvider.showWhatsNewNotice(pending.notice, {
+        onShown: () => {
+          void markWhatsNewShown(context, pending.version);
+        }
+      });
+    })
+    .catch((error) => {
+      console.error("[agent-resume] update notice check failed:", error);
+    });
   const applyCurrentProjectFilterDescriptions = () => {
     const desc = currentProjectFilter.getDescriptionLabel();
     sidebarProvider.setDescription(desc);
@@ -928,6 +947,14 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       setProjectSortMode(context, tree, node, "titleDesc")
     ),
     vscode.commands.registerCommand("agentResume.openSettings", () => openSettingsPanel(context)),
+    vscode.commands.registerCommand("agentResume.showWhatsNew", async () => {
+      const notice = await loadCurrentWhatsNewNotice(context);
+      if (!notice) {
+        void vscode.window.showInformationMessage(t("whatsNew.unavailable"));
+        return;
+      }
+      sidebarProvider.showWhatsNewNotice(notice, { reveal: true });
+    }),
     vscode.commands.registerCommand("agentResume.openAcpSettings", () => openSettingsPanelToAcp(context)),
     vscode.commands.registerCommand("agentResume.configureMcp", async () => {
       await configureMcpCommand(context);
