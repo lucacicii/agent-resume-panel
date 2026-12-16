@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.40.11]
+
 #### 变更
 
 - **设置项按依赖关系动态显隐**：设置页会根据当前选项隐藏暂不生效的配置——Herdr 专属选项仅在启用 Herdr 时显示，Ghostty 自动粘贴延迟仅在启动模式为 `pasteCommand` 时显示，后台自动重命名空闲时间仅在开启后台重命名时显示。
@@ -1023,6 +1025,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.40.11]
 
 #### Changed
 
