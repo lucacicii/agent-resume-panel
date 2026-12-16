@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.41.0]
+
 #### 新增
 
 - **高性能多标签 GPU Webview 终端（支持 Kitty 图像，Herdr 与非 Herdr 全打通）**：基于 `restty`（`libghostty-vt` WASM + WebGPU / WebGL2）内置多标签 GPU 终端，支持 Kitty Graphics 协议图片渲染（含本地文件传图实时重写与安全路径校验）、中文字体自动匹配与离线加载、编程连字、VS Code 主题实时同步、`Cmd/Ctrl+F` 终端搜索以及 `Cmd/Ctrl + = / - / 0` 快捷缩放。
@@ -1032,6 +1034,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.41.0]
 
 #### Added
 
