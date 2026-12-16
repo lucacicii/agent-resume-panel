@@ -11,6 +11,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ### [Unreleased]
 
 - **恢复会话默认终端可选 Ghostty**：新增 `agentResume.resumeTerminal` 设置（默认 `vscode`，可选 `ghostty`）。点击会话、右键「恢复会话」、搜索/预览恢复按钮以及「打开文件夹并恢复」在进入终端路径时按该设置选择 VS Code 内置终端或 Ghostty；Claude/Codex 面板与 Herdr 自动恢复的优先级不变，「在 Ghostty 中打开」和「Resume with…」仍为显式选择。
+- **Herdr 终端支持在 Ghostty 中附着**：`agentResume.herdrResumeDisplay` 新增 `ghostty` 选项（通过 `hc attach` 附着到 herdr-core 终端）；设为 `auto` 时若 `resumeTerminal` 为 `ghostty` 也会走 Ghostty，覆盖 Herdr 恢复会话、默认 Herdr 新建会话和 Handoff 启动。
+
 ### [2.40.9]
 
 #### 新增
@@ -1012,6 +1014,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ### [Unreleased]
 
 - **Ghostty as the default resume terminal**: new `agentResume.resumeTerminal` setting (`vscode` by default, or `ghostty`). Clicking a session, Resume Session, resume buttons in search/preview, and Open Folder and Resume use it when they reach the terminal path; Claude/Codex panel and Herdr auto-resume precedence is unchanged, and Open in Ghostty / Resume with… remain explicit choices.
+- **Herdr terminals can attach in Ghostty**: `agentResume.herdrResumeDisplay` gains a `ghostty` option (attaches to herdr-core terminals via `hc attach`); with `auto`, setting `resumeTerminal` to `ghostty` also uses Ghostty for Herdr resume, default Herdr new sessions, and handoff launches.
+
 ### [2.40.9]
 
 #### Added

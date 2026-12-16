@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import * as vscode from "vscode";
+import { findHcBinary } from "../herdr/hcDaemon";
 import { AgentSession } from "../history";
 import { t } from "../i18n";
 import { buildResumeCommand } from "./commandBuilder";
@@ -16,42 +19,58 @@ export async function openProjectInGhostty(projectPath: string): Promise<void> {
 }
 
 export async function openInGhostty(session: AgentSession): Promise<void> {
+  await launchGhosttyCommand(buildResumeCommand(session), session.projectPath);
+}
+
+export async function openHerdrInGhostty(address: string, cwd?: string): Promise<boolean> {
+  const hcBinary = findHcBinary() ?? "hc";
+  const command = `${shellQuote(hcBinary)} attach --history 1000 ${shellQuote(address)}`;
+  const workingDirectory = cwd && existsSync(cwd) ? cwd : homedir();
+  return launchGhosttyCommand(command, workingDirectory);
+}
+
+async function launchGhosttyCommand(command: string, cwd: string): Promise<boolean> {
   const config = vscode.workspace.getConfiguration("agentResume");
   const ghosttyExecutable = config.get<string>("ghosttyExecutable", "Ghostty");
   const launchMode = config.get<string>("ghosttyLaunchMode", "pasteCommand");
   const autoPasteDelayMs = config.get<number>("ghosttyAutoPasteDelayMs", 900);
   const shell = process.env.SHELL || "/bin/zsh";
-  const resumeCommand = buildResumeCommand(session);
 
   try {
     if (launchMode === "executeCommand") {
       if (process.platform === "darwin") {
-        await launchMacGhosttyApp(ghosttyExecutable, session.projectPath, shell, resumeCommand);
-        return;
+        await launchMacGhosttyApp(ghosttyExecutable, cwd, shell, command);
+        return true;
       }
 
-      await launchGhosttyCli(ghosttyExecutable, session.projectPath, shell, resumeCommand);
-      return;
+      await launchGhosttyCli(ghosttyExecutable, cwd, shell, command);
+      return true;
     }
 
     if (launchMode === "copyCommand" || process.platform !== "darwin") {
-      await vscode.env.clipboard.writeText(resumeCommand);
-      await launchGhosttyShell(ghosttyExecutable, session.projectPath);
+      await vscode.env.clipboard.writeText(command);
+      await launchGhosttyShell(ghosttyExecutable, cwd);
       vscode.window.showInformationMessage(t("notification.ghosttyOpenedCopyPaste"));
-      return;
+      return true;
     }
 
-    await vscode.env.clipboard.writeText(resumeCommand);
-    await launchGhosttyShell(ghosttyExecutable, session.projectPath);
+    await vscode.env.clipboard.writeText(command);
+    await launchGhosttyShell(ghosttyExecutable, cwd);
+  } catch (error) {
+    vscode.window.showErrorMessage(t("error.failedOpenGhostty", formatError(error)));
+    return false;
+  }
+
+  try {
     await pasteClipboardAndSubmit(ghosttyExecutable, autoPasteDelayMs);
   } catch (error) {
-    if (launchMode === "pasteCommand") {
-      vscode.window.showErrorMessage(t("notification.ghosttyAutoPasteFailed", formatError(error)));
-      return;
-    }
-
-    vscode.window.showErrorMessage(t("error.failedOpenGhostty", formatError(error)));
+    vscode.window.showErrorMessage(t("notification.ghosttyAutoPasteFailed", formatError(error)));
   }
+  return true;
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 async function launchGhosttyShell(appOrExecutable: string, cwd: string): Promise<void> {

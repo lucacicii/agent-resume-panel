@@ -468,10 +468,11 @@
           "enum": [
             "auto",
             "vscode",
-            "herdrApp"
+            "herdrApp",
+            "ghostty"
           ],
           "default": "auto",
-          "description": "How Herdr-resumed terminals are displayed: auto (prefer Herdr Bridge extension, fallback to built-in VS Code PTY), vscode (built-in PTY), or herdrApp (activate Herdr desktop app)."
+          "description": "How Herdr-resumed terminals are displayed: auto (attach in Ghostty when Resume Terminal is ghostty; otherwise prefer Herdr Bridge extension, fallback to built-in VS Code PTY), vscode (built-in PTY), herdrApp (activate Herdr desktop app), or ghostty (attach via herdr-core in Ghostty)."
         },
         "agentResume.herdrSocketPath": {
           "type": "string",

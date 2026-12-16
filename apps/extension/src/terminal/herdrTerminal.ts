@@ -18,7 +18,28 @@ import type { AgentSession } from "../history";
 import { insertTerminalText } from "./terminalInput";
 import { t } from "../i18n";
 import { buildResumeCommand } from "./commandBuilder";
-import { terminalLocation, terminalLocationSetting } from "./terminalLocation";
+import { openHerdrInGhostty } from "./ghosttyTerminal";
+import {
+  resumeTerminalSetting,
+  terminalLocation,
+  terminalLocationSetting
+} from "./terminalLocation";
+
+type HerdrDisplayMode = "auto" | "vscode" | "herdrApp" | "ghostty";
+
+function herdrDisplayMode(): HerdrDisplayMode {
+  const raw = vscode.workspace
+    .getConfiguration("agentResume")
+    .get<string>("herdrResumeDisplay", "auto");
+  if (raw === "vscode" || raw === "herdrApp" || raw === "ghostty") {
+    return raw;
+  }
+  return "auto";
+}
+
+function shouldUseGhosttyForHerdr(display: HerdrDisplayMode): boolean {
+  return display === "ghostty" || (display === "auto" && resumeTerminalSetting() === "ghostty");
+}
 
 const PERSISTED_HERDR_TERMINALS_KEY = "agentResume.openHerdrTerminals.v1";
 
@@ -43,6 +64,9 @@ export function setHerdrExtensionContext(context: vscode.ExtensionContext | unde
 }
 
 export function notifyHerdrUsed(tracker: HerdrSessionTracker | undefined = activeTracker): void {
+  if (shouldUseGhosttyForHerdr(herdrDisplayMode())) {
+    return;
+  }
   void maybeRecommendHerdrBridge(extensionContext, tracker);
 }
 
@@ -349,7 +373,9 @@ export async function openHerdrResume(
   }
 
   await openHerdrTerminalByAddress(tracker, address, spaceId, session.title);
-  void maybeRecommendHerdrBridge(context ?? extensionContext, tracker);
+  if (!shouldUseGhosttyForHerdr(herdrDisplayMode())) {
+    void maybeRecommendHerdrBridge(context ?? extensionContext, tracker);
+  }
   return true;
 }
 
@@ -359,9 +385,15 @@ async function openHerdrTerminalByAddress(
   spaceId: string | undefined,
   title: string
 ): Promise<void> {
-  const display = vscode.workspace
-    .getConfiguration("agentResume")
-    .get<string>("herdrResumeDisplay", "auto");
+  const display = herdrDisplayMode();
+  const useGhostty = shouldUseGhosttyForHerdr(display);
+
+  if (useGhostty) {
+    const cwd = tracker.getTerminalByAddress(address)?.cwd;
+    if (await openHerdrInGhostty(address, cwd)) {
+      return;
+    }
+  }
 
   if (display === "herdrApp" && tracker.herdrApp.isAvailable()) {
     if (spaceId) {
@@ -374,7 +406,11 @@ async function openHerdrTerminalByAddress(
   const bridgeApi = tracker.getBridgeApi();
   const location = terminalLocationSetting();
   const bridgeSupportsLocation = bridgeApi?.supportsTerminalLocation === true;
-  const canUseBridge = display === "auto" && bridgeApi && (bridgeSupportsLocation || location !== "panel");
+  const canUseBridge =
+    !useGhostty &&
+    display === "auto" &&
+    bridgeApi &&
+    (bridgeSupportsLocation || location !== "panel");
   if (canUseBridge) {
     try {
       await bridgeApi.openTerminal(address, undefined, { location });
@@ -388,7 +424,11 @@ async function openHerdrTerminalByAddress(
     vscode.extensions.getExtension("lucacicii.herdr-core-bridge") ??
       vscode.extensions.getExtension("lucacicii.herdr-bridge")
   );
-  const canUseBridgeCommand = display === "auto" && hasHerdrBridge && (bridgeSupportsLocation || location !== "panel");
+  const canUseBridgeCommand =
+    !useGhostty &&
+    display === "auto" &&
+    hasHerdrBridge &&
+    (bridgeSupportsLocation || location !== "panel");
   if (canUseBridgeCommand) {
     try {
       await vscode.commands.executeCommand(
@@ -621,14 +661,17 @@ export async function launchCommandInHerdr(options: {
   const targetSpaceId =
     options.spaceId ||
     (options.cwd ? tracker.getSpaceByFolder(options.cwd)?.id : undefined);
-  const display = vscode.workspace
-    .getConfiguration("agentResume")
-    .get<string>("herdrResumeDisplay", "auto");
+  const display = herdrDisplayMode();
+  const useGhostty = shouldUseGhosttyForHerdr(display);
 
   const bridgeApi = tracker.getBridgeApi();
   const location = terminalLocationSetting();
   const bridgeSupportsLocation = bridgeApi?.supportsTerminalLocation === true;
-  const canUseBridge = display === "auto" && bridgeApi && (bridgeSupportsLocation || location !== "panel");
+  const canUseBridge =
+    !useGhostty &&
+    display === "auto" &&
+    bridgeApi &&
+    (bridgeSupportsLocation || location !== "panel");
   if (canUseBridge) {
     let res: { address: string; spaceId?: string };
     try {
@@ -709,6 +752,10 @@ export async function launchCommandInHerdr(options: {
     }
   }
   void tracker.refresh();
+
+  if (useGhostty && (await openHerdrInGhostty(created.address, options.cwd))) {
+    return { launched: true, prefillAddress: created.address };
+  }
 
   if (display === "herdrApp" && tracker.herdrApp.isAvailable()) {
     if (resolvedSpaceId) {
