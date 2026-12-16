@@ -10,6 +10,11 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 变更
+
+- **设置项按依赖关系动态显隐**：设置页会根据当前选项隐藏暂不生效的配置——Herdr 专属选项仅在启用 Herdr 时显示，Ghostty 自动粘贴延迟仅在启动模式为 `pasteCommand` 时显示，后台自动重命名空闲时间仅在开启后台重命名时显示。
+- **终端相关设置按功能分组**：「终端、Ghostty 与 Herdr」分区改为「终端与恢复」「Ghostty」「Herdr」三组卡片展示，相关配置集中在一起。
+
 ### [2.40.10]
 
 #### 变更
@@ -1018,6 +1023,11 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Changed
+
+- **Settings fields now show or hide based on dependencies**: Herdr-only options appear only while Herdr is enabled, the Ghostty auto-paste delay appears only for `pasteCommand`, and background auto-rename idle minutes appear only when background auto-rename is enabled.
+- **Terminal settings grouped by feature**: Terminal, Ghostty & Herdr now uses separate Terminal & Resume, Ghostty, and Herdr cards so related options stay together.
 
 ### [2.40.10]
 

@@ -9,6 +9,20 @@ type SettingFieldType = "string" | "number" | "boolean" | "enum" | "stringArray"
 
 export type SettingTier = "general" | "advanced";
 
+type SettingVisibilityValue = string | number | boolean;
+
+export type SettingVisibility =
+  | {
+      key: string;
+      equals?: SettingVisibilityValue;
+      notEquals?: SettingVisibilityValue;
+      in?: SettingVisibilityValue[];
+      notIn?: SettingVisibilityValue[];
+    }
+  | { allOf: SettingVisibility[] }
+  | { anyOf: SettingVisibility[] }
+  | { not: SettingVisibility };
+
 export interface SettingField {
   key: string;
   label: string;
@@ -20,6 +34,7 @@ export interface SettingField {
   minimum?: number;
   maximum?: number;
   tier?: SettingTier;
+  visibleWhen?: SettingVisibility;
 }
 
 interface SettingGroup {
@@ -289,139 +304,164 @@ export function getSettingSections(): SettingSection[] {
     {
       id: "terminal",
       title: t("settings.sectionTerminalTitle"),
-      fields: [
+      groups: [
         {
-          key: "terminalMode",
-          label: t("settings.fieldTerminalModeLabel"),
-          description: t("settings.fieldTerminalModeDescription"),
-          type: "enum",
-          default: "newPerSession",
-          enum: ["newPerSession"],
-          enumLabels: {
-            newPerSession: t("settings.enum.terminalModeNewPerSession")
-          }
+          id: "terminalDefaults",
+          title: t("settings.groupTerminalDefaultsTitle"),
+          fields: [
+            {
+              key: "terminalMode",
+              label: t("settings.fieldTerminalModeLabel"),
+              description: t("settings.fieldTerminalModeDescription"),
+              type: "enum",
+              default: "newPerSession",
+              enum: ["newPerSession"],
+              enumLabels: {
+                newPerSession: t("settings.enum.terminalModeNewPerSession")
+              }
+            },
+            {
+              key: "terminalLocation",
+              label: t("settings.fieldTerminalLocationLabel"),
+              description: t("settings.fieldTerminalLocationDescription"),
+              type: "enum",
+              default: "editorBeside",
+              enum: ["editorBeside", "panel"],
+              enumLabels: {
+                editorBeside: t("settings.enum.terminalLocationEditorBeside"),
+                panel: t("settings.enum.terminalLocationPanel")
+              }
+            },
+            {
+              key: "resumeTerminal",
+              label: t("settings.fieldResumeTerminalLabel"),
+              description: t("settings.fieldResumeTerminalDescription"),
+              type: "enum",
+              default: "vscode",
+              enum: ["vscode", "ghostty"],
+              enumLabels: {
+                vscode: t("settings.enum.resumeTerminalVscode"),
+                ghostty: t("settings.enum.resumeTerminalGhostty")
+              }
+            },
+            {
+              key: "enableVsCodeTerminalImagesHint",
+              label: t("settings.fieldEnableVsCodeTerminalImagesHintLabel"),
+              description: t("settings.fieldEnableVsCodeTerminalImagesHintDescription"),
+              type: "boolean",
+              default: true
+            }
+          ]
         },
         {
-          key: "terminalLocation",
-          label: t("settings.fieldTerminalLocationLabel"),
-          description: t("settings.fieldTerminalLocationDescription"),
-          type: "enum",
-          default: "editorBeside",
-          enum: ["editorBeside", "panel"],
-          enumLabels: {
-            editorBeside: t("settings.enum.terminalLocationEditorBeside"),
-            panel: t("settings.enum.terminalLocationPanel")
-          }
+          id: "ghostty",
+          title: t("settings.groupGhosttyTitle"),
+          fields: [
+            {
+              key: "ghosttyExecutable",
+              label: t("settings.fieldGhosttyExecutableLabel"),
+              description: t("settings.fieldGhosttyExecutableDescription"),
+              type: "string",
+              default: "Ghostty"
+            },
+            {
+              key: "ghosttyLaunchMode",
+              label: t("settings.fieldGhosttyLaunchModeLabel"),
+              description: t("settings.fieldGhosttyLaunchModeDescription"),
+              type: "enum",
+              default: "executeCommand",
+              enum: ["pasteCommand", "copyCommand", "executeCommand"],
+              enumLabels: {
+                pasteCommand: t("settings.enum.ghosttyLaunchModePasteCommand"),
+                copyCommand: t("settings.enum.ghosttyLaunchModeCopyCommand"),
+                executeCommand: t("settings.enum.ghosttyLaunchModeExecuteCommand")
+              }
+            },
+            {
+              key: "ghosttyAutoPasteDelayMs",
+              label: t("settings.fieldGhosttyAutoPasteDelayMsLabel"),
+              description: t("settings.fieldGhosttyAutoPasteDelayMsDescription"),
+              type: "number",
+              default: 900,
+              minimum: 100,
+              maximum: 5000,
+              visibleWhen: { key: "ghosttyLaunchMode", equals: "pasteCommand" }
+            }
+          ]
         },
         {
-          key: "resumeTerminal",
-          label: t("settings.fieldResumeTerminalLabel"),
-          description: t("settings.fieldResumeTerminalDescription"),
-          type: "enum",
-          default: "vscode",
-          enum: ["vscode", "ghostty"],
-          enumLabels: {
-            vscode: t("settings.enum.resumeTerminalVscode"),
-            ghostty: t("settings.enum.resumeTerminalGhostty")
-          }
-        },
-        {
-          key: "enableVsCodeTerminalImagesHint",
-          label: t("settings.fieldEnableVsCodeTerminalImagesHintLabel"),
-          description: t("settings.fieldEnableVsCodeTerminalImagesHintDescription"),
-          type: "boolean",
-          default: true
-        },
-        {
-          key: "ghosttyExecutable",
-          label: t("settings.fieldGhosttyExecutableLabel"),
-          description: t("settings.fieldGhosttyExecutableDescription"),
-          type: "string",
-          default: "Ghostty"
-        },
-        {
-          key: "ghosttyLaunchMode",
-          label: t("settings.fieldGhosttyLaunchModeLabel"),
-          description: t("settings.fieldGhosttyLaunchModeDescription"),
-          type: "enum",
-          default: "executeCommand",
-          enum: ["pasteCommand", "copyCommand", "executeCommand"],
-          enumLabels: {
-            pasteCommand: t("settings.enum.ghosttyLaunchModePasteCommand"),
-            copyCommand: t("settings.enum.ghosttyLaunchModeCopyCommand"),
-            executeCommand: t("settings.enum.ghosttyLaunchModeExecuteCommand")
-          }
-        },
-        {
-          key: "ghosttyAutoPasteDelayMs",
-          label: t("settings.fieldGhosttyAutoPasteDelayMsLabel"),
-          description: t("settings.fieldGhosttyAutoPasteDelayMsDescription"),
-          type: "number",
-          default: 900,
-          minimum: 100,
-          maximum: 5000
-        },
-        {
-          key: "herdrEnabled",
-          label: t("settings.fieldHerdrEnabledLabel"),
-          description: t("settings.fieldHerdrEnabledDescription"),
-          type: "boolean",
-          default: true
-        },
-        {
-          key: "herdrAutoStartDaemon",
-          label: t("settings.fieldHerdrAutoStartDaemonLabel"),
-          description: t("settings.fieldHerdrAutoStartDaemonDescription"),
-          type: "boolean",
-          default: true
-        },
-        {
-          key: "autoResumeHerdrSessions",
-          label: t("settings.fieldAutoResumeHerdrSessionsLabel"),
-          description: t("settings.fieldAutoResumeHerdrSessionsDescription"),
-          type: "boolean",
-          default: true
-        },
-        {
-          key: "herdrResumeDisplay",
-          label: t("settings.fieldHerdrResumeDisplayLabel"),
-          description: t("settings.fieldHerdrResumeDisplayDescription"),
-          type: "enum",
-          default: "auto",
-          enum: ["auto", "vscode", "herdrApp", "ghostty"],
-          enumLabels: {
-            auto: t("settings.enum.herdrResumeDisplayAuto"),
-            vscode: t("settings.enum.herdrResumeDisplayVscode"),
-            herdrApp: t("settings.enum.herdrResumeDisplayHerdrApp"),
-            ghostty: t("settings.enum.herdrResumeDisplayGhostty")
-          }
-        },
-        {
-          key: "herdrSocketPath",
-          label: t("settings.fieldHerdrSocketPathLabel"),
-          description: t("settings.fieldHerdrSocketPathDescription"),
-          type: "string",
-          default: ""
-        },
-        {
-          key: "herdrHandoff",
-          label: t("settings.fieldHerdrHandoffLabel"),
-          description: t("settings.fieldHerdrHandoffDescription"),
-          type: "boolean",
-          default: true
-        },
-        {
-          key: "herdrNewSessionMode",
-          label: t("settings.fieldHerdrNewSessionModeLabel"),
-          description: t("settings.fieldHerdrNewSessionModeDescription"),
-          type: "enum",
-          default: "auto",
-          enum: ["auto", "always", "never"],
-          enumLabels: {
-            auto: t("settings.enum.herdrNewSessionModeAuto"),
-            always: t("settings.enum.herdrNewSessionModeAlways"),
-            never: t("settings.enum.herdrNewSessionModeNever")
-          }
+          id: "herdr",
+          title: t("settings.groupHerdrTitle"),
+          fields: [
+            {
+              key: "herdrEnabled",
+              label: t("settings.fieldHerdrEnabledLabel"),
+              description: t("settings.fieldHerdrEnabledDescription"),
+              type: "boolean",
+              default: true
+            },
+            {
+              key: "herdrAutoStartDaemon",
+              label: t("settings.fieldHerdrAutoStartDaemonLabel"),
+              description: t("settings.fieldHerdrAutoStartDaemonDescription"),
+              type: "boolean",
+              default: true,
+              visibleWhen: { key: "herdrEnabled", equals: true }
+            },
+            {
+              key: "autoResumeHerdrSessions",
+              label: t("settings.fieldAutoResumeHerdrSessionsLabel"),
+              description: t("settings.fieldAutoResumeHerdrSessionsDescription"),
+              type: "boolean",
+              default: true,
+              visibleWhen: { key: "herdrEnabled", equals: true }
+            },
+            {
+              key: "herdrResumeDisplay",
+              label: t("settings.fieldHerdrResumeDisplayLabel"),
+              description: t("settings.fieldHerdrResumeDisplayDescription"),
+              type: "enum",
+              default: "auto",
+              enum: ["auto", "vscode", "herdrApp", "ghostty"],
+              enumLabels: {
+                auto: t("settings.enum.herdrResumeDisplayAuto"),
+                vscode: t("settings.enum.herdrResumeDisplayVscode"),
+                herdrApp: t("settings.enum.herdrResumeDisplayHerdrApp"),
+                ghostty: t("settings.enum.herdrResumeDisplayGhostty")
+              },
+              visibleWhen: { key: "herdrEnabled", equals: true }
+            },
+            {
+              key: "herdrSocketPath",
+              label: t("settings.fieldHerdrSocketPathLabel"),
+              description: t("settings.fieldHerdrSocketPathDescription"),
+              type: "string",
+              default: "",
+              visibleWhen: { key: "herdrEnabled", equals: true }
+            },
+            {
+              key: "herdrHandoff",
+              label: t("settings.fieldHerdrHandoffLabel"),
+              description: t("settings.fieldHerdrHandoffDescription"),
+              type: "boolean",
+              default: true,
+              visibleWhen: { key: "herdrEnabled", equals: true }
+            },
+            {
+              key: "herdrNewSessionMode",
+              label: t("settings.fieldHerdrNewSessionModeLabel"),
+              description: t("settings.fieldHerdrNewSessionModeDescription"),
+              type: "enum",
+              default: "auto",
+              enum: ["auto", "always", "never"],
+              enumLabels: {
+                auto: t("settings.enum.herdrNewSessionModeAuto"),
+                always: t("settings.enum.herdrNewSessionModeAlways"),
+                never: t("settings.enum.herdrNewSessionModeNever")
+              },
+              visibleWhen: { key: "herdrEnabled", equals: true }
+            }
+          ]
         }
       ]
     },
@@ -515,7 +555,8 @@ export function getSettingSections(): SettingSection[] {
           default: 10,
           minimum: 0,
           maximum: 1440,
-          tier: "advanced"
+          tier: "advanced",
+          visibleWhen: { key: "llm.autoRenameBackground", equals: true }
         }
       ]
     },

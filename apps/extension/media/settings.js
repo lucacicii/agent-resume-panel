@@ -1,10 +1,12 @@
 (function () {
   const vscode = acquireVsCodeApi();
 
-  /** @type {Array<{id: string, title: string, description?: string, tier?: string, fields: Array<{key: string, label: string, description: string, type: string, default: unknown, enum?: string[], minimum?: number, maximum?: number, tier?: string}>}>} */
+  /** @type {Array<{id: string, title: string, description?: string, tier?: string, fields: Array<{key: string, label: string, description: string, type: string, default: unknown, enum?: string[], enumLabels?: Record<string, string>, minimum?: number, maximum?: number, tier?: string, visibleWhen?: unknown}>}>} */
   let sections = [];
   /** @type {Record<string, unknown>} */
   let values = {};
+  /** @type {Map<string, {key: string, visibleWhen?: unknown}>} */
+  let renderedFields = new Map();
   let activeSectionId = "general";
   let advancedExpanded = false;
   let llmApiKeyConfigured = false;
@@ -764,8 +766,68 @@
     }
   }
 
+  function evaluateVisibility(condition) {
+    if (!condition || typeof condition !== "object") {
+      return true;
+    }
+    if (Array.isArray(condition.allOf)) {
+      return condition.allOf.every(evaluateVisibility);
+    }
+    if (Array.isArray(condition.anyOf)) {
+      return condition.anyOf.some(evaluateVisibility);
+    }
+    if (condition.not) {
+      return !evaluateVisibility(condition.not);
+    }
+    if (typeof condition.key !== "string") {
+      return true;
+    }
+    const value = values[condition.key];
+    if ("equals" in condition) {
+      return value === condition.equals;
+    }
+    if ("notEquals" in condition) {
+      return value !== condition.notEquals;
+    }
+    if (Array.isArray(condition.in)) {
+      return condition.in.includes(value);
+    }
+    if (Array.isArray(condition.notIn)) {
+      return !condition.notIn.includes(value);
+    }
+    return true;
+  }
+
+  function isFieldVisible(field) {
+    return evaluateVisibility(field.visibleWhen);
+  }
+
+  function setFieldValue(key, value) {
+    values[key] = value;
+    refreshFieldVisibility();
+  }
+
+  function refreshFieldVisibility() {
+    for (const wrapper of fieldsEl.querySelectorAll(".settings-field[data-field-key]")) {
+      const field = renderedFields.get(wrapper.dataset.fieldKey);
+      if (!field) {
+        continue;
+      }
+      wrapper.classList.toggle("hidden", !isFieldVisible(field));
+    }
+    for (const details of fieldsEl.querySelectorAll("details.settings-advanced-fields")) {
+      const hasVisibleField = Boolean(details.querySelector(".settings-field:not(.hidden)"));
+      details.classList.toggle("hidden", !hasVisibleField);
+    }
+    for (const group of fieldsEl.querySelectorAll(".settings-group")) {
+      const hasVisibleField = Boolean(group.querySelector(".settings-field:not(.hidden)"));
+      group.classList.toggle("hidden", !hasVisibleField);
+    }
+  }
+
   function renderSection(sectionId) {
     fieldsEl.innerHTML = "";
+    renderedFields = new Map();
     llmActions.classList.add("hidden");
     projectMenuActions.classList.add("hidden");
     sessionMenuActions.classList.add("hidden");
@@ -849,6 +911,8 @@
         fieldsEl.appendChild(details);
       }
     }
+
+    refreshFieldVisibility();
 
     if (sectionId === "llm") {
       llmActions.classList.remove("hidden");
@@ -1367,6 +1431,8 @@
   function renderField(field) {
     const wrapper = document.createElement("div");
     wrapper.className = "settings-field";
+    wrapper.dataset.fieldKey = field.key;
+    renderedFields.set(field.key, field);
 
     const label = document.createElement("label");
     label.className = "settings-label";
@@ -1385,7 +1451,7 @@
       input.type = "checkbox";
       input.checked = Boolean(values[field.key]);
       input.addEventListener("change", () => {
-        values[field.key] = input.checked;
+        setFieldValue(field.key, input.checked);
       });
       row.appendChild(input);
       wrapper.appendChild(row);
@@ -1403,7 +1469,7 @@
       }
       select.value = String(values[field.key] ?? field.default);
       select.addEventListener("change", () => {
-        values[field.key] = select.value;
+        setFieldValue(field.key, select.value);
       });
       wrapper.appendChild(select);
       return wrapper;
@@ -1416,10 +1482,13 @@
       const current = values[field.key] ?? field.default;
       textarea.value = Array.isArray(current) ? current.join("\n") : String(current ?? "");
       textarea.addEventListener("input", () => {
-        values[field.key] = textarea.value
-          .split("\n")
-          .map((entry) => entry.trim())
-          .filter(Boolean);
+        setFieldValue(
+          field.key,
+          textarea.value
+            .split("\n")
+            .map((entry) => entry.trim())
+            .filter(Boolean)
+        );
       });
       wrapper.appendChild(textarea);
       return wrapper;
@@ -1434,7 +1503,7 @@
       input.type = "text";
       input.value = String(values[field.key] ?? field.default);
       input.addEventListener("input", () => {
-        values[field.key] = input.value;
+        setFieldValue(field.key, input.value);
         if (modelSelectEl) {
           modelSelectEl.value = fetchedModels.includes(input.value.trim()) ? input.value.trim() : "";
         }
@@ -1453,7 +1522,7 @@
         if (!select.value) {
           return;
         }
-        values[field.key] = select.value;
+        setFieldValue(field.key, select.value);
         input.value = select.value;
       });
 
@@ -1484,7 +1553,7 @@
     }
     input.value = String(values[field.key] ?? field.default);
     input.addEventListener("input", () => {
-      values[field.key] = field.type === "number" ? Number(input.value) : input.value;
+      setFieldValue(field.key, field.type === "number" ? Number(input.value) : input.value);
     });
     if (field.key === "llm.baseUrl") {
       input.addEventListener("blur", () => {
