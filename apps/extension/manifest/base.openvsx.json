@@ -139,7 +139,7 @@
     "test:manifest": "node scripts/manifest-equivalence.test.mjs",
     "test:vsix": "node scripts/pack-vsix.test.mjs",
     "test:notes": "node scripts/note-uri.test.mjs",
-    "test:terminal": "node --test scripts/herdr-stream-utils.test.mjs",
+    "test:terminal": "node --test scripts/herdr-stream-utils.test.mjs scripts/restty-patch.test.mjs",
     "i18n:check": "node scripts/check-i18n.mjs",
     "i18n:check:translations": "node scripts/check-i18n-translations.mjs"
   },

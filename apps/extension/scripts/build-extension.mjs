@@ -27,6 +27,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { EXTENSION_BUNDLE_MARKER } from "./bundle-marker.mjs";
+import { patchResttyBundle } from "./patch-restty.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const extRoot = path.resolve(scriptDir, "..");
@@ -112,7 +113,12 @@ if (path.resolve(outfile) === path.join(extRoot, "out", "extension.js")) {
     if (!fs.existsSync(src)) {
       throw new Error(`Missing webview vendor bundle: ${src}. Run pnpm install first.`);
     }
-    fs.copyFileSync(src, path.join(vendorDir, destName));
+    const dest = path.join(vendorDir, destName);
+    if (destName === "restty.esm.js") {
+      fs.writeFileSync(dest, patchResttyBundle(fs.readFileSync(src, "utf8")), "utf8");
+    } else {
+      fs.copyFileSync(src, dest);
+    }
   }
   const katexFontsSrc = path.join(extRoot, "node_modules", "katex", "dist", "fonts");
   const katexFontsDest = path.join(vendorDir, "fonts");

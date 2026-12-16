@@ -794,6 +794,8 @@ class MultiTabWebviewTerminalHost {
         return;
       }
       session.stream = attached;
+      // Re-apply dims that changed while attach was in flight.
+      attached.resize(session.dims.cols, session.dims.rows);
       session.connectionState = "connected";
       attached.focus(this.surface.isSurfaceVisible() && this.activeTabId === session.tabId);
       void this.webview?.postMessage({ type: "connected", tabId: session.tabId });
