@@ -1,20 +1,9 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { providerRegistry } from "@agent-resume/core/extension";
 
-export type McpClientId =
-  | "claude"
-  | "codex"
-  | "antigravity"
-  | "cursor"
-  | "opencode"
-  | "grok"
-  | "pi"
-  | "prime"
-  | "omp"
-  | "alma"
-  | "vscode"
-  | "gemini";
+export type McpClientId = string;
 
 export type McpConfigFormat =
   | "json-mcpServers"
@@ -61,114 +50,36 @@ function vscodeUserDir(homeDir: string, platform: NodeJS.Platform, appDataDir?: 
   return path.join(homeDir, ".config", "Code", "User");
 }
 
-function resolveOpenCodeConfigPath(homeDir: string, xdgConfigHome?: string): {
-  configPath: string;
-  detectPaths: string[];
-} {
-  const xdg = xdgConfigHome || process.env.XDG_CONFIG_HOME || path.join(homeDir, ".config");
-  const configDir = path.join(xdg, "opencode");
-  const jsonPath = path.join(configDir, "opencode.json");
-  return {
-    configPath: jsonPath,
-    detectPaths: [configDir, path.join(homeDir, ".local", "share", "opencode")]
-  };
-}
-
-function resolveAntigravityConfigPath(homeDir: string): {
-  configPath: string;
-  detectPaths: string[];
-} {
-  const primary = path.join(homeDir, ".gemini", "config", "mcp_config.json");
-  const legacy = path.join(homeDir, ".gemini", "antigravity", "mcp_config.json");
-  const configPath = !fs.existsSync(primary) && fs.existsSync(legacy) ? legacy : primary;
-  return {
-    configPath,
-    detectPaths: [
-      path.join(homeDir, ".gemini", "antigravity-cli"),
-      path.join(homeDir, ".gemini", "antigravity"),
-      path.join(homeDir, ".gemini", "config")
-    ]
-  };
-}
-
 export function getMcpClientDefinitions(env: McpDetectEnvironment = {}): McpClientDefinition[] {
   const homeDir = env.homeDir || os.homedir();
   const platform = env.platform || process.platform;
   const vscodeUser = vscodeUserDir(homeDir, platform, env.appDataDir);
-  const openCode = resolveOpenCodeConfigPath(homeDir, env.xdgConfigHome);
-  const antigravity = resolveAntigravityConfigPath(homeDir);
+
+  const pluginClients = providerRegistry
+    .mcpPlugins()
+    .flatMap((plugin, index) => {
+      const mcp = plugin.manifest.mcp!;
+      const resolved = plugin.hooks.mcp?.resolvePaths?.({
+        homeDir,
+        platform,
+        xdgConfigHome: env.xdgConfigHome,
+        appDataDir: env.appDataDir
+      });
+      if (!resolved) return [];
+      const client: McpClientDefinition = {
+        id: mcp.clientId ?? plugin.manifest.id,
+        label: mcp.label,
+        configPath: resolved.configPath,
+        detectPaths: resolved.detectPaths,
+        format: mcp.format
+      };
+      return [{ order: mcp.order ?? Number.MAX_SAFE_INTEGER, index, client }];
+    })
+    .sort((a, b) => a.order - b.order || a.index - b.index)
+    .map((entry) => entry.client);
 
   return [
-    {
-      id: "claude",
-      label: "Claude Code",
-      configPath: path.join(homeDir, ".claude.json"),
-      detectPaths: [path.join(homeDir, ".claude.json"), path.join(homeDir, ".claude")],
-      format: "json-mcpServers"
-    },
-    {
-      id: "codex",
-      label: "Codex CLI",
-      configPath: path.join(homeDir, ".codex", "config.toml"),
-      detectPaths: [path.join(homeDir, ".codex")],
-      format: "toml-mcp_servers"
-    },
-    {
-      id: "antigravity",
-      label: "Antigravity",
-      configPath: antigravity.configPath,
-      detectPaths: antigravity.detectPaths,
-      format: "json-mcpServers"
-    },
-    {
-      id: "cursor",
-      label: "Cursor",
-      configPath: path.join(homeDir, ".cursor", "mcp.json"),
-      detectPaths: [path.join(homeDir, ".cursor")],
-      format: "json-mcpServers"
-    },
-    {
-      id: "opencode",
-      label: "OpenCode",
-      configPath: openCode.configPath,
-      detectPaths: openCode.detectPaths,
-      format: "json-opencode"
-    },
-    {
-      id: "grok",
-      label: "Grok Build",
-      configPath: path.join(process.env.GROK_HOME?.trim() || path.join(homeDir, ".grok"), "config.toml"),
-      detectPaths: [process.env.GROK_HOME?.trim() || path.join(homeDir, ".grok")],
-      format: "toml-mcp_servers"
-    },
-    {
-      id: "pi",
-      label: "Pi",
-      configPath: path.join(homeDir, ".pi", "agent", "mcp.json"),
-      detectPaths: [path.join(homeDir, ".pi", "agent")],
-      format: "json-mcpServers"
-    },
-    {
-      id: "prime",
-      label: "Prime Agent",
-      configPath: path.join(homeDir, ".prime", "agent", "settings.json"),
-      detectPaths: [path.join(homeDir, ".prime", "agent")],
-      format: "json-mcpServers"
-    },
-    {
-      id: "omp",
-      label: "OMP",
-      configPath: path.join(homeDir, ".omp", "agent", "mcp.json"),
-      detectPaths: [path.join(homeDir, ".omp", "agent")],
-      format: "json-mcpServers"
-    },
-    {
-      id: "alma",
-      label: "Alma",
-      configPath: path.join(homeDir, ".config", "alma", "mcp.json"),
-      detectPaths: [path.join(homeDir, ".config", "alma")],
-      format: "json-mcpServers"
-    },
+    ...pluginClients,
     {
       id: "vscode",
       label: "VS Code (User mcp.json)",

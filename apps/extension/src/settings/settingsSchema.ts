@@ -1,3 +1,5 @@
+import { providerRegistry, getPluginHomeSettingKey, getPluginSettingPhysicalKey } from "@agent-resume/core/extension";
+import type { AgentSettingDef } from "@agent-resume/core/extension";
 import { t } from "../i18n";
 import { OUTPUT_LANGUAGE_AUTO, OUTPUT_LANGUAGE_OPTIONS } from "../i18n/locales";
 import { getOutputLanguageOptionLabel, getUiLanguageOptionLabel } from "../i18n";
@@ -39,6 +41,110 @@ function getSectionFields(section: SettingSection): SettingField[] {
   return section.fields ?? [];
 }
 
+function pluginText(i18nKey: string | undefined, fallback: string): string {
+  return i18nKey ? t(i18nKey) : fallback;
+}
+
+function buildDataPathFields(): SettingField[] {
+  const fields: SettingField[] = [];
+  for (const plugin of providerRegistry.syncable()) {
+    const home = plugin.manifest.home;
+    if (!home) {
+      continue;
+    }
+    fields.push({
+      key: getPluginHomeSettingKey(plugin.manifest)!,
+      label: home.labelKey
+        ? t(home.labelKey)
+        : home.label?.trim() || plugin.manifest.label,
+      description: home.descriptionKey
+        ? t(home.descriptionKey)
+        : home.description?.trim() || "",
+      type: "string",
+      default: home.settingDefault ?? home.defaultPath
+    });
+  }
+  return fields;
+}
+
+function settingFieldType(def: AgentSettingDef): SettingFieldType {
+  if (def.type) {
+    return def.type;
+  }
+  if (typeof def.defaultValue === "boolean") {
+    return "boolean";
+  }
+  if (typeof def.defaultValue === "number") {
+    return "number";
+  }
+  if (Array.isArray(def.defaultValue)) {
+    return "stringArray";
+  }
+  return "string";
+}
+
+function buildFilterFields(): SettingField[] {
+  const fields: SettingField[] = [];
+  for (const plugin of providerRegistry.all()) {
+    for (const def of plugin.manifest.settings ?? []) {
+      const fallbackLabel = `${plugin.manifest.label} · ${def.key}`;
+      fields.push({
+        key: getPluginSettingPhysicalKey(def),
+        label: pluginText(def.labelKey, def.label?.trim() || fallbackLabel),
+        description: pluginText(def.descriptionKey, def.description?.trim() || ""),
+        type: settingFieldType(def),
+        default: def.defaultValue,
+        ...(def.enum ? { enum: [...def.enum] } : {}),
+        ...(def.enumLabels ? { enumLabels: { ...def.enumLabels } } : {}),
+        ...(def.minimum !== undefined ? { minimum: def.minimum } : {}),
+        ...(def.maximum !== undefined ? { maximum: def.maximum } : {})
+      });
+    }
+  }
+  return fields;
+}
+
+function buildAcpAgentGroups(): SettingGroup[] {
+  const groups: SettingGroup[] = [];
+  for (const plugin of providerRegistry.acpPlugins()) {
+    const acp = plugin.manifest.acp;
+    if (!acp) {
+      continue;
+    }
+    const fallbackDescription = plugin.source === "external" ? acp.description : "";
+    groups.push({
+      id: plugin.manifest.id,
+      title: acp.settingsTitleKey ? t(acp.settingsTitleKey) : plugin.manifest.label,
+      ...(acp.settingsDescriptionKey
+        ? { description: t(acp.settingsDescriptionKey) }
+        : plugin.source === "external"
+          ? { description: acp.description }
+          : {}),
+      fields: [
+        {
+          key: `acp.agents.${plugin.manifest.id}.command`,
+          label: t("settings.fieldAcpLaunchCommandLabel"),
+          description: acp.settingsCommandDescriptionKey
+            ? t(acp.settingsCommandDescriptionKey)
+            : fallbackDescription,
+          type: "string",
+          default: acp.launch.command
+        },
+        {
+          key: `acp.agents.${plugin.manifest.id}.args`,
+          label: t("settings.fieldAcpLaunchArgsLabel"),
+          description: acp.settingsArgsDescriptionKey
+            ? t(acp.settingsArgsDescriptionKey)
+            : fallbackDescription,
+          type: "stringArray",
+          default: [...acp.launch.args]
+        }
+      ]
+    });
+  }
+  return groups;
+}
+
 export function getSettingSections(): SettingSection[] {
   return [
     {
@@ -66,48 +172,25 @@ export function getSettingSections(): SettingSection[] {
           label: t("settings.fieldEditorNewSessionProviderLabel"),
           description: t("settings.fieldEditorNewSessionProviderDescription"),
           type: "enum",
-          default: "codex",
+          default: providerRegistry.defaultNewSessionProviderId(),
           enum: [
-            "codex",
-            "claude",
-            "agy",
-            "grok",
-            "opencode",
-            "pi",
-            "prime",
-            "omp",
-            "cursor",
-            "alma",
+            ...providerRegistry.newSessionPlugins().map((p) => p.manifest.id),
             "acp",
-            "acp:codex",
-            "acp:claude",
-            "acp:agy",
-            "acp:grok",
-            "acp:opencode",
-            "acp:pi",
-            "acp:prime",
-            "acp:omp"
+            ...providerRegistry.acpPlugins().map((p) => `acp:${p.manifest.id}`)
           ],
           enumLabels: {
-            codex: t("settings.enum.editorNewSessionProviderCodex"),
-            claude: t("settings.enum.editorNewSessionProviderClaude"),
-            agy: t("settings.enum.editorNewSessionProviderAgy"),
-            grok: t("settings.enum.editorNewSessionProviderGrok"),
-            opencode: t("settings.enum.editorNewSessionProviderOpencode"),
-            pi: t("settings.enum.editorNewSessionProviderPi"),
-            prime: t("settings.enum.editorNewSessionProviderPrime"),
-            omp: t("settings.enum.editorNewSessionProviderOmp"),
-            cursor: "Cursor CLI",
-            alma: t("settings.enum.editorNewSessionProviderAlma"),
+            ...Object.fromEntries(
+              providerRegistry.newSessionPlugins().map((p) => [
+                p.manifest.id,
+                p.manifest.editorNewSessionLabelKey
+                  ? t(p.manifest.editorNewSessionLabelKey)
+                  : p.manifest.label
+              ])
+            ),
             acp: t("settings.enum.editorNewSessionProviderAcp"),
-            "acp:codex": "ACP · Codex",
-            "acp:claude": "ACP · Claude",
-            "acp:agy": "ACP · Antigravity",
-            "acp:grok": "ACP · Grok Build",
-            "acp:opencode": "ACP · OpenCode",
-            "acp:pi": "ACP · Pi",
-            "acp:prime": "ACP · Prime Agent",
-            "acp:omp": "ACP · OMP"
+            ...Object.fromEntries(
+              providerRegistry.acpPlugins().map((p) => [`acp:${p.manifest.id}`, `ACP · ${p.manifest.label}`])
+            )
           }
         }
       ]
@@ -141,189 +224,12 @@ export function getSettingSections(): SettingSection[] {
     {
       id: "dataPaths",
       title: t("settings.sectionDataPathsTitle"),
-      fields: [
-        {
-          key: "codexHome",
-          label: t("settings.fieldCodexHomeLabel"),
-          description: t("settings.fieldCodexHomeDescription"),
-          type: "string",
-          default: "~/.codex"
-        },
-        {
-          key: "claudeHome",
-          label: t("settings.fieldClaudeHomeLabel"),
-          description: t("settings.fieldClaudeHomeDescription"),
-          type: "string",
-          default: "~/.claude"
-        },
-        {
-          key: "antigravityHome",
-          label: t("settings.fieldAntigravityHomeLabel"),
-          description: t("settings.fieldAntigravityHomeDescription"),
-          type: "string",
-          default: "~/.gemini"
-        },
-        {
-          key: "grokHome",
-          label: t("settings.fieldGrokHomeLabel"),
-          description: t("settings.fieldGrokHomeDescription"),
-          type: "string",
-          default: "~/.grok"
-        },
-        {
-          key: "opencodeHome",
-          label: t("settings.fieldOpencodeHomeLabel"),
-          description: t("settings.fieldOpencodeHomeDescription"),
-          type: "string",
-          default: "~/.local/share/opencode"
-        },
-        {
-          key: "piHome",
-          label: t("settings.fieldPiHomeLabel"),
-          description: t("settings.fieldPiHomeDescription"),
-          type: "string",
-          default: "~/.pi/agent"
-        },
-        {
-          key: "primeHome",
-          label: t("settings.fieldPrimeHomeLabel"),
-          description: t("settings.fieldPrimeHomeDescription"),
-          type: "string",
-          default: "~/.prime/agent"
-        },
-        {
-          key: "ompHome",
-          label: t("settings.fieldOmpHomeLabel"),
-          description: t("settings.fieldOmpHomeDescription"),
-          type: "string",
-          default: "~/.omp/agent"
-        },
-        {
-          key: "cursorHome",
-          label: "Cursor CLI home",
-          description: "Cursor CLI data directory containing chats and agent transcripts.",
-          type: "string",
-          default: "~/.cursor"
-        },
-        {
-          key: "cursorIdeUserDataHome",
-          label: "Grok Build Desktop (Cursor) user data home",
-          description: "Grok Build Desktop / Cursor User directory containing composer headers (auto-detects GrokBuild/User then Cursor/User). IDE chat bodies are not imported.",
-          type: "string",
-          default: ""
-        },
-        {
-          key: "almaHome",
-          label: t("settings.fieldAlmaHomeLabel"),
-          description: t("settings.fieldAlmaHomeDescription"),
-          type: "string",
-          default: ""
-        }
-      ]
+      fields: buildDataPathFields()
     },
     {
       id: "filters",
       title: t("settings.sectionFiltersTitle"),
-      fields: [
-        {
-          key: "showArchivedCodex",
-          label: t("settings.fieldShowArchivedCodexLabel"),
-          description: t("settings.fieldShowArchivedCodexDescription"),
-          type: "boolean",
-          default: false
-        },
-        {
-          key: "showSubagentCodex",
-          label: t("settings.fieldShowSubagentCodexLabel"),
-          description: t("settings.fieldShowSubagentCodexDescription"),
-          type: "boolean",
-          default: false
-        },
-        {
-          key: "showSubagentClaude",
-          label: t("settings.fieldShowSubagentClaudeLabel"),
-          description: t("settings.fieldShowSubagentClaudeDescription"),
-          type: "boolean",
-          default: false
-        },
-        {
-          key: "showArchivedOpenCode",
-          label: t("settings.fieldShowArchivedOpenCodeLabel"),
-          description: t("settings.fieldShowArchivedOpenCodeDescription"),
-          type: "boolean",
-          default: false
-        },
-        {
-          key: "showSubagentOpenCode",
-          label: t("settings.fieldShowSubagentOpenCodeLabel"),
-          description: t("settings.fieldShowSubagentOpenCodeDescription"),
-          type: "boolean",
-          default: false
-        },
-        {
-          key: "showSubagentGrok",
-          label: t("settings.fieldShowSubagentGrokLabel"),
-          description: t("settings.fieldShowSubagentGrokDescription"),
-          type: "boolean",
-          default: false
-        },
-        {
-          key: "showSubagentPi",
-          label: t("settings.fieldShowSubagentPiLabel"),
-          description: t("settings.fieldShowSubagentPiDescription"),
-          type: "boolean",
-          default: false
-        },
-        {
-          key: "showSubagentPrime",
-          label: t("settings.fieldShowSubagentPrimeLabel"),
-          description: t("settings.fieldShowSubagentPrimeDescription"),
-          type: "boolean",
-          default: false
-        },
-        {
-          key: "showSubagentOmp",
-          label: t("settings.fieldShowSubagentOmpLabel"),
-          description: t("settings.fieldShowSubagentOmpDescription"),
-          type: "boolean",
-          default: false
-        },
-        {
-          key: "showArchivedCursorIde",
-          label: "Show archived Grok Build Desktop (Cursor) chats",
-          description: "Show archived Grok Build Desktop / Cursor composer headers.",
-          type: "boolean",
-          default: false
-        },
-        {
-          key: "showSubagentCursorIde",
-          label: "Show Grok Build Desktop (Cursor) subagent chats",
-          description: "Show Grok Build Desktop / Cursor subagent composer headers.",
-          type: "boolean",
-          default: false
-        },
-        {
-          key: "showIncognitoAlma",
-          label: t("settings.fieldShowIncognitoAlmaLabel"),
-          description: t("settings.fieldShowIncognitoAlmaDescription"),
-          type: "boolean",
-          default: false
-        },
-        {
-          key: "showSubagentAlma",
-          label: t("settings.fieldShowSubagentAlmaLabel"),
-          description: t("settings.fieldShowSubagentAlmaDescription"),
-          type: "boolean",
-          default: false
-        },
-        {
-          key: "showTempWorkspaceAlma",
-          label: t("settings.fieldShowTempWorkspaceAlmaLabel"),
-          description: t("settings.fieldShowTempWorkspaceAlmaDescription"),
-          type: "boolean",
-          default: false
-        }
-      ]
+      fields: buildFilterFields()
     },
     {
       id: "resume",
@@ -528,167 +434,7 @@ export function getSettingSections(): SettingSection[] {
             }
           ]
         },
-        {
-          id: "codex",
-          title: t("settings.groupAcpCodexTitle"),
-          fields: [
-            {
-              key: "acp.agents.codex.command",
-              label: t("settings.fieldAcpLaunchCommandLabel"),
-              description: t("settings.fieldAcpCodexLaunchCommandDescription"),
-              type: "string",
-              default: "npx"
-            },
-            {
-              key: "acp.agents.codex.args",
-              label: t("settings.fieldAcpLaunchArgsLabel"),
-              description: t("settings.fieldAcpCodexLaunchArgsDescription"),
-              type: "stringArray",
-              default: ["-y", "@agentclientprotocol/codex-acp@latest"]
-            }
-          ]
-        },
-        {
-          id: "claude",
-          title: t("settings.groupAcpClaudeTitle"),
-          fields: [
-            {
-              key: "acp.agents.claude.command",
-              label: t("settings.fieldAcpLaunchCommandLabel"),
-              description: t("settings.fieldAcpClaudeLaunchCommandDescription"),
-              type: "string",
-              default: "npx"
-            },
-            {
-              key: "acp.agents.claude.args",
-              label: t("settings.fieldAcpLaunchArgsLabel"),
-              description: t("settings.fieldAcpClaudeLaunchArgsDescription"),
-              type: "stringArray",
-              default: ["-y", "@agentclientprotocol/claude-agent-acp@latest"]
-            }
-          ]
-        },
-        {
-          id: "agy",
-          title: t("settings.groupAcpAgyTitle"),
-          fields: [
-            {
-              key: "acp.agents.agy.command",
-              label: t("settings.fieldAcpLaunchCommandLabel"),
-              description: t("settings.fieldAcpAgyLaunchCommandDescription"),
-              type: "string",
-              default: "agy"
-            },
-            {
-              key: "acp.agents.agy.args",
-              label: t("settings.fieldAcpLaunchArgsLabel"),
-              description: t("settings.fieldAcpAgyLaunchArgsDescription"),
-              type: "stringArray",
-              default: ["acp"]
-            }
-          ]
-        },
-        {
-          id: "grok",
-          title: t("settings.groupAcpGrokTitle"),
-          description: t("settings.groupAcpGrokDescription"),
-          fields: [
-            {
-              key: "acp.agents.grok.command",
-              label: t("settings.fieldAcpLaunchCommandLabel"),
-              description: t("settings.fieldAcpGrokLaunchCommandDescription"),
-              type: "string",
-              default: "grok"
-            },
-            {
-              key: "acp.agents.grok.args",
-              label: t("settings.fieldAcpLaunchArgsLabel"),
-              description: t("settings.fieldAcpGrokLaunchArgsDescription"),
-              type: "stringArray",
-              default: ["agent", "stdio"]
-            }
-          ]
-        },
-        {
-          id: "opencode",
-          title: t("settings.groupAcpOpenCodeTitle"),
-          fields: [
-            {
-              key: "acp.agents.opencode.command",
-              label: t("settings.fieldAcpLaunchCommandLabel"),
-              description: t("settings.fieldAcpOpenCodeLaunchCommandDescription"),
-              type: "string",
-              default: "npx"
-            },
-            {
-              key: "acp.agents.opencode.args",
-              label: t("settings.fieldAcpLaunchArgsLabel"),
-              description: t("settings.fieldAcpOpenCodeLaunchArgsDescription"),
-              type: "stringArray",
-              default: ["-y", "opencode-ai@latest", "acp"]
-            }
-          ]
-        },
-        {
-          id: "pi",
-          title: t("settings.groupAcpPiTitle"),
-          fields: [
-            {
-              key: "acp.agents.pi.command",
-              label: t("settings.fieldAcpLaunchCommandLabel"),
-              description: t("settings.fieldAcpPiLaunchCommandDescription"),
-              type: "string",
-              default: "npx"
-            },
-            {
-              key: "acp.agents.pi.args",
-              label: t("settings.fieldAcpLaunchArgsLabel"),
-              description: t("settings.fieldAcpPiLaunchArgsDescription"),
-              type: "stringArray",
-              default: ["-y", "pi-acp"]
-            }
-          ]
-        },
-        {
-          id: "prime",
-          title: t("settings.groupAcpPrimeTitle"),
-          fields: [
-            {
-              key: "acp.agents.prime.command",
-              label: t("settings.fieldAcpLaunchCommandLabel"),
-              description: t("settings.fieldAcpPrimeLaunchCommandDescription"),
-              type: "string",
-              default: "prime-agent"
-            },
-            {
-              key: "acp.agents.prime.args",
-              label: t("settings.fieldAcpLaunchArgsLabel"),
-              description: t("settings.fieldAcpPrimeLaunchArgsDescription"),
-              type: "stringArray",
-              default: ["--mode", "acp"]
-            }
-          ]
-        },
-        {
-          id: "omp",
-          title: t("settings.groupAcpOmpTitle"),
-          fields: [
-            {
-              key: "acp.agents.omp.command",
-              label: t("settings.fieldAcpLaunchCommandLabel"),
-              description: t("settings.fieldAcpOmpLaunchCommandDescription"),
-              type: "string",
-              default: "omp"
-            },
-            {
-              key: "acp.agents.omp.args",
-              label: t("settings.fieldAcpLaunchArgsLabel"),
-              description: t("settings.fieldAcpOmpLaunchArgsDescription"),
-              type: "stringArray",
-              default: ["acp"]
-            }
-          ]
-        }
+        ...buildAcpAgentGroups()
       ]
     },
     {

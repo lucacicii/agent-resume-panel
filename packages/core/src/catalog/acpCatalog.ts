@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import { catalogDbPath } from "../panelHome";
+import { providerRegistry } from "../providers/registry";
 import { escapeSqlLiteral, runSqlite, runSqliteJson, runSqliteTransaction } from "../sqlite";
 
 export interface AcpCatalogRecordInput {
@@ -54,7 +55,8 @@ function acpUpsertStatement(
   const id = record.id.trim();
   const title = (record.title || id).trim() || id;
   const projectPath = (record.projectPath || "").trim() || panelHome;
-  const acpProvider = (record.acpProvider || "").trim() || "claude";
+  const acpProvider =
+    (record.acpProvider || "").trim() || providerRegistry.defaultAcpProviderId();
   const model = (record.model || acpProvider).trim();
   const updatedAt = Math.floor(record.updatedAt || Date.now());
   const messageCount = record.messageCount;

@@ -81,8 +81,9 @@ function collectNvmBinDirs(home: string): string[] {
   return bins;
 }
 
-export function collectExtraPathDirs(home = os.homedir()): string[] {
+export function collectExtraPathDirs(home = os.homedir(), extraPathDirs: string[] = []): string[] {
   const dirs: string[] = [
+    ...extraPathDirs,
     "/opt/homebrew/bin",
     "/opt/homebrew/sbin",
     "/usr/local/bin",
@@ -93,8 +94,6 @@ export function collectExtraPathDirs(home = os.homedir()): string[] {
     path.join(home, ".volta/bin"),
     path.join(home, ".asdf/shims"),
     path.join(home, ".cargo/bin"),
-    path.join(home, ".grok/bin"),
-    path.join(home, ".opencode/bin"),
     path.join(home, "Library/pnpm"),
     path.join(home, ".local/share/pnpm")
   ];
@@ -103,7 +102,11 @@ export function collectExtraPathDirs(home = os.homedir()): string[] {
   return dirs.filter((dir, index, all) => all.indexOf(dir) === index && dirExists(dir));
 }
 
-export function buildAugmentedPath(basePath = process.env.PATH || "", home = os.homedir()): string {
+export function buildAugmentedPath(
+  basePath = process.env.PATH || "",
+  home = os.homedir(),
+  extraPathDirs: string[] = []
+): string {
   const merged: string[] = [];
   const seen = new Set<string>();
   const push = (dir: string) => {
@@ -112,7 +115,7 @@ export function buildAugmentedPath(basePath = process.env.PATH || "", home = os.
     merged.push(dir);
   };
   for (const dir of basePath.split(path.delimiter).filter(Boolean)) push(dir);
-  for (const dir of collectExtraPathDirs(home)) push(dir);
+  for (const dir of collectExtraPathDirs(home, extraPathDirs)) push(dir);
   return merged.join(path.delimiter);
 }
 
@@ -146,10 +149,11 @@ export type ResolvedSpawn = {
 export function resolveSpawnCommand(
   command: string,
   baseEnv: NodeJS.ProcessEnv = process.env,
-  extraEnv?: Record<string, string>
+  extraEnv?: Record<string, string>,
+  extraPathDirs: string[] = []
 ): ResolvedSpawn {
   const env: NodeJS.ProcessEnv = { ...baseEnv, ...extraEnv };
-  const augmented = buildAugmentedPath(env.PATH || process.env.PATH || "");
+  const augmented = buildAugmentedPath(env.PATH || process.env.PATH || "", os.homedir(), extraPathDirs);
   env.PATH = augmented;
   if (!env.HOME) env.HOME = os.homedir();
 

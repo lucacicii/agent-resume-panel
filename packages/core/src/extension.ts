@@ -1,3 +1,4 @@
+export type { BuiltinAgentProvider } from "./catalog/types";
 export { resolvePanelHome, catalogDbPath, searchIndexDbPath } from "./panelHome";
 export {
   UI_LANGUAGE_SETTING,
@@ -254,3 +255,57 @@ export {
   listSessionsInRange,
   listSessionDayKeysInRange
 } from "./report/store";
+export {
+  ProviderRegistry,
+  providerRegistry,
+  BUILTIN_AGENT_PLUGINS,
+  BUNDLED_AGENT_PLUGINS,
+  registerBuiltinAgentPlugins,
+  RESERVED_PLUGIN_SETTING_KEYS,
+  getPluginHomeSettingKey,
+  getPluginPhysicalSettingKeys,
+  getPluginSettingPhysicalKey,
+  normalizePluginSettingValue,
+  resolvePluginSettings,
+  PluginManager,
+  generateExternalPluginArtifacts,
+  pluginDirs,
+  readPluginStoreState,
+  validateAgentPluginManifest,
+  writeGeneratedExternalPlugin,
+  writePluginStoreState,
+  shellQuote,
+  shellQuotePathForAtRef
+} from "./providers";
+export type {
+  AgentAcpLaunchContext,
+  AgentAcpSpec,
+  AgentAliasRule,
+  AgentCapabilities,
+  AgentCliHandoffContext,
+  AgentCliSpec,
+  AgentHomeSpec,
+  AgentIconKind,
+  AgentIconSpec,
+  AgentMcpConfigFormat,
+  AgentMcpEnv,
+  AgentMcpSpec,
+  AgentPlugin,
+  AgentPluginManifest,
+  AgentPluginHooks,
+  AgentPluginGenerationInput,
+  AgentSettingDef,
+  AgentSettingType,
+  AgentSettingValue,
+  ResolvePluginSettingsOptions,
+  ResolvedPluginSettingValue,
+  ResolvedPluginSettings,
+  PluginLoadInfo,
+  PluginLoadReport,
+  PluginManagerEntry,
+  PluginManagerOptions,
+  PluginStoreState,
+  ProviderSyncContext,
+  ProviderSyncResult,
+  ProviderSyncSession
+} from "./providers";

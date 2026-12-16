@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { t } from "../i18n";
 import { expandHome } from "../history/pathUtils";
 import { agentIconPath } from "../icons/agentIcons";
-import { ACP_AGENT_OPTIONS, DEFAULT_ACP_AGENT_LAUNCH } from "./agentRegistry";
+import { getAcpAgentOptions, getDefaultAcpAgentLaunch } from "./agentRegistry";
 import { AcpAgentLaunchConfig, AcpAgentProvider } from "./types";
 
 export function panelHomeFromConfig(): string {
@@ -11,10 +11,14 @@ export function panelHomeFromConfig(): string {
 
 export function loadAcpAgentLaunch(provider: AcpAgentProvider): AcpAgentLaunchConfig {
   const config = vscode.workspace.getConfiguration("agentResume");
-  const command = config.get<string>(`acp.agents.${provider}.command`, DEFAULT_ACP_AGENT_LAUNCH[provider].command);
-  const args = config.get<string[]>(`acp.agents.${provider}.args`, DEFAULT_ACP_AGENT_LAUNCH[provider].args);
+  const defaults = getDefaultAcpAgentLaunch(provider);
+  const command = config.get<string>(`acp.agents.${provider}.command`, defaults?.command ?? "");
+  if (!command) {
+    throw new Error(`No ACP launch command configured for provider "${provider}".`);
+  }
+  const args = config.get<string[]>(`acp.agents.${provider}.args`, defaults?.args ?? []);
   const envEntries = config.get<Record<string, string>>(`acp.agents.${provider}.env`, {});
-  const env = { ...DEFAULT_ACP_AGENT_LAUNCH[provider].env, ...envEntries };
+  const env = { ...defaults?.env, ...envEntries };
   return {
     command,
     args: [...args],
@@ -31,17 +35,6 @@ export function acpHerdrHostMode(): "auto" | "off" {
   return raw === "off" ? "off" : "auto";
 }
 
-const ACP_AGENT_I18N_KEYS: Record<AcpAgentProvider, { label: string; description: string }> = {
-  codex: { label: "quickpick.acpAgentCodexLabel", description: "quickpick.acpAgentCodexDescription" },
-  claude: { label: "quickpick.acpAgentClaudeLabel", description: "quickpick.acpAgentClaudeDescription" },
-  agy: { label: "quickpick.acpAgentAgyLabel", description: "quickpick.acpAgentAgyDescription" },
-  grok: { label: "quickpick.acpAgentGrokLabel", description: "quickpick.acpAgentGrokDescription" },
-  opencode: { label: "quickpick.acpAgentOpenCodeLabel", description: "quickpick.acpAgentOpenCodeDescription" },
-  pi: { label: "quickpick.acpAgentPiLabel", description: "quickpick.acpAgentPiDescription" },
-  prime: { label: "quickpick.acpAgentPrimeLabel", description: "quickpick.acpAgentPrimeDescription" },
-  omp: { label: "quickpick.acpAgentOmpLabel", description: "quickpick.acpAgentOmpDescription" }
-};
-
 function stripCodiconPrefix(label: string): string {
   return label.replace(/^\$\([^)]+\)\s*/, "");
 }
@@ -51,10 +44,10 @@ function buildAcpAgentOptions(extensionUri?: vscode.Uri): Array<
     provider: AcpAgentProvider;
   }
 > {
-  return ACP_AGENT_OPTIONS.map((option) => ({
+  return getAcpAgentOptions().map((option) => ({
     provider: option.provider,
-    label: stripCodiconPrefix(t(ACP_AGENT_I18N_KEYS[option.provider].label)),
-    description: t(ACP_AGENT_I18N_KEYS[option.provider].description),
+    label: stripCodiconPrefix(option.labelKey ? t(option.labelKey) : option.label),
+    description: option.descriptionKey ? t(option.descriptionKey) : option.description,
     iconPath: agentIconPath(extensionUri, option.provider)
   }));
 }

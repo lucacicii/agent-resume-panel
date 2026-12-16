@@ -33,7 +33,7 @@ export async function previewOpenCodeSession(
   session: AgentSession,
   homes: PreviewHomes
 ): Promise<SessionPreviewResult> {
-  const dbPath = path.join(homes.opencodeHome, "opencode.db");
+  const dbPath = path.join(homes.homes.opencode ?? "", "opencode.db");
   const messageSql = `
     select id, time_created, data
     from message

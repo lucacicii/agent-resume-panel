@@ -101,9 +101,8 @@ export interface SyncSearchIndexOptions {
   catalogDbPath: string;
   indexDbPath: string;
   panelHome: string;
-  antigravityHome: string;
-  opencodeHome?: string;
-  almaHome?: string;
+  /** Resolved agent homes keyed by provider id. */
+  homes?: Record<string, string>;
   outputLanguage?: string;
   /** Optional cap for body text stored per document (chars). Default 512_000. */
   maxBodyChars?: number;

@@ -1,38 +1,19 @@
+import { providerRegistry } from "@agent-resume/core";
 import type { AcpAgentLaunchConfig, AcpAgentProvider } from "./types.js";
 
-export const ACP_PROVIDERS: readonly AcpAgentProvider[] = [
-  "codex",
-  "claude",
-  "agy",
-  "grok",
-  "opencode",
-  "pi",
-  "prime",
-  "omp"
-] as const;
+export function getAcpProviders(): AcpAgentProvider[] {
+  return providerRegistry.acpPlugins().map((plugin) => plugin.manifest.id as AcpAgentProvider);
+}
 
-export const PROVIDER_LABELS: Record<AcpAgentProvider, string> = {
-  codex: "Codex",
-  claude: "Claude",
-  agy: "Antigravity",
-  grok: "Grok Build",
-  opencode: "OpenCode",
-  pi: "Pi",
-  prime: "Prime Agent",
-  omp: "OMP"
-};
+export function getProviderLabel(provider: string): string {
+  return providerRegistry.labelOf(provider);
+}
 
-export const DEFAULT_ACP_AGENT_LAUNCH: Record<AcpAgentProvider, AcpAgentLaunchConfig> = {
-  codex: { command: "npx", args: ["-y", "@agentclientprotocol/codex-acp@latest"] },
-  claude: { command: "npx", args: ["-y", "@agentclientprotocol/claude-agent-acp@latest"] },
-  agy: { command: "agy", args: ["acp"] },
-  grok: { command: "grok", args: ["agent", "stdio"] },
-  opencode: { command: "npx", args: ["-y", "opencode-ai@latest", "acp"] },
-  pi: { command: "npx", args: ["-y", "pi-acp"] },
-  prime: { command: "prime-agent", args: ["--mode", "acp"] },
-  omp: { command: "omp", args: ["acp"] }
-};
+export function getDefaultAcpAgentLaunch(provider: string): AcpAgentLaunchConfig | undefined {
+  const launch = providerRegistry.get(provider)?.manifest.acp?.launch;
+  return launch ? { command: launch.command, args: [...launch.args] } : undefined;
+}
 
 export function isAcpAgentProvider(value: string): value is AcpAgentProvider {
-  return (ACP_PROVIDERS as readonly string[]).includes(value);
+  return Boolean(providerRegistry.get(value)?.manifest.acp);
 }

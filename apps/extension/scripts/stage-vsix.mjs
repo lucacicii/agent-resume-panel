@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { EXTENSION_BUNDLE_MARKER } from "./bundle-marker.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const extensionRoot = path.join(scriptDir, "..");
@@ -15,10 +16,11 @@ const COPY_DIRS = ["out", "locales", "media", "resources", "vendor"];
 const COPY_FILES = ["README.md", "CHANGELOG.md"];
 /**
  * The extension main entry ships as the single esbuild bundle built by
- * scripts/build-extension.mjs (the `compile` script runs it after tsc). Nothing
- * else from out/ is needed at runtime: mcp-server.cjs and arp-acp.cjs are
- * copied explicitly below, and every other out/<subdir>/*.js file exists only
- * as tsc output for tests/benchmarks.
+ * scripts/build-extension.mjs (the `compile` script runs it after tsc), which
+ * stamps EXTENSION_BUNDLE_MARKER as its first line. Nothing else from out/ is
+ * needed at runtime: mcp-server.cjs and arp-acp.cjs are copied explicitly
+ * below, and every other out/<subdir>/*.js file exists only as tsc output for
+ * tests/benchmarks.
  */
 const OUT_BUNDLE_ENTRY = "extension.js";
 
@@ -28,8 +30,8 @@ function copyDir(src, dest) {
 
 /**
  * out/ is special: only the bundled extension entry ships (plus the two
- * explicitly-copied mcp/acp-host bundles). Rejects raw tsc output, which still
- * carries relative requires (./i18n/index.js, ...) that would break in the VSIX.
+ * explicitly-copied mcp/acp-host bundles). Rejects raw tsc output by requiring
+ * the esbuild bundler's marker; raw tsc output has no marker.
  */
 function copyOutBundle(targetRoot) {
   const bundled = path.join(extensionRoot, "out", OUT_BUNDLE_ENTRY);
@@ -37,9 +39,9 @@ function copyOutBundle(targetRoot) {
     throw new Error(`Missing out/${OUT_BUNDLE_ENTRY} — run pnpm run compile first.`);
   }
   const source = fs.readFileSync(bundled, "utf8");
-  if (/require\("\.\//.test(source)) {
+  if (!source.startsWith(EXTENSION_BUNDLE_MARKER)) {
     throw new Error(
-      `out/${OUT_BUNDLE_ENTRY} is raw tsc output (relative requires present). Run the full compile so scripts/build-extension.mjs bundles it.`
+      `out/${OUT_BUNDLE_ENTRY} is raw tsc output (bundler marker missing). Run the full compile so scripts/build-extension.mjs bundles it.`
     );
   }
   fs.mkdirSync(path.join(targetRoot, "out"), { recursive: true });

@@ -2,10 +2,10 @@ import * as fs from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { sanitizeAgentHomes } from "@agent-resume/core/extension";
+import { getPluginPhysicalSettingKeys, providerRegistry } from "@agent-resume/core/extension";
 import { expandHome } from "../history/pathUtils";
 
-/** Local panelHome settings.json LLM bridge fields. */
+/** Local panelHome settings.json bridge between extension and CLI/MCP hosts. */
 interface PanelSettingsFile {
   panelHome?: string;
   llm: {
@@ -27,24 +27,22 @@ interface PanelSettingsFile {
     model: string;
     apiKey?: string;
   };
-  agentHomes?: {
-    codexHome?: string;
-    claudeHome?: string;
-    antigravityHome?: string;
-    grokHome?: string;
-    opencodeHome?: string;
-    piHome?: string;
-    primeHome?: string;
-    ompHome?: string;
-    cursorHome?: string;
-    cursorIdeUserDataHome?: string;
-    almaHome?: string;
-  };
   report?: {
     preset?: string;
     customFormat?: string;
   };
+  /** Flat plugin setting physical keys (homes + settings), e.g. codexHome. */
+  [settingKey: string]: unknown;
 }
+
+const RESERVED_PANEL_FILE_KEYS = new Set([
+  "panelHome",
+  "llm",
+  "chatLlm",
+  "embedding",
+  "report",
+  "agentHomes"
+]);
 
 const DEFAULT_PANEL_HOME = "~/.agent-resume-panel";
 
@@ -77,8 +75,7 @@ function mergeFile(partial: Partial<PanelSettingsFile> | null | undefined): Pane
   if (!partial || typeof partial !== "object") {
     return base;
   }
-
-  return {
+  const merged: PanelSettingsFile = {
     panelHome: partial.panelHome?.trim() || base.panelHome,
     llm: { ...base.llm, ...(partial.llm || {}) },
     chatLlm:
@@ -86,9 +83,22 @@ function mergeFile(partial: Partial<PanelSettingsFile> | null | undefined): Pane
         ? { ...(base.chatLlm || {}), ...(partial.chatLlm || {}) }
         : undefined,
     embedding: { ...base.embedding, ...(partial.embedding || {}) },
-    agentHomes: { ...base.agentHomes, ...(partial.agentHomes || {}) },
     report: partial.report ? { ...partial.report } : base.report
   };
+  const legacyHomes = partial.agentHomes;
+  if (legacyHomes && typeof legacyHomes === "object") {
+    for (const [key, value] of Object.entries(legacyHomes as Record<string, unknown>)) {
+      if (value !== undefined && !RESERVED_PANEL_FILE_KEYS.has(key)) {
+        merged[key] = value;
+      }
+    }
+  }
+  for (const [key, value] of Object.entries(partial)) {
+    if (!RESERVED_PANEL_FILE_KEYS.has(key) && value !== undefined) {
+      merged[key] = value;
+    }
+  }
+  return merged;
 }
 
 function parseFile(raw: string): PanelSettingsFile {
@@ -178,6 +188,54 @@ export function readLlmSettingWithPanelFallback<T>(
   return value === undefined ? defaultValue : value;
 }
 
+function collectPluginSettingEntries(
+  existing: PanelSettingsFile,
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> {
+  const config = vscode.workspace.getConfiguration("agentResume");
+  const entries: Record<string, unknown> = {};
+  for (const plugin of providerRegistry.all()) {
+    for (const key of getPluginPhysicalSettingKeys(plugin.manifest)) {
+      if (key in overrides) {
+        entries[key] = overrides[key];
+      } else if (hasExplicitVsCodeSetting(key)) {
+        entries[key] = config.get(key);
+      } else if (existing[key] !== undefined) {
+        entries[key] = existing[key];
+      }
+    }
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    if (!RESERVED_PANEL_FILE_KEYS.has(key)) {
+      entries[key] = value;
+    }
+  }
+  return entries;
+}
+
+export async function syncPanelPluginSettings(
+  overrides: Record<string, unknown> = {}
+): Promise<string> {
+  const home = resolveExtensionPanelHome();
+  const current = await loadPanelSettingsFile(home);
+  const entries = collectPluginSettingEntries(current, overrides);
+  for (const [key, value] of Object.entries(entries)) {
+    if (value !== undefined) {
+      current[key] = value;
+    }
+  }
+  const config = vscode.workspace.getConfiguration("agentResume");
+  current.panelHome = config.get<string>("panelHome", DEFAULT_PANEL_HOME);
+  return savePanelSettingsFile(current, home);
+}
+
+export async function upsertPanelPluginSettings(
+  entries: Record<string, unknown>
+): Promise<string> {
+  const merged = collectPluginSettingEntries(await loadPanelSettingsFile(), entries);
+  return syncPanelPluginSettings(merged);
+}
+
 export async function upsertPanelLlmFields(input: {
   baseUrl?: string;
   model?: string;
@@ -210,23 +268,12 @@ export async function upsertPanelLlmFields(input: {
     }
   }
 
-  // Keep agent homes aligned with extension defaults when missing
+  for (const [key, value] of Object.entries(collectPluginSettingEntries(current))) {
+    if (value !== undefined) {
+      current[key] = value;
+    }
+  }
   const config = vscode.workspace.getConfiguration("agentResume");
-  current.agentHomes = sanitizeAgentHomes({
-    codexHome: config.get<string>("codexHome", "~/.codex"),
-    claudeHome: config.get<string>("claudeHome", "~/.claude"),
-    antigravityHome: config.get<string>("antigravityHome", "~/.gemini"),
-    grokHome: config.get<string>("grokHome", "~/.grok"),
-    opencodeHome: config.get<string>("opencodeHome", "~/.local/share/opencode"),
-    piHome: config.get<string>("piHome", "~/.pi/agent"),
-    primeHome: config.get<string>("primeHome", "~/.prime/agent"),
-    ompHome: config.get<string>("ompHome", "~/.omp/agent"),
-    cursorHome: config.get<string>("cursorHome", "~/.cursor"),
-    cursorIdeUserDataHome: config.get<string>("cursorIdeUserDataHome", ""),
-    almaHome: config.get<string>("almaHome", ""),
-    ...current.agentHomes
-  });
-
   current.panelHome = config.get<string>("panelHome", DEFAULT_PANEL_HOME);
 
   return savePanelSettingsFile(current, home);

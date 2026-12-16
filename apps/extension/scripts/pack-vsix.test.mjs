@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { EXTENSION_BUNDLE_MARKER } from "./bundle-marker.mjs";
 import { packageVsix } from "./vsix-output.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -31,7 +32,10 @@ try {
   assert.deepEqual(stagedOut, ["arp-acp.cjs", "extension.js", "mcp-server.cjs"], "out/ must ship exactly the three bundles");
 
   const bundledEntry = fs.readFileSync(path.join(extRoot, "out", "extension.js"), "utf8");
-  assert.equal(/require\("\.\//.test(bundledEntry), false, "out/extension.js must be the esbuild bundle, not raw tsc output");
+  assert.ok(
+    bundledEntry.startsWith(EXTENSION_BUNDLE_MARKER),
+    "out/extension.js must be the esbuild bundle (bundler marker missing)"
+  );
 
   for (const inlined of ["@agent-resume", "@agentclientprotocol/sdk", "zod"]) {
     assert.ok(

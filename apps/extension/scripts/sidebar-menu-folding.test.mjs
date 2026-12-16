@@ -348,6 +348,32 @@ function makeState({
     sessionKindFilter: "all",
     uiStrings: baseUiStrings(),
     providerIcons: {},
+    providerMeta: {
+      actionToProvider: {
+        newCodexAppSession: "codex",
+        newCodexSession: "codex",
+        newClaudeSession: "claude",
+        newAgySession: "agy",
+        newGrokSession: "grok",
+        newOpenCodeSession: "opencode",
+        newPiSession: "pi",
+        newPrimeSession: "prime",
+        newOmpSession: "omp",
+        newAlmaSession: "alma"
+      },
+      acpProviders: ["codex", "claude", "agy", "grok", "opencode", "pi", "prime", "omp"],
+      displayNames: {
+        codex: "Codex",
+        claude: "Claude",
+        agy: "Antigravity",
+        grok: "Grok Build",
+        opencode: "OpenCode",
+        pi: "Pi",
+        prime: "Prime Agent",
+        omp: "OMP",
+        alma: "Alma"
+      }
+    },
     currentProjectFilter: { enabled: false, description: "" },
     capabilities,
     mcpPromo: { visible: false },

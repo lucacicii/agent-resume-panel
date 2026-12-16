@@ -38,7 +38,7 @@ export async function previewAgySession(session: AgentSession, homes: PreviewHom
     throw new Error(t("error.agyTranscriptUnavailable"));
   }
 
-  const roots = candidateAgyRoots(homes.antigravityHome);
+  const roots = candidateAgyRoots(homes.homes.agy ?? "");
   let sawTranscript = false;
   for (const root of roots) {
     const transcript = await readBrainTranscript(path.join(root, "brain", session.id, ".system_generated", "logs"));

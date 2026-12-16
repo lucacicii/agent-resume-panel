@@ -6,7 +6,7 @@ import * as vscode from "vscode";
 import {
   AcpHostSocketClient,
   AcpSessionHost,
-  PROVIDER_LABELS,
+  getProviderLabel,
   type AcpAgentCapabilitiesSummary,
   type AcpHostEvent,
   type AcpHostSnapshot,
@@ -317,7 +317,7 @@ export class AcpChatPanel {
       this.statusTracker?.setError(this.record.id, errorText);
       this.post({
         type: "error",
-        message: `Failed to connect to ${PROVIDER_LABELS[this.record.provider] || this.record.provider} agent: ${errorText}`
+        message: `Failed to connect to ${getProviderLabel(this.record.provider)} agent: ${errorText}`
       });
       this.post({ type: "status", status: "error", isRunning: false, isConnecting: false });
       await this.flushExternalStoreRefresh();
@@ -690,7 +690,7 @@ export class AcpChatPanel {
         title: this.record.title,
         projectPath: this.record.projectPath,
         provider: this.record.provider,
-        providerLabel: PROVIDER_LABELS[this.record.provider] || this.record.provider,
+        providerLabel: getProviderLabel(this.record.provider),
         agentIcon: iconMap[this.record.provider],
         acpSessionId: this.record.acpSessionId,
         modes: this.availableModes,
@@ -1081,7 +1081,7 @@ export class AcpChatPanel {
 
   private title(): string {
     const mode = this.currentModeId ? ` · ${this.currentModeId}` : "";
-    const providerLabel = PROVIDER_LABELS[this.record.provider] || this.record.provider;
+    const providerLabel = getProviderLabel(this.record.provider);
     return `ACP ${providerLabel}${mode}: ${truncate(this.record.title, 28)}`;
   }
 

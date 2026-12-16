@@ -5,14 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
-  DEFAULT_AGENT_HOMES,
   catalogDbPath,
-  defaultAlmaHome,
-  defaultCursorIdeUserDataHome,
-  expandHome,
   loadAllAgentSessions,
   moveSessionToProjectInCatalog,
+  providerRegistry,
   resolvePanelHome,
+  resolvePluginSettings,
   runSqliteJson,
   syncAgentSessions
 } from "../dist/index.js";
@@ -24,33 +22,10 @@ function buildSyncOptions(settings, overrides = {}) {
   return {
     dbPath: catalogDbPath(panelHome),
     panelHome,
-    codexHome: expandHome(homes.codexHome || DEFAULT_AGENT_HOMES.codexHome),
-    claudeHome: expandHome(homes.claudeHome || DEFAULT_AGENT_HOMES.claudeHome),
-    antigravityHome: expandHome(homes.antigravityHome || DEFAULT_AGENT_HOMES.antigravityHome),
-    grokHome: expandHome(homes.grokHome || DEFAULT_AGENT_HOMES.grokHome),
-    opencodeHome: expandHome(homes.opencodeHome || DEFAULT_AGENT_HOMES.opencodeHome),
-    piHome: expandHome(homes.piHome || DEFAULT_AGENT_HOMES.piHome),
-    primeHome: expandHome(homes.primeHome || DEFAULT_AGENT_HOMES.primeHome),
-    ompHome: expandHome(homes.ompHome || DEFAULT_AGENT_HOMES.ompHome),
-    cursorHome: expandHome(homes.cursorHome || DEFAULT_AGENT_HOMES.cursorHome),
-    cursorIdeUserDataHome: expandHome(homes.cursorIdeUserDataHome || defaultCursorIdeUserDataHome()),
-    almaHome: expandHome(homes.almaHome || defaultAlmaHome()),
-    configuredAgentHomes: settings.agentHomes,
+    pluginSettings: resolvePluginSettings(providerRegistry, (key) =>
+      sync[key] !== undefined ? sync[key] : homes[key]
+    ),
     stalePolicy: sync.stalePolicy || "off",
-    showArchivedCodex: sync.showArchivedCodex === true,
-    showArchivedOpenCode: sync.showArchivedOpenCode === true,
-    showSubagentCodex: sync.showSubagentCodex === true,
-    showSubagentClaude: sync.showSubagentClaude === true,
-    showSubagentGrok: sync.showSubagentGrok === true,
-    showSubagentOpenCode: sync.showSubagentOpenCode === true,
-    showSubagentPi: sync.showSubagentPi === true,
-    showSubagentPrime: sync.showSubagentPrime === true,
-    showSubagentOmp: sync.showSubagentOmp === true,
-    showArchivedCursorIde: sync.showArchivedCursorIde === true,
-    showSubagentCursorIde: sync.showSubagentCursorIde === true,
-    showIncognitoAlma: sync.showIncognitoAlma === true,
-    showSubagentAlma: sync.showSubagentAlma === true,
-    showTempWorkspaceAlma: sync.showTempWorkspaceAlma === true,
     ...overrides
   };
 }

@@ -16,7 +16,7 @@ export async function previewGrokSession(
   session: AgentSession,
   homes: PreviewHomes
 ): Promise<SessionPreviewResult> {
-  const sessionsRoot = path.join(homes.grokHome, "sessions");
+  const sessionsRoot = path.join(homes.homes.grok ?? "", "sessions");
   const chatFiles = await findFilesByName(sessionsRoot, "chat_history.jsonl");
   const matching = chatFiles.filter((file) => file.includes(session.id) || path.dirname(file).endsWith(session.id));
 

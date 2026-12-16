@@ -238,6 +238,11 @@
           "default": "off",
           "description": "When a session disappears from agent storage during sync: off keeps all catalog rows; purge deletes rows no longer present in agent storage."
         },
+        "agentResume.plugins.autoApproveGenerated": {
+          "type": "boolean",
+          "default": false,
+          "description": "Auto-approve newly generated agent plugins without prompting. Plugin code will be loaded and executed; enable only if you trust everything written by the MCP generation tool."
+        },
         "agentResume.acp.autoApprovePermissions": {
           "type": "string",
           "enum": [
@@ -567,29 +572,7 @@
         },
         "agentResume.editorNewSessionProvider": {
           "type": "string",
-          "enum": [
-            "codex",
-            "claude",
-            "agy",
-            "grok",
-            "opencode",
-            "pi",
-            "prime",
-            "omp",
-            "cursor",
-            "alma",
-            "acp",
-            "acp:codex",
-            "acp:claude",
-            "acp:agy",
-            "acp:grok",
-            "acp:opencode",
-            "acp:pi",
-            "acp:prime",
-            "acp:omp"
-          ],
-          "default": "codex",
-          "description": "Agent provider (CLI or ACP Chat) started by the editor title bar New Session button."
+          "description": "Agent provider id (CLI or ACP Chat, including approved plugin ids) started by the editor title bar New Session button. Unset or invalid values fall back to the default registered provider."
         },
         "agentResume.claudeResumeMode": {
           "type": "string",

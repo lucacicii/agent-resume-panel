@@ -1,9 +1,10 @@
+import type { AcpAgentProvider as HostAcpAgentProvider } from "@agent-resume/acp-host";
 export type {
   AcpAgentCapabilitiesSummary,
   AcpAuthMethodSummary
 } from "@agent-resume/acp-host";
 
-export type AcpAgentProvider = "codex" | "claude" | "agy" | "grok" | "opencode" | "pi" | "prime" | "omp";
+export type AcpAgentProvider = HostAcpAgentProvider;
 
 export interface AcpAgentLaunchConfig {
   command: string;

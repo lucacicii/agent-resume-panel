@@ -2,12 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import {
-  defaultAlmaHome,
-  defaultCursorIdeUserDataHome,
-  resolveGrokHome,
-  runSqliteReadOnlyJson
-} from "@agent-resume/core/extension";
+import { providerRegistry, resolvePluginSettings, runSqliteReadOnlyJson } from "@agent-resume/core/extension";
 import { AcpChatManager, refreshAcpChatPanels } from "./acp/acpChatManager";
 import { AcpChatTreeProvider } from "./acp/acpChatTree";
 import { createAcpChatSession, panelHomeFromConfig, pickAcpAgentProvider } from "./acp/newSession";
@@ -36,7 +31,7 @@ import {
 import { AgentProvider, AgentSession, HistoryLoadOptions } from "./history";
 import { renameSession } from "./history/rename";
 import { loadRenameHomes } from "./history/rename/homes";
-import { basenameOrPath, compactPath, expandHome } from "./history/pathUtils";
+import { basenameOrPath, compactPath } from "./history/pathUtils";
 import { t } from "./i18n";
 import { deliverNoteToSession } from "./notes/noteDelivery";
 import {
@@ -61,7 +56,7 @@ import {
   maybeRecommendHerdrBridge,
   promptInstallHerdrCore
 } from "./herdr/herdrPrompts";
-import { createRunningSessionLookup, defaultRunningSessionHomes } from "./herdr/runningSession";
+import { createRunningSessionLookup } from "./herdr/runningSession";
 import { AcpStatusTracker, setActiveAcpStatusTracker } from "./status/acpStatusTracker";
 import { SessionStatusService } from "./status/sessionStatusService";
 import { StatusBarMonitor } from "./status/statusBarMonitor";
@@ -147,7 +142,8 @@ import { getLlmConfig, isOutputLanguageFollowingUi } from "./llm/config";
 import { BackgroundAutoRenameController } from "./llm/backgroundAutoRename";
 import { migrateSummariesFromGlobalState } from "./llm/summaryMigration";
 import { executeHandoffCommand } from "./handoff/handoffCommand";
-import { CLI_HANDOFF_TARGETS, handoffCommandId } from "./menu/handoffMenu";
+import { getCliHandoffTargets } from "./handoff/targets";
+import { handoffCommandId } from "./menu/handoffMenu";
 
 import { runAutoRename } from "./preview/sessionAssistActions";
 import {
@@ -182,15 +178,25 @@ import { projectUri, sessionQuickPickLabel, SessionTreeProvider } from "./tree/s
 import { PANEL_DOC_ISSUES, PANEL_DOC_README } from "./constants/docLinks";
 import { configureMcpCommand, syncBundledMcpIfInstalled } from "./mcp/configureMcpCommand";
 import { SidebarWebviewProvider } from "./sidebar/sidebarWebviewProvider";
+import { ExtensionPluginHost } from "./plugins/pluginHost";
+import { syncPanelPluginSettings } from "./settings/panelSettingsFile";
 import { promptReloadIfContributionsStale } from "./upgrade/contributionSync";
 import { loadCurrentWhatsNewNotice, loadUpdateNotice, markWhatsNewShown } from "./upgrade/whatsNew";
 
 type NewSessionTarget = AgentProvider | "acp" | "codexApp" | "ghostty";
-type EditorCliProvider = Extract<
-  AgentProvider,
-  "codex" | "claude" | "agy" | "grok" | "opencode" | "pi" | "prime" | "omp" | "cursor" | "alma"
->;
-type EditorNewSessionProvider = EditorCliProvider | "acp" | `acp:${AcpAgentProvider}`;
+type EditorNewSessionProvider = AgentProvider | "acp" | `acp:${AcpAgentProvider}`;
+
+function resolveEditorNewSessionProvider(value: string | undefined): EditorNewSessionProvider {
+  const fallback = providerRegistry.defaultNewSessionProviderId() as EditorNewSessionProvider;
+  if (!value || value === "chat") {
+    return fallback;
+  }
+  if (isAcpEditorProvider(value as EditorNewSessionProvider)) {
+    return value as EditorNewSessionProvider;
+  }
+  const plugin = providerRegistry.get(value);
+  return plugin?.manifest.capabilities.newSession ? (value as EditorNewSessionProvider) : fallback;
+}
 
 function isAcpEditorProvider(
   provider: EditorNewSessionProvider
@@ -198,16 +204,9 @@ function isAcpEditorProvider(
   return provider === "acp" || provider.startsWith("acp:");
 }
 
-const VALID_ACP_PROVIDERS = new Set<AcpAgentProvider>([
-  "codex",
-  "claude",
-  "agy",
-  "grok",
-  "opencode",
-  "pi",
-  "prime",
-  "omp"
-]);
+function isValidAcpProvider(value: string): value is AcpAgentProvider {
+  return Boolean(providerRegistry.get(value)?.manifest.acp);
+}
 
 let extensionContext: vscode.ExtensionContext | undefined;
 let projectAliasStore: ProjectAliasStore | undefined;
@@ -295,8 +294,12 @@ function normalizePathForMatch(dir?: string): string {
   }
 }
 
-export function activate(context: vscode.ExtensionContext): AgentResumePanelApi {
+export async function activate(context: vscode.ExtensionContext): Promise<AgentResumePanelApi> {
   extensionContext = context;
+  const pluginHost = new ExtensionPluginHost(panelHomeFromConfig());
+  context.subscriptions.push(pluginHost);
+  await pluginHost.initialize();
+  void syncPanelPluginSettings().catch(() => undefined);
   const reloadPrompt = promptReloadIfContributionsStale(context);
   syncBundledMcpIfInstalled(context);
   const tree = new SessionTreeProvider(context.extensionUri);
@@ -524,14 +527,22 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
   tree.setSectionOrder(loadSectionOrder(context));
   tree.setProjectSessionSortMode((projectPath) => getProjectSessionSortMode(context, projectPath));
   const initialConfig = vscode.workspace.getConfiguration("agentResume");
+  const initialPluginSettings = resolvePluginSettings(providerRegistry, (key) => initialConfig.get(key));
   tree.setNestProjectsByDirectory(initialConfig.get<boolean>("nestProjectsByDirectory", true));
+  const runningSessionHomes: Record<string, string> = {};
+  const runningSessionSubdirs: Record<string, string> = {};
+  for (const plugin of providerRegistry.all()) {
+    const subdir = plugin.manifest.runningSessionSubdir;
+    const home = subdir ? initialPluginSettings.homes[plugin.manifest.id] : undefined;
+    if (subdir && home) {
+      runningSessionHomes[plugin.manifest.id] = home;
+      runningSessionSubdirs[plugin.manifest.id] = subdir;
+    }
+  }
   const herdrTracker = new HerdrSessionTracker(
     context,
     initialConfig.get<string>("herdrSocketPath", ""),
-    createRunningSessionLookup({
-      ...defaultRunningSessionHomes(),
-      omp: expandHome(initialConfig.get<string>("ompHome", "~/.omp/agent"))
-    }),
+    createRunningSessionLookup(runningSessionHomes, undefined, runningSessionSubdirs),
     initialConfig.get<boolean>("herdrAutoStartDaemon", true)
   );
   setHerdrSessionTracker(herdrTracker);
@@ -577,6 +588,49 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
   }
 
   const currentProjectFilter = new CurrentProjectFilterController(context);
+  const pluginActionCommands = new Map<string, vscode.Disposable>();
+  const syncPluginNewSessionCommands = (): void => {
+    const wanted = new Map<string, string>();
+    for (const plugin of providerRegistry.newSessionPlugins()) {
+      const action = plugin.manifest.newSessionActionId;
+      if (action) wanted.set(action, plugin.manifest.id);
+    }
+    for (const [action, disposable] of pluginActionCommands) {
+      if (!wanted.has(action)) {
+        disposable.dispose();
+        pluginActionCommands.delete(action);
+      }
+    }
+    for (const [action, providerId] of wanted) {
+      if (pluginActionCommands.has(action)) continue;
+      pluginActionCommands.set(
+        action,
+        vscode.commands.registerCommand(`agentResume.${action}`, (node?: unknown) =>
+          openNewSession(tree, node, providerId as AgentProvider, context)
+        )
+      );
+    }
+  };
+  context.subscriptions.push({
+    dispose() {
+      for (const disposable of pluginActionCommands.values()) disposable.dispose();
+      pluginActionCommands.clear();
+    }
+  });
+  syncPluginNewSessionCommands();
+  pluginHost.setReloadHandler(() => {
+    syncPluginNewSessionCommands();
+    void syncPanelPluginSettings().catch(() => undefined);
+    void refreshSettingsPanel();
+    tree.refresh();
+    gtdTree?.refresh();
+    sidebarProvider?.scheduleRefresh(50);
+  });
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
+    if (event.affectsConfiguration("agentResume")) {
+      void syncPanelPluginSettings().catch(() => undefined);
+    }
+  }));
   const sidebarProvider = new SidebarWebviewProvider({
     context,
     tree,
@@ -836,7 +890,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     }),
     vscode.commands.registerCommand("agentResume.newChatSession", (node?: unknown, acpProvider?: unknown) => {
       const explicitProvider =
-        typeof acpProvider === "string" && VALID_ACP_PROVIDERS.has(acpProvider as AcpAgentProvider)
+        typeof acpProvider === "string" && isValidAcpProvider(acpProvider)
           ? (acpProvider as AcpAgentProvider)
           : undefined;
       void openNewChatSession(acpTree, tree, node, acpChatManager, context.extensionUri, explicitProvider);
@@ -909,17 +963,6 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     vscode.commands.registerCommand("agentResume.openInCodexIdePanel", (nodeOrSession?: unknown) =>
       openSessionInCodexIdePanel(context, tree, nodeOrSession)
     ),
-    vscode.commands.registerCommand("agentResume.newCodexSession", (node?: unknown) => openNewSession(tree, node, "codex", context)),
-    vscode.commands.registerCommand("agentResume.newClaudeSession", (node?: unknown) => openNewSession(tree, node, "claude", context)),
-    vscode.commands.registerCommand("agentResume.newAgySession", (node?: unknown) => openNewSession(tree, node, "agy", context)),
-    vscode.commands.registerCommand("agentResume.newGrokSession", (node?: unknown) => openNewSession(tree, node, "grok", context)),
-    vscode.commands.registerCommand("agentResume.newOpenCodeSession", (node?: unknown) =>
-      openNewSession(tree, node, "opencode", context)
-    ),
-    vscode.commands.registerCommand("agentResume.newPiSession", (node?: unknown) => openNewSession(tree, node, "pi", context)),
-    vscode.commands.registerCommand("agentResume.newPrimeSession", (node?: unknown) => openNewSession(tree, node, "prime", context)),
-    vscode.commands.registerCommand("agentResume.newOmpSession", (node?: unknown) => openNewSession(tree, node, "omp", context)),
-    vscode.commands.registerCommand("agentResume.newAlmaSession", (node?: unknown) => openNewSession(tree, node, "alma", context)),
     vscode.commands.registerCommand("agentResume.newCodexAppSession", (node?: unknown) => openNewCodexAppSession(tree, node)),
     vscode.commands.registerCommand("agentResume.favoriteProject", (node?: unknown) =>
       favoriteProject(context, tree, node, replaceFavoriteDirWatcher)
@@ -1166,7 +1209,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
         scheduleNotesFsReload();
       }
     }),
-    ...CLI_HANDOFF_TARGETS.map((target) =>
+    ...getCliHandoffTargets().map((target) =>
       vscode.commands.registerCommand(handoffCommandId(target), (nodeOrSource?: unknown) => {
         void executeHandoffCommand(nodeOrSource, { target }, {
           context,
@@ -1558,37 +1601,9 @@ async function refreshAcpChats(acpTree: AcpChatTreeProvider, showToast: boolean)
 function buildHistoryLoadOptions(
   config: vscode.WorkspaceConfiguration
 ): HistoryLoadOptions {
-  const configuredCursorIdeUserDataHome = config.get<string>("cursorIdeUserDataHome", "").trim();
-  const configuredAlmaHome = config.get<string>("almaHome", "").trim();
   return {
     panelHome: panelHomeFromConfig(),
-    codexHome: expandHome(config.get<string>("codexHome", "~/.codex")),
-    claudeHome: expandHome(config.get<string>("claudeHome", "~/.claude")),
-    antigravityHome: expandHome(config.get<string>("antigravityHome", "~/.gemini")),
-    grokHome: resolveGrokHome(config.get<string>("grokHome", "~/.grok")),
-    opencodeHome: expandHome(config.get<string>("opencodeHome", "~/.local/share/opencode")),
-    piHome: expandHome(config.get<string>("piHome", "~/.pi/agent")),
-    primeHome: expandHome(config.get<string>("primeHome", "~/.prime/agent")),
-    ompHome: expandHome(config.get<string>("ompHome", "~/.omp/agent")),
-    cursorHome: expandHome(config.get<string>("cursorHome", "~/.cursor")),
-    cursorIdeUserDataHome: configuredCursorIdeUserDataHome
-      ? expandHome(configuredCursorIdeUserDataHome)
-      : defaultCursorIdeUserDataHome(),
-    almaHome: configuredAlmaHome ? expandHome(configuredAlmaHome) : defaultAlmaHome(),
-    showArchivedCodex: config.get<boolean>("showArchivedCodex", false),
-    showArchivedOpenCode: config.get<boolean>("showArchivedOpenCode", false),
-    showSubagentCodex: config.get<boolean>("showSubagentCodex", false),
-    showSubagentClaude: config.get<boolean>("showSubagentClaude", false),
-    showSubagentGrok: config.get<boolean>("showSubagentGrok", false),
-    showSubagentOpenCode: config.get<boolean>("showSubagentOpenCode", false),
-    showSubagentPi: config.get<boolean>("showSubagentPi", false),
-    showSubagentPrime: config.get<boolean>("showSubagentPrime", false),
-    showSubagentOmp: config.get<boolean>("showSubagentOmp", false),
-    showArchivedCursorIde: config.get<boolean>("showArchivedCursorIde", false),
-    showSubagentCursorIde: config.get<boolean>("showSubagentCursorIde", false),
-    showIncognitoAlma: config.get<boolean>("showIncognitoAlma", false),
-    showSubagentAlma: config.get<boolean>("showSubagentAlma", false),
-    showTempWorkspaceAlma: config.get<boolean>("showTempWorkspaceAlma", false)
+    pluginSettings: resolvePluginSettings(providerRegistry, (key) => config.get(key))
   };
 }
 
@@ -1826,10 +1841,7 @@ async function newSessionFromEditor(
   acpChatManager: AcpChatManager
 ): Promise<void> {
   const config = vscode.workspace.getConfiguration("agentResume");
-  let provider = config.get<EditorNewSessionProvider>("editorNewSessionProvider", "codex");
-  if (provider === ("chat" as EditorNewSessionProvider)) {
-    provider = "codex";
-  }
+  const provider = resolveEditorNewSessionProvider(config.get<string>("editorNewSessionProvider"));
   const projectPath = await resolveProjectForNewSession();
   if (!projectPath) {
     return;
@@ -1838,7 +1850,7 @@ async function newSessionFromEditor(
   if (isAcpEditorProvider(provider)) {
     const requested = provider.startsWith("acp:") ? provider.slice(4) : undefined;
     const acpProvider =
-      requested && VALID_ACP_PROVIDERS.has(requested as AcpAgentProvider)
+      requested && isValidAcpProvider(requested)
         ? (requested as AcpAgentProvider)
         : await pickAcpAgentProvider(context.extensionUri);
     if (!acpProvider) {
@@ -2016,6 +2028,20 @@ function stripCodiconPrefix(label: string): string {
 }
 
 async function pickNewSessionTarget(extensionUri?: vscode.Uri): Promise<NewSessionTarget | undefined> {
+  const pluginItems: Array<vscode.QuickPickItem & { provider: NewSessionTarget }> = providerRegistry
+    .newSessionPlugins()
+    .map((plugin) => {
+      const { manifest } = plugin;
+      const description = manifest.quickpickDescriptionKey
+        ? t(manifest.quickpickDescriptionKey)
+        : manifest.quickpickDescription;
+      return {
+        label: stripCodiconPrefix(manifest.quickpickLabelKey ? t(manifest.quickpickLabelKey) : manifest.label),
+        ...(description ? { description } : {}),
+        iconPath: agentIconPath(extensionUri, manifest.id as AgentProvider),
+        provider: manifest.id as NewSessionTarget
+      };
+    });
   const picked = await vscode.window.showQuickPick<vscode.QuickPickItem & { provider: NewSessionTarget }>(
     [
       {
@@ -2024,66 +2050,7 @@ async function pickNewSessionTarget(extensionUri?: vscode.Uri): Promise<NewSessi
         iconPath: new vscode.ThemeIcon("comment-discussion"),
         provider: "acp" as const
       },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionCodexLabel")),
-        description: t("quickpick.newSessionCodexDescription"),
-        iconPath: agentIconPath(extensionUri, "codex"),
-        provider: "codex" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionClaudeLabel")),
-        description: t("quickpick.newSessionClaudeDescription"),
-        iconPath: agentIconPath(extensionUri, "claude"),
-        provider: "claude" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionAgyLabel")),
-        description: t("quickpick.newSessionAgyDescription"),
-        iconPath: agentIconPath(extensionUri, "agy"),
-        provider: "agy" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionGrokLabel")),
-        description: t("quickpick.newSessionGrokDescription"),
-        iconPath: agentIconPath(extensionUri, "grok"),
-        provider: "grok" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionOpenCodeLabel")),
-        description: t("quickpick.newSessionOpenCodeDescription"),
-        iconPath: agentIconPath(extensionUri, "opencode"),
-        provider: "opencode" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionPiLabel")),
-        description: t("quickpick.newSessionPiDescription"),
-        iconPath: agentIconPath(extensionUri, "pi"),
-        provider: "pi" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionPrimeLabel")),
-        description: t("quickpick.newSessionPrimeDescription"),
-        iconPath: agentIconPath(extensionUri, "prime"),
-        provider: "prime" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionOmpLabel")),
-        description: t("quickpick.newSessionOmpDescription"),
-        iconPath: agentIconPath(extensionUri, "omp"),
-        provider: "omp" as const
-      },
-      {
-        label: "Cursor CLI",
-        description: "Start a Cursor agent session in the selected workspace",
-        iconPath: agentIconPath(extensionUri, "cursor"),
-        provider: "cursor" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionAlmaLabel")),
-        description: t("quickpick.newSessionAlmaDescription"),
-        iconPath: agentIconPath(extensionUri, "alma"),
-        provider: "alma" as const
-      },
+      ...pluginItems,
       {
         label: stripCodiconPrefix(t("quickpick.newSessionCodexAppLabel")),
         description: t("quickpick.newSessionCodexAppDescription"),
@@ -2464,17 +2431,8 @@ function isAgentSession(value: unknown): value is AgentSession {
     value &&
       typeof value === "object" &&
       "provider" in value &&
-      (value.provider === "codex" ||
-        value.provider === "claude" ||
-        value.provider === "agy" ||
-        value.provider === "grok" ||
-        value.provider === "opencode" ||
-        value.provider === "pi" ||
-        value.provider === "prime" ||
-        value.provider === "omp" ||
-        value.provider === "cursor" ||
-        value.provider === "cursor-ide" ||
-        value.provider === "chat") &&
+      typeof value.provider === "string" &&
+      providerRegistry.has(value.provider) &&
       "id" in value
   );
 }

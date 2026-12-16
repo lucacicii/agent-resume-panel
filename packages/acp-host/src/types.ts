@@ -1,4 +1,14 @@
-export type AcpAgentProvider = "codex" | "claude" | "agy" | "grok" | "opencode" | "pi" | "prime" | "omp";
+export type BuiltinAcpAgentProvider =
+  | "codex"
+  | "claude"
+  | "agy"
+  | "grok"
+  | "opencode"
+  | "pi"
+  | "prime"
+  | "omp";
+
+export type AcpAgentProvider = BuiltinAcpAgentProvider | (string & {});
 
 export interface AcpAgentLaunchConfig {
   command: string;

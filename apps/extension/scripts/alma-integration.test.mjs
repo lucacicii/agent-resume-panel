@@ -58,7 +58,7 @@ test("previewAlmaSession and readTranscriptFiles read Alma text and reasoning pa
         projectPath: "/tmp/demo",
         updatedAt: Date.parse("2026-11-28T00:00:05Z")
       },
-      { almaHome: root }
+      { homes: { alma: root } }
     );
 
     assert.equal(preview.title, "Alma Preview");

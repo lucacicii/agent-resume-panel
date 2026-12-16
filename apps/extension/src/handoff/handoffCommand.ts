@@ -9,7 +9,7 @@ import { ensureLlmConfigured } from "../preview/sessionAssistActions";
 import { HandoffSource, HandoffTargetProvider } from "./types";
 import { runHandoff } from "./runHandoff";
 import { t } from "../i18n";
-import { CLI_HANDOFF_TARGETS, getHandoffTargetLabel } from "./targets";
+import { getCliHandoffTargets, getHandoffChannelLabel, getHandoffTargetLabel } from "./targets";
 import { pickHandoffTargetForPreview } from "./previewTargetPicker";
 
 interface HandoffCommandArg {
@@ -73,14 +73,7 @@ export async function executeHandoffCommand(
           }
         );
 
-        const channelLabel =
-          result.delivery.channel === "acp"
-            ? t("menu.handoff.channelAcp")
-            : result.delivery.channel === "alma"
-              ? t("menu.handoff.channelAlma")
-              : result.delivery.channel === "cli"
-                ? t("menu.handoff.channelCli")
-                : t("menu.handoff.channelClipboard");
+        const channelLabel = getHandoffChannelLabel(result.delivery.channel);
 
         vscode.window.showInformationMessage(t("notification.handoffSuccess", targetLabel, channelLabel));
       }
@@ -166,7 +159,7 @@ function normalizeHandoffTarget(value: unknown): HandoffTargetProvider | undefin
   if (typeof value !== "string") {
     return undefined;
   }
-  return CLI_HANDOFF_TARGETS.find((provider) => provider === value);
+  return getCliHandoffTargets().find((provider) => provider === value);
 }
 
 function isSameProvider(source: HandoffSource, target: HandoffTargetProvider): boolean {

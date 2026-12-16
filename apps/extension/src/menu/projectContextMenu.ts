@@ -1,29 +1,10 @@
 import * as vscode from "vscode";
+import { providerRegistry } from "@agent-resume/core/extension";
 import { t } from "../i18n";
 
-export type ProjectMenuAction =
-  | "favorite"
-  | "setProjectAlias"
-  | "openFolder"
-  | "openTerminal"
-  | "openProject"
-  | "openInGhostty"
-  | "newChatSession"
-  | "newCodexSession"
-  | "newClaudeSession"
-  | "newAgySession"
-  | "newGrokSession"
-  | "newOpenCodeSession"
-  | "newPiSession"
-  | "newPrimeSession"
-  | "newOmpSession"
-  | "newAlmaSession"
-  | "newCodexAppSession"
-  | "openProjectNote"
-  | "deleteProjectNote"
-  | "archiveProject";
+export type ProjectMenuAction = string;
 
-export const ALL_PROJECT_MENU_ACTIONS: ProjectMenuAction[] = [
+const STATIC_PROJECT_MENU_ACTIONS: ProjectMenuAction[] = [
   "openFolder",
   "openTerminal",
   "favorite",
@@ -31,20 +12,31 @@ export const ALL_PROJECT_MENU_ACTIONS: ProjectMenuAction[] = [
   "openProject",
   "openInGhostty",
   "newChatSession",
-  "newCodexSession",
-  "newClaudeSession",
-  "newAgySession",
-  "newGrokSession",
-  "newOpenCodeSession",
-  "newPiSession",
-  "newPrimeSession",
-  "newOmpSession",
-  "newAlmaSession",
   "newCodexAppSession",
   "openProjectNote",
   "deleteProjectNote",
   "archiveProject"
 ];
+
+export function getAllProjectMenuActions(): ProjectMenuAction[] {
+  const actions: ProjectMenuAction[] = [...STATIC_PROJECT_MENU_ACTIONS];
+  const insertIndex = actions.indexOf("newChatSession");
+  const pluginActions = providerRegistry
+    .newSessionPlugins()
+    .map((plugin) => plugin.manifest.newSessionActionId)
+    .filter((action): action is string => typeof action === "string" && !actions.includes(action));
+  actions.splice(insertIndex >= 0 ? insertIndex + 1 : actions.length, 0, ...pluginActions);
+  return actions;
+}
+
+function isNewSessionAction(action: ProjectMenuAction): boolean {
+  if (action === "newChatSession") {
+    return true;
+  }
+  return providerRegistry
+    .newSessionPlugins()
+    .some((plugin) => plugin.manifest.newSessionActionId === action);
+}
 
 const DEFAULT_MAIN_ACTIONS: ProjectMenuAction[] = [
   "openFolder",
@@ -57,7 +49,7 @@ const CONFIG_KEY = "projectMenu.mainActions";
 const ORDER_CONFIG_KEY = "projectMenu.itemOrder";
 
 export function getProjectMenuActionLabels(): Record<ProjectMenuAction, string> {
-  return {
+  const labels: Record<ProjectMenuAction, string> = {
     favorite: t("menu.project.favorite"),
     setProjectAlias: t("menu.project.setProjectAlias"),
     openFolder: t("menu.openFolder"),
@@ -65,20 +57,20 @@ export function getProjectMenuActionLabels(): Record<ProjectMenuAction, string> 
     openProject: t("menu.project.openProject"),
     openInGhostty: t("menu.project.openInGhostty"),
     newChatSession: t("menu.project.newChatSession"),
-    newCodexSession: t("menu.project.newCodexSession"),
-    newClaudeSession: t("menu.project.newClaudeSession"),
-    newAgySession: t("menu.project.newAgySession"),
-    newGrokSession: t("menu.project.newGrokSession"),
-    newOpenCodeSession: t("menu.project.newOpenCodeSession"),
-    newPiSession: t("menu.project.newPiSession"),
-    newPrimeSession: t("menu.project.newPrimeSession"),
-    newOmpSession: t("menu.project.newOmpSession"),
-    newAlmaSession: t("menu.project.newAlmaSession"),
     newCodexAppSession: t("menu.project.newCodexAppSession"),
     openProjectNote: t("menu.project.openNote"),
     deleteProjectNote: t("menu.project.deleteNote"),
     archiveProject: t("menu.project.archiveProject")
   };
+  for (const plugin of providerRegistry.newSessionPlugins()) {
+    const action = plugin.manifest.newSessionActionId;
+    if (action && !labels[action]) {
+      labels[action] = plugin.manifest.newSessionLabelKey
+        ? t(plugin.manifest.newSessionLabelKey)
+        : plugin.manifest.label;
+    }
+  }
+  return labels;
 }
 
 export interface ProjectMenuEditorGroup {
@@ -112,7 +104,7 @@ export async function saveMainActions(
 export function loadItemOrder(config: vscode.WorkspaceConfiguration): ProjectMenuAction[] {
   const stored = config.get<string[]>(ORDER_CONFIG_KEY, []);
   const normalized = normalizeItemOrder(stored);
-  return normalized.length > 0 ? normalized : ALL_PROJECT_MENU_ACTIONS;
+  return normalized.length > 0 ? normalized : getAllProjectMenuActions();
 }
 
 export async function saveItemOrder(
@@ -124,23 +116,24 @@ export async function saveItemOrder(
 
 export function buildProjectMenuEditorState(
   mainActions: ProjectMenuAction[],
-  itemOrder: ProjectMenuAction[] = ALL_PROJECT_MENU_ACTIONS
+  itemOrder: ProjectMenuAction[] = getAllProjectMenuActions()
 ): ProjectMenuEditorState {
   const normalized = normalizeMainActions(mainActions);
-  const order = normalizeItemOrder(itemOrder);
+  const allActions = getAllProjectMenuActions();
+  const order = normalizeItemOrder(itemOrder, allActions);
 
   const newAgentActions: ProjectMenuAction[] = [];
   const otherActions: ProjectMenuAction[] = [];
   // New-session actions always render in the New Session submenu.
   // Keep in sync with isProjectNewSessionAction in media/sidebarPanel.js.
-  for (const action of ALL_PROJECT_MENU_ACTIONS) {
-    (action.startsWith("new") && action.endsWith("Session") ? newAgentActions : otherActions).push(action);
+  for (const action of allActions) {
+    (isNewSessionAction(action) ? newAgentActions : otherActions).push(action);
   }
 
   return {
     order,
     mainActions: normalized,
-    allActions: ALL_PROJECT_MENU_ACTIONS,
+    allActions,
     labels: getProjectMenuActionLabels(),
     defaultMainActions: [...DEFAULT_MAIN_ACTIONS],
     groups: [
@@ -196,10 +189,13 @@ export function normalizeMainActions(actions: string[]): ProjectMenuAction[] {
 }
 
 function isProjectMenuAction(value: string): value is ProjectMenuAction {
-  return ALL_PROJECT_MENU_ACTIONS.includes(value as ProjectMenuAction);
+  return getAllProjectMenuActions().includes(value);
 }
 
-function normalizeItemOrder(order: string[]): ProjectMenuAction[] {
+function normalizeItemOrder(
+  order: string[],
+  allActions: ProjectMenuAction[] = getAllProjectMenuActions()
+): ProjectMenuAction[] {
   const seen = new Set<ProjectMenuAction>();
   const output: ProjectMenuAction[] = [];
 
@@ -211,7 +207,7 @@ function normalizeItemOrder(order: string[]): ProjectMenuAction[] {
     output.push(entry);
   }
 
-  for (const action of ALL_PROJECT_MENU_ACTIONS) {
+  for (const action of allActions) {
     if (!seen.has(action)) {
       output.push(action);
     }

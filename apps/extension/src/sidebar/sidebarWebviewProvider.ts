@@ -10,7 +10,12 @@ import { SessionKindFilter } from "../catalog/query";
 import { resolveSessionById } from "../catalog/resolve";
 import { CurrentProjectFilterController } from "../filter/currentProjectFilter";
 import { GtdTreeNode, GtdTreeProvider, gtdStatusLabel } from "../gtd/gtdTree";
-import { ACP_HANDOFF_TARGETS, CLI_HANDOFF_TARGETS, getHandoffTargetLabel } from "../handoff/targets";
+import {
+  getAcpHandoffTargets,
+  getCliHandoffTargets,
+  getHandoffTargetLabel,
+  isHandoffSourceProvider
+} from "../handoff/targets";
 import { AgentSession, basenameOrPath } from "../history";
 import { SessionStatusService } from "../status/sessionStatusService";
 import {
@@ -22,6 +27,7 @@ import {
 } from "../status/types";
 import { t } from "../i18n";
 import { buildWebviewAgentIconMap } from "../icons/agentIcons";
+import { extensionAgentHooks } from "../providers/extensionHooks";
 import {
   getProjectMenuActionLabels,
   loadItemOrder,
@@ -38,6 +44,7 @@ import { getMcpStatusSummary } from "../mcp/configureMcpCommand";
 import { NotesStore } from "../notes/notesStore";
 import { NotesTreeNode, NotesTreeProvider } from "../notes/notesTree";
 import { filterProjectNames } from "../projects/projectNameFilter";
+import { providerRegistry } from "@agent-resume/core/extension";
 import { isCodexIdePanelResumeAvailable } from "../terminal/codexIdePanel";
 import { getHerdrSessionTracker } from "../terminal/herdrTerminal";
 import {
@@ -64,17 +71,28 @@ const MCP_PROMO_DISMISSED_KEY = "agentResume.sidebar.mcpPromoDismissed";
 const PROJECT_NAME_FILTER_LIMIT = 200;
 const WEBVIEW_ASSET_VERSION = "21";
 
-const HANDOFF_SOURCE_PROVIDERS = new Set([
-  "codex",
-  "claude",
-  "agy",
-  "grok",
-  "opencode",
-  "pi",
-  "prime",
-  "omp",
-  "alma"
-]);
+function buildWebviewProviderMeta() {
+  const actionToProvider: Record<string, string> = {};
+  const acpProviders: string[] = [];
+  const displayNames: Record<string, string> = {};
+  const sessionActionsByProvider: Record<string, string[]> = {};
+  const codexIdePanelEnabled = isCodexIdePanelResumeAvailable();
+  for (const plugin of providerRegistry.all()) {
+    const { id, label, newSessionActionId, acp } = plugin.manifest;
+    displayNames[id] = label;
+    if (newSessionActionId) {
+      actionToProvider[newSessionActionId] = id;
+    }
+    if (acp) {
+      acpProviders.push(id);
+    }
+    const sessionActions = extensionAgentHooks.get(id)?.sessionMenuActions?.({ codexIdePanelEnabled });
+    if (sessionActions?.length) {
+      sessionActionsByProvider[id] = sessionActions;
+    }
+  }
+  return { actionToProvider, acpProviders, displayNames, sessionActionsByProvider };
+}
 
 export interface SidebarDeps {
   context: vscode.ExtensionContext;
@@ -531,7 +549,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         tooltip: details.tooltip,
         gtdStatusLabel: details.gtdStatusLabel,
         hasNote: details.hasNote,
-        canHandoff: HANDOFF_SOURCE_PROVIDERS.has(session.provider) || session.provider === "chat",
+        canHandoff: isHandoffSourceProvider(session.provider) || session.provider === "chat",
         panelArchived: session.panelArchived ? true : undefined
       };
       // The webview merge keys sessions by provider:id and skips undefined fields, so:
@@ -811,7 +829,12 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       sessionKindFilter: this.deps.tree.getSessionKindFilter(),
       collapseAll: Boolean(extra?.collapseAll),
       ...(includeStatics
-        ? { uiStrings, menuConfig, ...(providerIcons ? { providerIcons } : {}) }
+        ? {
+            uiStrings,
+            menuConfig,
+            providerMeta: buildWebviewProviderMeta(),
+            ...(providerIcons ? { providerIcons } : {})
+          }
         : {}),
       activeStatus: activeSummary
         ? { summary: activeSummary }
@@ -1388,6 +1411,14 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       return;
     }
 
+    const pluginAction = providerRegistry
+      .newSessionPlugins()
+      .find((plugin) => plugin.manifest.newSessionActionId === action);
+    if (pluginAction) {
+      await vscode.commands.executeCommand(`agentResume.${action}`, projectNode);
+      return;
+    }
+
     const commandMap: Record<string, string> = {
       favorite: "agentResume.favoriteProject",
       unfavorite: "agentResume.unfavoriteProject",
@@ -1397,15 +1428,6 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       openProject: "agentResume.openProject",
       openInGhostty: "agentResume.openInGhostty",
       newChatSession: "agentResume.newChatSession",
-      newCodexSession: "agentResume.newCodexSession",
-      newClaudeSession: "agentResume.newClaudeSession",
-      newAgySession: "agentResume.newAgySession",
-      newGrokSession: "agentResume.newGrokSession",
-      newOpenCodeSession: "agentResume.newOpenCodeSession",
-      newPiSession: "agentResume.newPiSession",
-      newPrimeSession: "agentResume.newPrimeSession",
-      newOmpSession: "agentResume.newOmpSession",
-      newAlmaSession: "agentResume.newAlmaSession",
       newCodexAppSession: "agentResume.newCodexAppSession",
       openProjectNote: "agentResume.openProjectNote",
       newProjectNote: "agentResume.newProjectNote",
@@ -1581,7 +1603,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       gtdStatusLabel: details.gtdStatusLabel,
       hasNote: details.hasNote,
       runtimeStatus: serializeRuntimeStatus(details.runtimeStatus),
-      canHandoff: HANDOFF_SOURCE_PROVIDERS.has(session.provider) || session.provider === "chat",
+      canHandoff: isHandoffSourceProvider(session.provider) || session.provider === "chat",
       ...(session.panelArchived ? { panelArchived: true } : {})
     };
   }
@@ -2004,11 +2026,11 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         itemOrder: loadSessionItemOrder(config),
         labels: getSessionMenuActionLabels()
       },
-      handoffCliTargets: CLI_HANDOFF_TARGETS.map((provider) => ({
+      handoffCliTargets: getCliHandoffTargets().map((provider) => ({
         provider,
         label: getHandoffTargetLabel(provider)
       })),
-      handoffAcpTargets: ACP_HANDOFF_TARGETS.map((provider) => ({
+      handoffAcpTargets: getAcpHandoffTargets().map((provider) => ({
         provider,
         label: getHandoffTargetLabel(provider)
       })),

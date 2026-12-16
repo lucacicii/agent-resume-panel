@@ -15,7 +15,7 @@ export async function previewCursorSession(
   homes: PreviewHomes
 ): Promise<SessionPreviewResult> {
   const files = await findFilesByName(
-    path.join(homes.cursorHome, "projects"),
+    path.join(homes.homes.cursor ?? "", "projects"),
     `${session.id}.jsonl`,
     5
   );

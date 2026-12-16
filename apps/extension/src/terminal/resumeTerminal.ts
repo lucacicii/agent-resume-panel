@@ -1,17 +1,12 @@
 import * as vscode from "vscode";
+import { providerRegistry } from "@agent-resume/core/extension";
 import { AgentProvider, AgentSession } from "../history";
 import { insertTerminalText } from "./terminalInput";
 import { terminalLocation } from "./terminalLocation";
 import { t } from "../i18n";
-import { openClaudeCodePanelResumeFlow, shouldResumeClaudeInPanel } from "./claudeCodePanel";
-import {
-  getCodexResumeMode,
-  openCodexIdePanelResumeFlow,
-  shouldResumeCodexInIdePanel
-} from "./codexIdePanel";
 import { buildNewSessionCommand, buildResumeCommand } from "./commandBuilder";
-import { openAlmaThread, openNewAlmaSession } from "./almaApp";
 import { openCodexAppSession } from "./codexApp";
+import { extensionAgentHooks } from "../providers/extensionHooks";
 import {
   ensureNewSessionInHerdr,
   launchCommandInHerdr,
@@ -27,30 +22,16 @@ const resumeTerminalSessions = new Map<vscode.Terminal, AgentSession>();
 let closeTerminalListener: vscode.Disposable | undefined;
 
 export function openSessionResume(session: AgentSession, context?: vscode.ExtensionContext): void {
-  if (session.provider === "cursor-ide") {
-    vscode.window.showInformationMessage("Grok Build Desktop (Cursor) chat resume is unavailable; open this project in Grok Build Desktop (Cursor) to continue.");
-    return;
-  }
-  if (session.provider === "alma") {
-    void openAlmaThread(session);
+  const hook = extensionAgentHooks.get(session.provider);
+  const hookCtx = { extensionContext: context, openCodexAppResumeTerminal };
+  if (hook?.openResumeBeforeHerdr?.(session, hookCtx)) {
     return;
   }
   if (shouldAutoResumeInHerdr(session)) {
     void openHerdrResume(session, context);
     return;
   }
-  if (session.provider === "claude" && shouldResumeClaudeInPanel()) {
-    void openClaudeCodePanelResumeFlow(session, context);
-    return;
-  }
-
-  if (session.provider === "codex" && shouldResumeCodexInIdePanel()) {
-    void openCodexIdePanelResumeFlow(session, context);
-    return;
-  }
-
-  if (session.provider === "codex" && getCodexResumeMode() === "app") {
-    openCodexAppResumeTerminal(session, context);
+  if (hook?.openResumeAfterHerdr?.(session, hookCtx)) {
     return;
   }
 
@@ -70,7 +51,7 @@ export function openResumeTerminal(session: AgentSession, context?: vscode.Exten
   ensureCloseTerminalListener();
 
   const terminal = vscode.window.createTerminal({
-    name: t("terminal.nameResume", providerLabel(session.provider), truncate(session.title, 32)),
+    name: t("terminal.nameResume", providerRegistry.labelOf(session.provider), truncate(session.title, 32)),
     cwd: session.projectPath || undefined,
     location: terminalLocation(),
     isTransient: false
@@ -120,11 +101,12 @@ export function openNewSessionTerminal(
   context?: vscode.ExtensionContext,
   initialText?: string
 ): void {
-  if (provider === "alma") {
-    if (initialText) {
-      void copySelectionForNewAgent(initialText);
-    }
-    void openNewAlmaSession(projectPath);
+  if (
+    extensionAgentHooks.get(provider)?.openNewSession?.(projectPath, {
+      initialText,
+      copySelectionForNewAgent
+    })
+  ) {
     return;
   }
   const command = buildNewSessionCommand(provider, projectPath);
@@ -172,7 +154,7 @@ function openFallbackNewSessionTerminal(
   void showImageSupportHint(context);
 
   const terminal = vscode.window.createTerminal({
-    name: t("terminal.nameNewSession", providerLabel(provider)),
+    name: t("terminal.nameNewSession", providerRegistry.labelOf(provider)),
     cwd: projectPath || undefined,
     location: terminalLocation(),
     isTransient: false
@@ -222,39 +204,6 @@ async function showImageSupportHint(context?: vscode.ExtensionContext): Promise<
   vscode.window.showInformationMessage(t("notification.vscodeTerminalImagesHint"));
 }
 
-function providerLabel(provider: AgentSession["provider"]): string {
-  if (provider === "codex") {
-    return t("terminal.providerLabelCodex");
-  }
-  if (provider === "agy") {
-    return t("terminal.providerLabelAgy");
-  }
-  if (provider === "grok") {
-    return t("terminal.providerLabelGrok");
-  }
-  if (provider === "opencode") {
-    return t("terminal.providerLabelOpencode");
-  }
-  if (provider === "pi") {
-    return t("terminal.providerLabelPi");
-  }
-  if (provider === "prime") {
-    return t("terminal.providerLabelPrime");
-  }
-  if (provider === "omp") {
-    return t("terminal.providerLabelOmp");
-  }
-  if (provider === "cursor") {
-    return "Cursor CLI";
-  }
-  if (provider === "cursor-ide") {
-    return "Grok Build Desktop (Cursor)";
-  }
-  if (provider === "alma") {
-    return "Alma";
-  }
-  return t("terminal.providerLabelClaude");
-}
 
 function truncate(value: string, maxLength: number): string {
   if (value.length <= maxLength) {

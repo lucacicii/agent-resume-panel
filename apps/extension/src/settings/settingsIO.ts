@@ -1,5 +1,9 @@
 import * as vscode from "vscode";
-import { normalizeOutputLanguagePreference } from "@agent-resume/core/extension";
+import {
+  getPluginPhysicalSettingKeys,
+  normalizeOutputLanguagePreference,
+  providerRegistry
+} from "@agent-resume/core/extension";
 import { readAgentResumeSetting } from "../llm/config";
 import {
   buildProjectMenuEditorState,
@@ -34,6 +38,7 @@ import {
 import {
   loadPanelSettingsFile,
   readLlmSettingWithPanelFallback,
+  syncPanelPluginSettings,
   upsertPanelLlmFields
 } from "./panelSettingsFile";
 
@@ -68,6 +73,9 @@ export async function loadSettingsSnapshot(context: vscode.ExtensionContext): Pr
     panel = undefined;
   }
 
+  const pluginSettingKeys = new Set(
+    providerRegistry.all().flatMap((plugin) => getPluginPhysicalSettingKeys(plugin.manifest))
+  );
   for (const key of getAllSettingKeys()) {
     const field = findSettingField(key);
     if (!field) {
@@ -91,6 +99,8 @@ export async function loadSettingsSnapshot(context: vscode.ExtensionContext): Pr
         panel?.llm.maxContextChars,
         field.default as number
       );
+    } else if (pluginSettingKeys.has(key) && panel && panel[key] !== undefined) {
+      values[key] = readLlmSettingWithPanelFallback(key, panel[key], field.default);
     } else {
       values[key] = readFieldValue(field);
     }
@@ -133,6 +143,10 @@ export async function applySettingsPatch(
     outputLanguage?: string;
     maxContextChars?: number;
   } = {};
+  const pluginPanelPatch: Record<string, unknown> = {};
+  const pluginSettingKeys = new Set(
+    providerRegistry.all().flatMap((plugin) => getPluginPhysicalSettingKeys(plugin.manifest))
+  );
 
   if ("projectMenu.mainActions" in patch) {
     const raw = patch["projectMenu.mainActions"];
@@ -211,6 +225,8 @@ export async function applySettingsPatch(
       llmPanelPatch.outputLanguage = normalized;
     } else if (key === "llm.maxContextChars" && typeof normalized === "number") {
       llmPanelPatch.maxContextChars = normalized;
+    } else if (pluginSettingKeys.has(key)) {
+      pluginPanelPatch[key] = normalized;
     }
 
     // Compare against the Global value (not effective config.get(), which may be shadowed
@@ -238,6 +254,13 @@ export async function applySettingsPatch(
   ) {
     try {
       await upsertPanelLlmFields(llmPanelPatch);
+    } catch {
+      // Non-fatal: VS Code settings already applied.
+    }
+  }
+  if (Object.keys(pluginPanelPatch).length > 0) {
+    try {
+      await syncPanelPluginSettings(pluginPanelPatch);
     } catch {
       // Non-fatal: VS Code settings already applied.
     }

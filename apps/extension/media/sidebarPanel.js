@@ -22,6 +22,8 @@
   let uiStrings = {};
   /** @type {Record<string, string | { light: string, dark: string }>} */
   let providerIcons = {};
+  /** @type {{ actionToProvider: Record<string, string>, acpProviders: string[], displayNames: Record<string, string> }} */
+  let providerMeta = { actionToProvider: {}, acpProviders: [], displayNames: {} };
   /** @type {any} */
   let appState = null;
 
@@ -404,53 +406,18 @@
   }
 
   function providerForProjectAction(action) {
-    const map = {
-      newCodexSession: "codex",
-      newClaudeSession: "claude",
-      newAgySession: "agy",
-      newGrokSession: "grok",
-      newOpenCodeSession: "opencode",
-      newPiSession: "pi",
-      newPrimeSession: "prime",
-      newOmpSession: "omp",
-      newAlmaSession: "alma",
-      newCodexAppSession: "codex"
-    };
-    return map[action] || null;
+    return (providerMeta.actionToProvider && providerMeta.actionToProvider[action]) || null;
   }
 
-  const ACP_SUPPORTED_PROJECT_PROVIDERS = new Set([
-    "codex",
-    "claude",
-    "agy",
-    "grok",
-    "opencode",
-    "pi",
-    "prime",
-    "omp"
-  ]);
-
-  const ACP_AGENT_DISPLAY_NAMES = {
-    codex: "Codex",
-    claude: "Claude",
-    agy: "Antigravity",
-    grok: "Grok Build",
-    opencode: "OpenCode",
-    pi: "Pi",
-    prime: "Prime Agent",
-    omp: "OMP"
-  };
-
   function acpProviderForProjectAction(action) {
-    if (action === "newCodexAppSession") {
-      return null;
-    }
     const provider = providerForProjectAction(action);
-    return provider && ACP_SUPPORTED_PROJECT_PROVIDERS.has(provider) ? provider : null;
+    const acpList = Array.isArray(providerMeta.acpProviders) ? providerMeta.acpProviders : [];
+    return provider && acpList.includes(provider) ? provider : null;
   }
 
   function formatNewAcpChatAgentLabel(acpProvider) {
-    const name = ACP_AGENT_DISPLAY_NAMES[acpProvider] || acpProvider;
+    const names = providerMeta.displayNames || {};
+    const name = names[acpProvider] || acpProvider;
     const tpl = uiStrings.newAcpChatWithAgent || "New ACP Chat ({0})";
     return tpl.replace("{0}", name);
   }
@@ -464,15 +431,6 @@
       openProject: "folderOpen",
       openInGhostty: "terminal",
       newChatSession: "chat",
-      newCodexSession: "plus",
-      newClaudeSession: "plus",
-      newAgySession: "plus",
-      newGrokSession: "plus",
-      newOpenCodeSession: "plus",
-      newPiSession: "plus",
-      newPrimeSession: "plus",
-      newOmpSession: "plus",
-      newAlmaSession: "plus",
       newCodexAppSession: "plus",
       openProjectNote: "note",
       deleteProjectNote: "trash",
@@ -1136,28 +1094,31 @@
             vscode.postMessage({ type: "sessionAction", action: "openInHerdr", provider: session.provider, id: session.id })
         }
       ];
-      if (session.provider === "codex") {
+      const providerActions = new Set(
+        (providerMeta.sessionActionsByProvider || {})[session.provider] || []
+      );
+      if (providerActions.has("openInCodexApp")) {
         externalItems.push({
           id: "openInCodexApp",
-          providerIcon: "codex",
+          providerIcon: session.provider,
           label: uiStrings.resumeInCodexApp || "Resume in ChatGPT",
           onSelect: () =>
             vscode.postMessage({ type: "sessionAction", action: "openInCodexApp", provider: session.provider, id: session.id })
         });
-        if (caps.codexIdePanelEnabled) {
-          externalItems.push({
-            id: "openInCodexIdePanel",
-            providerIcon: "codex",
-            label: uiStrings.resumeInCodexIdePanel || "Resume in Codex IDE Panel",
-            onSelect: () =>
-              vscode.postMessage({ type: "sessionAction", action: "openInCodexIdePanel", provider: session.provider, id: session.id })
-          });
-        }
       }
-      if (session.provider === "claude") {
+      if (providerActions.has("openInCodexIdePanel")) {
+        externalItems.push({
+          id: "openInCodexIdePanel",
+          providerIcon: session.provider,
+          label: uiStrings.resumeInCodexIdePanel || "Resume in Codex IDE Panel",
+          onSelect: () =>
+            vscode.postMessage({ type: "sessionAction", action: "openInCodexIdePanel", provider: session.provider, id: session.id })
+        });
+      }
+      if (providerActions.has("openInClaudeCodePanel")) {
         externalItems.push({
           id: "openInClaudeCodePanel",
-          providerIcon: "claude",
+          providerIcon: session.provider,
           label: uiStrings.resumeInClaudeCodePanel || "Resume in Claude Code Panel",
           onSelect: () =>
             vscode.postMessage({ type: "sessionAction", action: "openInClaudeCodePanel", provider: session.provider, id: session.id })
@@ -3515,6 +3476,9 @@
     }
     if (msg.providerIcons !== undefined) {
       providerIcons = msg.providerIcons || {};
+    }
+    if (msg.providerMeta !== undefined && msg.providerMeta) {
+      providerMeta = msg.providerMeta;
     }
     if (msg.collapseAll) {
       Object.keys(expandedNoteGroups).forEach((k) => {

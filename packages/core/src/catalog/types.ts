@@ -1,4 +1,6 @@
-export type AgentProvider =
+import { providerRegistry } from "../providers";
+
+export type BuiltinAgentProvider =
   | "codex"
   | "claude"
   | "agy"
@@ -12,8 +14,10 @@ export type AgentProvider =
   | "alma"
   | "chat";
 
+export type AgentProvider = BuiltinAgentProvider | (string & {});
+
 /** Underlying ACP agent when provider is "chat". */
-type CatalogAcpProvider = "codex" | "claude" | "agy" | "grok" | "opencode" | "pi" | "prime" | "omp";
+type CatalogAcpProvider = "codex" | "claude" | "agy" | "grok" | "opencode" | "pi" | "prime" | "omp" | (string & {});
 
 export interface AgentSession {
   provider: AgentProvider;
@@ -123,16 +127,7 @@ export function toAgentSession(row: CatalogSessionKeyRow): AgentSession {
   }
   if (row.acp_provider && row.provider === "chat") {
     const acp = row.acp_provider.trim();
-    if (
-      acp === "codex" ||
-      acp === "claude" ||
-      acp === "agy" ||
-      acp === "grok" ||
-      acp === "opencode" ||
-      acp === "pi" ||
-      acp === "prime" ||
-      acp === "omp"
-    ) {
+    if (acp && providerRegistry.get(acp)?.manifest.acp) {
       session.acpProvider = acp;
     }
   }

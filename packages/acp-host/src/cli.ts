@@ -1,6 +1,7 @@
 import * as crypto from "node:crypto";
 import * as path from "node:path";
-import { ACP_PROVIDERS, isAcpAgentProvider } from "./agentRegistry.js";
+import { PluginManager, providerRegistry } from "@agent-resume/core";
+import { getAcpProviders, isAcpAgentProvider } from "./agentRegistry.js";
 import { AcpSessionHost } from "./sessionHost.js";
 import { acpHostSocketPath, defaultPanelHome, expandHomePath } from "./store.js";
 import { AcpTerminalTui } from "./tui.js";
@@ -22,7 +23,7 @@ interface CliArgs {
 }
 
 function parseArgs(argv: string[]): CliArgs {
-  let provider: AcpAgentProvider = "claude";
+  let provider = providerRegistry.defaultAcpProviderId() as AcpAgentProvider;
   let chatId: string | undefined;
   let cwd = process.cwd();
   let panelHome = defaultPanelHome();
@@ -48,7 +49,7 @@ function parseArgs(argv: string[]): CliArgs {
       case "-p": {
         const val = next() ?? "";
         if (!isAcpAgentProvider(val)) {
-          throw new Error(`Unsupported provider "${val}". Supported: ${ACP_PROVIDERS.join(", ")}`);
+          throw new Error(`Unsupported provider "${val}". Supported: ${getAcpProviders().join(", ")}`);
         }
         provider = val;
         break;
@@ -130,7 +131,7 @@ function printHelp(): void {
       "  arp-acp --provider <provider> [options]",
       "",
       "Options:",
-      `  -p, --provider <name>   ACP provider (${ACP_PROVIDERS.join("|")}), default: claude`,
+      `  -p, --provider <name>   ACP provider (${getAcpProviders().join("|")}), default: ${providerRegistry.defaultAcpProviderId()}`,
       "  --chat-id <id>          Existing or new ARP chat ID",
       "  --cwd <dir>             Project working directory (default: current directory)",
       "  --panel-home <dir>      ARP data directory (default: ~/.agent-resume-panel)",
@@ -148,8 +149,26 @@ function printHelp(): void {
   );
 }
 
+function extractPanelHome(argv: string[]): string {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--panel-home") {
+      return path.resolve(expandHomePath(argv[i + 1] ?? defaultPanelHome()));
+    }
+  }
+  return path.resolve(expandHomePath(defaultPanelHome()));
+}
+
 async function main(): Promise<void> {
-  const args = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (!argv.includes("-h") && !argv.includes("--help")) {
+    const pluginManager = new PluginManager({
+      panelHome: extractPanelHome(argv),
+      registry: providerRegistry,
+      host: "acp-host"
+    });
+    await pluginManager.reload();
+  }
+  const args = parseArgs(argv);
   if (args.help) {
     printHelp();
     return;

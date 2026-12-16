@@ -1,5 +1,5 @@
 import * as readline from "node:readline";
-import { PROVIDER_LABELS } from "./agentRegistry.js";
+import { getProviderLabel } from "./agentRegistry.js";
 import { emitOsc7501, emitTerminalTitle } from "./osc7501.js";
 import type { AcpSessionHost } from "./sessionHost.js";
 import type {
@@ -45,7 +45,7 @@ export class AcpTerminalTui {
 
   start(): void {
     const snap = this.options.host.getSnapshot();
-    const providerLabel = PROVIDER_LABELS[snap.record.provider] || snap.record.provider;
+    const providerLabel = getProviderLabel(snap.record.provider);
 
     emitTerminalTitle(`${providerLabel} · ${snap.record.title}`);
     this.reportOsc("idle");
@@ -294,7 +294,7 @@ export class AcpTerminalTui {
   private handleHostEvent(event: AcpHostEvent): void {
     switch (event.type) {
       case "record": {
-        const providerLabel = PROVIDER_LABELS[event.record.provider] || event.record.provider;
+        const providerLabel = getProviderLabel(event.record.provider);
         emitTerminalTitle(`${providerLabel} · ${event.record.title}`);
         break;
       }

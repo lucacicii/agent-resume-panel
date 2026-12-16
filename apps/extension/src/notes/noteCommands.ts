@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { providerRegistry } from "@agent-resume/core/extension";
 import * as vscode from "vscode";
 import { AcpChatTreeProvider } from "../acp/acpChatTree";
 import { AcpSessionRecord } from "../acp/types";
@@ -943,18 +944,8 @@ function isAgentSession(value: unknown): value is AgentSession {
     value &&
       typeof value === "object" &&
       "provider" in value &&
-      (value.provider === "codex" ||
-        value.provider === "claude" ||
-        value.provider === "agy" ||
-        value.provider === "grok" ||
-        value.provider === "opencode" ||
-        value.provider === "pi" ||
-        value.provider === "prime" ||
-        value.provider === "omp" ||
-        value.provider === "cursor" ||
-        value.provider === "cursor-ide" ||
-        value.provider === "alma" ||
-        value.provider === "chat") &&
+      typeof value.provider === "string" &&
+      providerRegistry.has(value.provider) &&
       "id" in value
   );
 }

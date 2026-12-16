@@ -26,6 +26,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { EXTENSION_BUNDLE_MARKER } from "./bundle-marker.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const extRoot = path.resolve(scriptDir, "..");
@@ -76,6 +77,7 @@ const result = await esbuild.build({
   target: "node22",
   format: "cjs",
   external: ["vscode"],
+  banner: { js: EXTENSION_BUNDLE_MARKER },
   minify,
   sourcemap,
   logLevel: "silent",

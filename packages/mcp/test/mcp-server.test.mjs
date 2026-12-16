@@ -125,8 +125,11 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
       panelHome,
       catalogDbPath: dbPath,
       searchIndexDbPath: idxPath,
-      antigravityHome: path.join(tmpRoot, "agy"),
-      opencodeHome: path.join(tmpRoot, "opencode")
+      pluginSettings: {
+        homes: { agy: path.join(tmpRoot, "agy"), opencode: path.join(tmpRoot, "opencode") },
+        configuredHomes: {},
+        options: {}
+      }
     });
     const client = new Client({ name: "test-client", version: "1.0.0" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -142,6 +145,7 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
         "archive_session",
         "clear_note_gtd_status",
         "clear_session_gtd_status",
+        "create_agent_plugin",
         "create_note",
         "create_note_directory",
         "create_task",
@@ -608,7 +612,7 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
     await stdioClient.connect(stdioTransport);
     try {
       const stdioTools = await stdioClient.listTools();
-      assert.equal(stdioTools.tools.length, 29);
+      assert.equal(stdioTools.tools.length, 30);
       const stdioNotes = parseToolJson(
         await stdioClient.callTool({ name: "list_notes", arguments: { scope: "all" } })
       );
@@ -671,8 +675,11 @@ test("MCP server write and update tools (notes, tasks, directories, imports, ses
       panelHome,
       catalogDbPath: dbPath,
       searchIndexDbPath: idxPath,
-      antigravityHome: path.join(tmpRoot, "agy"),
-      opencodeHome: path.join(tmpRoot, "opencode")
+      pluginSettings: {
+        homes: { agy: path.join(tmpRoot, "agy"), opencode: path.join(tmpRoot, "opencode") },
+        configuredHomes: {},
+        options: {}
+      }
     });
     const client = new Client({ name: "write-test-client", version: "1.0.0" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -952,6 +959,72 @@ test("MCP server write and update tools (notes, tasks, directories, imports, ses
       assert.equal(movedByProjectId.note.projectPath, projectDir);
       assert.ok(movedByProjectId.note.relDir.endsWith("/work-items/sub"));
       await assert.rejects(() => fs.access(oldPathBeforeMove));
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("MCP create_agent_plugin writes a pending manifest-only plugin without executing it", async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "agent-resume-mcp-plugin-test-"));
+  const panelHome = path.join(tmpRoot, "panel-home");
+  const dbPath = catalogDbPath(panelHome);
+  const idxPath = searchIndexDbPath(panelHome);
+
+  try {
+    await ensureExtensionCatalogSchema(dbPath);
+    const server = createAgentResumeMcpServer({
+      panelHome,
+      catalogDbPath: dbPath,
+      searchIndexDbPath: idxPath,
+      pluginSettings: {
+        homes: { agy: path.join(tmpRoot, "agy"), opencode: path.join(tmpRoot, "opencode") },
+        configuredHomes: {},
+        options: {}
+      }
+    });
+    const client = new Client({ name: "plugin-test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const generated = parseToolJson(
+        await client.callTool({
+          name: "create_agent_plugin",
+          arguments: {
+            name: "Loomy Agent",
+            label: "Loomy",
+            description: "Synthetic MCP-created provider",
+            version: "1.2.3",
+            aliases: [{ match: "includes", token: "loomy" }],
+            home: { settingKey: "loomyHome", defaultPath: "{homeDir}/.loomy", envVar: "LOOMY_HOME" },
+            sync: { kind: "jsonl", sessionsSubdir: "sessions" },
+            cli: {
+              resumeTemplate: "loomy --resume {id}",
+              newSessionTemplate: "loomy --cwd {cwd}",
+              handoffTemplate: "loomy --handoff {handoffFile} {prompt}"
+            },
+            capabilities: { sync: true, cli: true }
+          }
+        })
+      );
+      assert.equal(generated.status, "pending-approval");
+      assert.equal(generated.manifest.id, "loomy-agent");
+      assert.equal(generated.manifest.version, "1.2.3");
+      for (const file of ["manifest.json", "plugin.cjs"]) {
+        await fs.access(path.join(generated.dir, file));
+      }
+      const writtenManifest = JSON.parse(await fs.readFile(path.join(generated.dir, "manifest.json"), "utf8"));
+      const assets = await fs.readdir(path.join(generated.dir, "assets"));
+      assert.ok(assets.includes(writtenManifest.icon.file));
+      assert.ok(writtenManifest.icon.file.endsWith(".svg"));
+      const state = JSON.parse(await fs.readFile(path.join(panelHome, "plugins-state.json"), "utf8"));
+      assert.equal(state.plugins?.["loomy-agent"], undefined);
+      assert.equal(state.pending["loomy-agent"].version, "1.2.3");
+      assert.equal(state.pending["loomy-agent"].reason, "awaiting-approval");
+      assert.match(await fs.readFile(path.join(generated.dir, "plugin.cjs"), "utf8"), /module\.exports = \{ manifest, hooks \};/);
     } finally {
       await Promise.all([client.close(), server.close()]);
     }

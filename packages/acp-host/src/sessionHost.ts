@@ -5,7 +5,7 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse
 } from "@agentclientprotocol/sdk" with { "resolution-mode": "import" };
-import { PROVIDER_LABELS } from "./agentRegistry.js";
+import { getProviderLabel } from "./agentRegistry.js";
 import {
   normalizeConfigOptionsArray,
   sortConfigOptions
@@ -338,7 +338,7 @@ export class AcpSessionHost extends EventEmitter {
         this.cancelPendingPermission();
         this.emitHostEvent({
           type: "error",
-          message: `${PROVIDER_LABELS[this.record.provider] || this.record.provider} agent disconnected: ${detail}`
+          message: `${getProviderLabel(this.record.provider)} agent disconnected: ${detail}`
         });
         this.setStatus("error", { detail });
       });
@@ -388,7 +388,7 @@ export class AcpSessionHost extends EventEmitter {
       const errorText = formatError(error);
       this.emitHostEvent({
         type: "error",
-        message: `Failed to connect to ${PROVIDER_LABELS[this.record.provider] || this.record.provider} agent: ${errorText}`
+        message: `Failed to connect to ${getProviderLabel(this.record.provider)} agent: ${errorText}`
       });
       this.setStatus("error", { detail: errorText });
     }
@@ -591,12 +591,12 @@ export class AcpSessionHost extends EventEmitter {
         hadErrorStatus = true;
         this.emitHostEvent({
           type: "error",
-          message: `${PROVIDER_LABELS[this.record.provider] || this.record.provider} stopped with reason: ${stopReason}`
+          message: `${getProviderLabel(this.record.provider)} stopped with reason: ${stopReason}`
         });
       } else if (!this.messages.some((entry) => entry.role === "assistant" && entry.id === turn.assistantId)) {
         this.emitHostEvent({
           type: "error",
-          message: `${PROVIDER_LABELS[this.record.provider] || this.record.provider} returned an empty response.`
+          message: `${getProviderLabel(this.record.provider)} returned an empty response.`
         });
       }
       await this.persistRecord();

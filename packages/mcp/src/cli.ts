@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { resolveMcpPaths } from "./config.js";
+import { initializeMcpExternalAgentPlugins, resolveMcpPaths } from "./config.js";
 import {
   MCP_SERVER_NAME,
   MCP_SERVER_VERSION,
@@ -52,6 +52,8 @@ async function main(): Promise<void> {
     return;
   }
 
+  const initialPaths = resolveMcpPaths(args.panelHome);
+  await initializeMcpExternalAgentPlugins(initialPaths.panelHome);
   const paths = resolveMcpPaths(args.panelHome);
   const server = createAgentResumeMcpServer(paths);
   const transport = new StdioServerTransport();

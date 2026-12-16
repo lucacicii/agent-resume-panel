@@ -1,4 +1,6 @@
+import * as os from "node:os";
 import * as path from "node:path";
+import { providerRegistry } from "@agent-resume/core";
 import { resolveExecutable } from "./resolveCommand.js";
 import type {
   AcpAgentCapabilitiesSummary,
@@ -17,35 +19,59 @@ export function prepareProviderLaunch(
   env: NodeJS.ProcessEnv,
   projectPath?: string
 ): { args: string[]; env: NodeJS.ProcessEnv } {
-  const nextEnv: NodeJS.ProcessEnv = { ...env };
-  let nextArgs = [...args];
+  const plugin = providerRegistry.get(provider);
+  const hook = plugin?.hooks.acp?.prepareLaunch;
+  if (hook) {
+    return hook({
+      args,
+      env,
+      projectPath,
+      resolveExecutable: (name, pathEnv) => resolveExecutable(name, pathEnv) ?? undefined
+    });
+  }
+  return { args: [...args], env: { ...env } };
+}
 
-  if (provider === "pi" && !nextEnv.PI_ACP_PI_COMMAND) {
-    const piExecutable = resolveExecutable("pi", nextEnv.PATH || "");
-    if (piExecutable) {
-      nextEnv.PI_ACP_PI_COMMAND = piExecutable;
-    }
-  } else if (provider === "prime") {
-    if (!projectPath) {
-      throw new Error("Prime Agent ACP requires a project working directory.");
-    }
-    const cwd = path.resolve(projectPath);
-    if (!nextArgs.some((arg) => arg === "--cwd" || arg.startsWith("--cwd="))) {
-      nextArgs = [...nextArgs, "--cwd", cwd];
+/** Expand manifest-declared ACP extra PATH directories, skipping templates with unresolved env vars. */
+export function resolveProviderExtraPathDirs(provider: AcpAgentProvider): string[] {
+  const templates = providerRegistry.get(provider)?.manifest.acp?.extraPathDirs ?? [];
+  const dirs: string[] = [];
+  for (const template of templates) {
+    let unresolved = false;
+    const expanded = template.replace(/\{homeDir\}/g, os.homedir()).replace(
+      /\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g,
+      (_match, name: string) => {
+        const value = process.env[name]?.trim();
+        if (!value) {
+          unresolved = true;
+          return "";
+        }
+        return value;
+      }
+    );
+    if (!unresolved && expanded.trim()) {
+      dirs.push(path.resolve(expanded));
     }
   }
+  return dirs;
+}
 
-  return { args: nextArgs, env: nextEnv };
+function readDottedPath(value: unknown, dotted: string): unknown {
+  let current = value;
+  for (const segment of dotted.split(".")) {
+    if (!isRecord(current) || !segment) {
+      return undefined;
+    }
+    current = current[segment];
+  }
+  return current;
 }
 
 /** Extra `clientCapabilities._meta` entries needed by specific ACP adapters during `initialize`. */
 export function getClientCapabilitiesMeta(
   provider: AcpAgentProvider
 ): Record<string, unknown> | undefined {
-  if (provider === "pi") {
-    return { "terminal-auth": true };
-  }
-  return undefined;
+  return providerRegistry.get(provider)?.manifest.acp?.clientCapabilitiesMeta;
 }
 
 /** Return an all-false default capability summary before handshake completes or after dispose. */
@@ -99,7 +125,10 @@ function parseAuthMethods(raw: unknown): AcpAuthMethodSummary[] {
 }
 
 /** Normalize an ACP `initialize` response into a capability summary for host & UI consumption. */
-export function extractCapabilitiesSummary(initResponse: unknown): AcpAgentCapabilitiesSummary {
+export function extractCapabilitiesSummary(
+  initResponse: unknown,
+  provider?: AcpAgentProvider
+): AcpAgentCapabilitiesSummary {
   if (!isRecord(initResponse)) {
     return createDefaultCapabilitiesSummary();
   }
@@ -112,8 +141,10 @@ export function extractCapabilitiesSummary(initResponse: unknown): AcpAgentCapab
   const capsMeta = caps && isRecord(caps._meta) ? caps._meta : undefined;
   const rootMeta = isRecord(initResponse._meta) ? initResponse._meta : undefined;
 
-  const claudeCodeMeta = capsMeta && isRecord(capsMeta.claudeCode) ? capsMeta.claudeCode : undefined;
   const steeringMeta = rootMeta && isRecord(rootMeta.steering) ? rootMeta.steering : undefined;
+  const steeringPaths = provider
+    ? providerRegistry.get(provider)?.manifest.acp?.steeringPaths ?? []
+    : [];
 
   return {
     loadSession: caps?.loadSession === true,
@@ -135,7 +166,7 @@ export function extractCapabilitiesSummary(initResponse: unknown): AcpAgentCapab
     providers: isRecord(caps?.providers),
     steering: Boolean(
       (steeringMeta && steeringMeta.supported === true) ||
-        (claudeCodeMeta && claudeCodeMeta.promptQueueing === true)
+        steeringPaths.some((dotted) => readDottedPath(initResponse, dotted) === true)
     )
   };
 }

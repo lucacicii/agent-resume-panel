@@ -62,8 +62,12 @@ function collectExtensionReferencedKeys(files, catalogKeys) {
 }
 
 const extensionPatterns = [/\bt\(\s*["']([^"']+)["']/g];
+const coreProvidersDir = join(extensionRoot, "..", "..", "packages", "core", "src", "providers");
+const corePluginsDir = join(extensionRoot, "..", "..", "packages", "core", "src", "plugins");
 const extensionScanFiles = [
   ...walk(extensionSrcDir, (path) => path.endsWith(".ts")),
+  ...walk(coreProvidersDir, (path) => path.endsWith(".ts")),
+  ...walk(corePluginsDir, (path) => path.endsWith(".ts")),
   ...walk(join(extensionRoot, "scripts"), (path) => path.endsWith(".mjs")),
   ...walk(mediaDir, (path) => path.endsWith(".js"))
 ];

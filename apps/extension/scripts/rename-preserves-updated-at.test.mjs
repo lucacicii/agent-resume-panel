@@ -19,6 +19,8 @@ const {
   ensureExtensionCatalogSchema,
   insertAcpSessionRecord,
   loadAcpSessionRecords,
+  providerRegistry,
+  resolvePluginSettings,
   runSqliteJson,
   setUserTitleIfUnsetInCatalog,
   syncAgentSessions,
@@ -35,9 +37,7 @@ async function jsonl(file, rows) {
 }
 
 function buildSyncOptions(panelHome, homes) {
-  return {
-    dbPath: catalogDbPath(panelHome),
-    panelHome,
+  const rawHomes = {
     codexHome: homes.codexHome,
     claudeHome: homes.claudeHome,
     antigravityHome: homes.antigravityHome,
@@ -48,23 +48,13 @@ function buildSyncOptions(panelHome, homes) {
     ompHome: homes.ompHome,
     cursorHome: homes.cursorHome || DEFAULT_AGENT_HOMES.cursorHome,
     cursorIdeUserDataHome: homes.cursorIdeUserDataHome || defaultCursorIdeUserDataHome(),
-    almaHome: homes.almaHome || defaultAlmaHome(),
-    configuredAgentHomes: homes,
-    stalePolicy: "off",
-    showArchivedCodex: false,
-    showArchivedOpenCode: false,
-    showSubagentCodex: false,
-    showSubagentClaude: false,
-    showSubagentGrok: false,
-    showSubagentOpenCode: false,
-    showSubagentPi: false,
-    showSubagentPrime: false,
-    showSubagentOmp: false,
-    showArchivedCursorIde: false,
-    showSubagentCursorIde: false,
-    showIncognitoAlma: false,
-    showSubagentAlma: false,
-    showTempWorkspaceAlma: false
+    almaHome: homes.almaHome || defaultAlmaHome()
+  };
+  return {
+    dbPath: catalogDbPath(panelHome),
+    panelHome,
+    pluginSettings: resolvePluginSettings(providerRegistry, (key) => rawHomes[key]),
+    stalePolicy: "off"
   };
 }
 
@@ -87,6 +77,22 @@ test("renaming sessions does not change updatedAt, recent sort order, or per-ses
       almaHome: path.join(root, "alma")
     };
     await Promise.all(Object.values(homes).map((dir) => mkdir(dir, { recursive: true })));
+    const renameHomes = {
+      panelHome,
+      homes: {
+        codex: homes.codexHome,
+        claude: homes.claudeHome,
+        agy: homes.antigravityHome,
+        grok: homes.grokHome,
+        opencode: homes.opencodeHome,
+        pi: homes.piHome,
+        prime: homes.primeHome,
+        omp: homes.ompHome,
+        cursor: homes.cursorHome,
+        "cursor-ide": homes.cursorIdeUserDataHome,
+        alma: homes.almaHome
+      }
+    };
     process.env.ALMA_API_URL = "http://127.0.0.1:1";
 
     // Older timestamps well in the past so any Date.now() leak jumps to top.
@@ -234,12 +240,12 @@ test("renaming sessions does not change updatedAt, recent sort order, or per-ses
         const updated = await setUserTitleIfUnsetInCatalog(dbPath, session.provider, session.id, nextTitle);
         assert.equal(updated, true);
       }
-      await renameSession(session, nextTitle, homes);
+      await renameSession(session, nextTitle, renameHomes);
     }
     await renameSession(
       { provider: "agy", id: "agy-brain-1", title: "Old Brain Title", projectPath: "/tmp/agy", updatedAt: tAgy, source: "brain" },
       "Auto Renamed agy-brain-1",
-      homes
+      renameHomes
     );
 
     // File mtimes must remain unchanged

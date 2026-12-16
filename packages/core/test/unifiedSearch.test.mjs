@@ -133,7 +133,7 @@ test("unified search indexes sessions, ACP, and notes incrementally and supports
       catalogDbPath: catalogDb,
       indexDbPath: indexDb,
       panelHome,
-      antigravityHome: agyHome
+      homes: { agy: agyHome }
     });
     assert.equal(sync1.indexedSessions, 3);
     assert.equal(sync1.indexedAcp, 1);
@@ -145,7 +145,7 @@ test("unified search indexes sessions, ACP, and notes incrementally and supports
       catalogDbPath: catalogDb,
       indexDbPath: indexDb,
       panelHome,
-      antigravityHome: agyHome
+      homes: { agy: agyHome }
     });
     assert.equal(sync2.updatedDocs, 0);
     assert.equal(sync2.skippedDocs, 5);
@@ -225,7 +225,7 @@ test("unified search indexes sessions, ACP, and notes incrementally and supports
       catalogDbPath: catalogDb,
       indexDbPath: indexDb,
       panelHome,
-      antigravityHome: agyHome
+      homes: { agy: agyHome }
     });
     assert.equal(sync3.deletedDocs, 1);
     const agyAfterHide = await queryUnifiedSearch({
@@ -333,7 +333,7 @@ test("unified search v2: schema upgrade, CJK 2-gram, BM25 relaxed OR, multi-quer
       catalogDbPath: catalogDb,
       indexDbPath: indexDb,
       panelHome,
-      antigravityHome: agyHome
+      homes: { agy: agyHome }
     });
     assert.equal(syncStats.indexedSessions, 2);
 

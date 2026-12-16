@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { providerRegistry } from "@agent-resume/core/extension";
 import { AgentSession, basenameOrPath, compactPath } from "../history";
 import { t } from "../i18n";
 import { GtdStatus } from "../catalog/gtd";
@@ -1650,40 +1651,7 @@ function latest(sessions: AgentSession[]): number {
 }
 
 export function providerLabel(provider: AgentSession["provider"]): string {
-  if (provider === "chat") {
-    return "chat";
-  }
-  if (provider === "codex") {
-    return "codex";
-  }
-  if (provider === "agy") {
-    return "agy";
-  }
-  if (provider === "grok") {
-    return "grok";
-  }
-  if (provider === "opencode") {
-    return "opencode";
-  }
-  if (provider === "pi") {
-    return "pi";
-  }
-  if (provider === "prime") {
-    return "prime";
-  }
-  if (provider === "omp") {
-    return "omp";
-  }
-  if (provider === "cursor") {
-    return "cursor cli";
-  }
-  if (provider === "cursor-ide") {
-    return "cursor ide";
-  }
-  if (provider === "alma") {
-    return "alma";
-  }
-  return "claude";
+  return providerRegistry.labelOf(provider);
 }
 
 interface SearchSessionItem {
