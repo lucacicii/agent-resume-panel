@@ -24,6 +24,40 @@ body {
   border-right: 1px solid var(--vscode-panel-border);
   background: var(--vscode-sideBar-background, var(--vscode-editor-background));
   padding: 12px 0;
+  overflow-y: auto;
+}
+
+.settings-nav-group-label {
+  padding: 6px 14px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--vscode-descriptionForeground);
+}
+
+.settings-nav-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 8px;
+  padding: 12px 14px 4px;
+  border: none;
+  border-top: 1px solid var(--vscode-panel-border);
+  background: transparent;
+  color: var(--vscode-descriptionForeground);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.settings-nav-group-toggle:hover {
+  color: var(--vscode-foreground);
+}
+
+.settings-nav-group-chevron {
+  width: 10px;
+  font-size: 10px;
 }
 
 .settings-nav-title {
@@ -139,6 +173,25 @@ body {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.settings-advanced-fields {
+  border-top: 1px solid var(--vscode-panel-border);
+  padding-top: 10px;
+}
+
+.settings-advanced-summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--vscode-descriptionForeground);
+}
+
+.settings-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 12px;
 }
 
 .settings-tip {

@@ -277,6 +277,7 @@ export async function refreshSettingsPanel(): Promise<void> {
 
 function getWebviewHtml(webview: vscode.Webview): string {
   const extensionUri = getExtensionUri();
+  const cacheBust = Date.now();
   const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "settings.css"));
   const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "settings.js"));
   const nonce = getNonce();
@@ -285,8 +286,8 @@ function getWebviewHtml(webview: vscode.Webview): string {
   html = html
     .replaceAll("{{cspSource}}", webview.cspSource)
     .replaceAll("{{nonce}}", nonce)
-    .replaceAll("{{styleUri}}", styleUri.toString())
-    .replaceAll("{{scriptUri}}", scriptUri.toString());
+    .replaceAll("{{styleUri}}", `${styleUri.toString()}?v=${cacheBust}`)
+    .replaceAll("{{scriptUri}}", `${scriptUri.toString()}?v=${cacheBust}`);
 
   return html;
 }

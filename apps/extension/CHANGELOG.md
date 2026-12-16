@@ -14,6 +14,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 - **插件自检与 Plugins 设置页**：设置面板新增「Plugins」分区，可查看内置与外部插件列表并运行自检（manifest、入口与内容哈希、hooks、数据目录、CLI / ACP 可执行文件、只读同步与对话预览，以及插件自定义检查），默认忽略未启用的外部插件；命令面板同时提供 `Agent Resume: Check Agent Plugins`，异常时可直接跳转到该设置页。
 
+#### 变更
+
+- **设置页分组与高级折叠**：设置左侧导航分为「通用 / 高级」两组，高级分组默认收起，仅保留常用设置；Herdr / Ghostty、ACP、MCP、Plugins、会话目录、数据路径、会话筛选与交接入口收进高级分组。通用分区内的技术性字段（如 LLM 上下文长度、自动重命名、Codex 面板恢复实现版本）收进默认折叠的「高级选项」；通过命令或深链打开高级分区时自动展开并选中。
+
 ### [2.40.8]
 
 #### 新增
@@ -1007,6 +1011,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 #### Added
 
 - **Plugin self-check and Plugins settings page**: A new Plugins section in Settings lists built-in and external plugins and runs self-checks (manifest, entry and content hash, hooks, data directory, CLI / ACP executables, read-only sync and conversation preview, plus plugin-defined checks), skipping disabled external plugins by default. The command palette also provides `Agent Resume: Check Agent Plugins`, which opens the Plugins settings page when issues are found.
+
+#### Changed
+
+- **Grouped settings with collapsed Advanced section**: The Settings sidebar now splits into General and Advanced groups, with Advanced collapsed by default so only common settings are shown. Herdr / Ghostty, ACP, MCP, Plugins, session catalog, data paths, session filters, and handoff move under Advanced. Technical fields within General sections (LLM context size, automatic renaming, Codex panel-resume implementation version) fold into a collapsed Advanced options block. Commands or deep links targeting an Advanced section expand the group and select the section automatically.
 
 ### [2.40.8]
 

@@ -1,11 +1,12 @@
 (function () {
   const vscode = acquireVsCodeApi();
 
-  /** @type {Array<{id: string, title: string, description?: string, fields: Array<{key: string, label: string, description: string, type: string, default: unknown, enum?: string[], minimum?: number, maximum?: number}>}>} */
+  /** @type {Array<{id: string, title: string, description?: string, tier?: string, fields: Array<{key: string, label: string, description: string, type: string, default: unknown, enum?: string[], minimum?: number, maximum?: number, tier?: string}>}>} */
   let sections = [];
   /** @type {Record<string, unknown>} */
   let values = {};
   let activeSectionId = "general";
+  let advancedExpanded = false;
   let llmApiKeyConfigured = false;
   let apiKeyInput = "";
   /** @type {string[]} */
@@ -390,64 +391,103 @@
     projectMenuChecked = new Set(projectMenuDefaultMainActions);
   }
 
+  const NAV_LAYOUT = [
+    { id: "general", tier: "general" },
+    { id: "terminal", tier: "general" },
+    { id: "resume", tier: "general" },
+    { id: "llm", tier: "general" },
+    { id: "projectMenu", tier: "general" },
+    { id: "sessionMenu", tier: "general" },
+    { id: "terminalAdvanced", tier: "advanced" },
+    { id: "acp", tier: "advanced" },
+    { id: "handoff", tier: "advanced" },
+    { id: "mcp", tier: "advanced" },
+    { id: "plugins", tier: "advanced" },
+    { id: "catalog", tier: "advanced" },
+    { id: "dataPaths", tier: "advanced" },
+    { id: "filters", tier: "advanced" }
+  ];
+
   function renderNav() {
     navList.innerHTML = "";
-    for (const section of sections) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = `settings-nav-item${section.id === activeSectionId ? " active" : ""}`;
-      button.textContent = section.title;
-      button.addEventListener("click", () => {
-        activeSectionId = section.id;
-        renderNav();
-        renderSection(section.id);
-      });
-      navList.appendChild(button);
+    const activeItem = NAV_LAYOUT.find((item) => item.id === activeSectionId);
+    if (activeItem?.tier === "advanced") {
+      advancedExpanded = true;
     }
 
-    const projectButton = document.createElement("button");
-    projectButton.type = "button";
-    projectButton.className = `settings-nav-item${activeSectionId === "projectMenu" ? " active" : ""}`;
-    projectButton.textContent = uiStrings.navProjectMenu || "Project Menu";
-    projectButton.addEventListener("click", () => {
-      activeSectionId = "projectMenu";
-      renderNav();
-      renderSection("projectMenu");
-    });
-    navList.appendChild(projectButton);
+    const getItemTitle = (item) => {
+      if (item.id === "projectMenu") {
+        return uiStrings.navProjectMenu || "Project Menu";
+      }
+      if (item.id === "sessionMenu") {
+        return uiStrings.navSessionMenu || "Session Menu";
+      }
+      if (item.id === "mcp") {
+        return uiStrings.navMcp || "Local MCP";
+      }
+      if (item.id === "plugins") {
+        return uiStrings.navPlugins || "Plugins";
+      }
+      return sections.find((entry) => entry.id === item.id)?.title || item.id;
+    };
 
-    const sessionButton = document.createElement("button");
-    sessionButton.type = "button";
-    sessionButton.className = `settings-nav-item${activeSectionId === "sessionMenu" ? " active" : ""}`;
-    sessionButton.textContent = uiStrings.navSessionMenu || "Session Menu";
-    sessionButton.addEventListener("click", () => {
-      activeSectionId = "sessionMenu";
-      renderNav();
-      renderSection("sessionMenu");
-    });
-    navList.appendChild(sessionButton);
+    const appendItem = (item) => {
+      const title = getItemTitle(item);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `settings-nav-item${item.id === activeSectionId ? " active" : ""}`;
+      button.textContent = title;
+      button.addEventListener("click", () => {
+        activeSectionId = item.id;
+        renderNav();
+        renderSection(item.id);
+      });
+      navList.appendChild(button);
+    };
 
-    const mcpButton = document.createElement("button");
-    mcpButton.type = "button";
-    mcpButton.className = `settings-nav-item${activeSectionId === "mcp" ? " active" : ""}`;
-    mcpButton.textContent = uiStrings.navMcp || "Local MCP";
-    mcpButton.addEventListener("click", () => {
-      activeSectionId = "mcp";
-      renderNav();
-      renderSection("mcp");
-    });
-    navList.appendChild(mcpButton);
+    const generalLabel = document.createElement("div");
+    generalLabel.className = "settings-nav-group-label";
+    generalLabel.textContent = uiStrings.navGeneralGroup || "General";
+    navList.appendChild(generalLabel);
 
-    const pluginsButton = document.createElement("button");
-    pluginsButton.type = "button";
-    pluginsButton.className = `settings-nav-item${activeSectionId === "plugins" ? " active" : ""}`;
-    pluginsButton.textContent = uiStrings.navPlugins || "Plugins";
-    pluginsButton.addEventListener("click", () => {
-      activeSectionId = "plugins";
+    const layoutIds = new Set(NAV_LAYOUT.map((item) => item.id));
+    const generalItems = NAV_LAYOUT.filter((item) => item.tier === "general");
+    const advancedItems = NAV_LAYOUT.filter((item) => item.tier === "advanced");
+    for (const section of sections) {
+      if (layoutIds.has(section.id)) {
+        continue;
+      }
+      const item = { id: section.id, tier: section.tier === "advanced" ? "advanced" : "general" };
+      if (item.tier === "advanced") {
+        advancedItems.push(item);
+      } else {
+        generalItems.push(item);
+      }
+    }
+    for (const item of generalItems) {
+      appendItem(item);
+    }
+
+    const advancedToggle = document.createElement("button");
+    advancedToggle.type = "button";
+    advancedToggle.className = "settings-nav-group-toggle";
+    advancedToggle.setAttribute("aria-expanded", String(advancedExpanded));
+    const chevron = document.createElement("span");
+    chevron.className = "settings-nav-group-chevron";
+    chevron.textContent = advancedExpanded ? "▾" : "▸";
+    advancedToggle.appendChild(chevron);
+    advancedToggle.appendChild(document.createTextNode(uiStrings.navAdvancedGroup || "Advanced"));
+    advancedToggle.addEventListener("click", () => {
+      advancedExpanded = !advancedExpanded;
       renderNav();
-      renderSection("plugins");
     });
-    navList.appendChild(pluginsButton);
+    navList.appendChild(advancedToggle);
+
+    if (advancedExpanded) {
+      for (const item of advancedItems) {
+        appendItem(item);
+      }
+    }
   }
 
   function renderMcpStatus() {
@@ -783,11 +823,31 @@
         fieldsEl.appendChild(renderFieldGroup(group));
       }
     } else {
-      for (const field of section.fields ?? []) {
+      const fields = section.fields ?? [];
+      const commonFields =
+        section.tier === "advanced" ? fields : fields.filter((field) => field.tier !== "advanced");
+      const advancedFields =
+        section.tier === "advanced" ? [] : fields.filter((field) => field.tier === "advanced");
+      for (const field of commonFields) {
         fieldsEl.appendChild(renderField(field));
         if (sectionId === "llm" && field.key === "llm.baseUrl") {
           fieldsEl.appendChild(renderApiKeyField());
         }
+      }
+      if (advancedFields.length) {
+        const details = document.createElement("details");
+        details.className = "settings-advanced-fields";
+        const summary = document.createElement("summary");
+        summary.className = "settings-advanced-summary";
+        summary.textContent = uiStrings.advancedOptions || "Advanced options";
+        details.appendChild(summary);
+        const body = document.createElement("div");
+        body.className = "settings-advanced-body";
+        for (const field of advancedFields) {
+          body.appendChild(renderField(field));
+        }
+        details.appendChild(body);
+        fieldsEl.appendChild(details);
       }
     }
 

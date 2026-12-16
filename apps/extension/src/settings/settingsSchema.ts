@@ -7,6 +7,8 @@ import { UI_LANGUAGE_OPTIONS } from "../i18n/locales";
 
 type SettingFieldType = "string" | "number" | "boolean" | "enum" | "stringArray";
 
+export type SettingTier = "general" | "advanced";
+
 export interface SettingField {
   key: string;
   label: string;
@@ -17,6 +19,7 @@ export interface SettingField {
   enumLabels?: Record<string, string>;
   minimum?: number;
   maximum?: number;
+  tier?: SettingTier;
 }
 
 interface SettingGroup {
@@ -30,6 +33,7 @@ export interface SettingSection {
   id: string;
   title: string;
   description?: string;
+  tier?: SettingTier;
   fields?: SettingField[];
   groups?: SettingGroup[];
 }
@@ -198,6 +202,7 @@ export function getSettingSections(): SettingSection[] {
     {
       id: "catalog",
       title: t("settings.sectionCatalogTitle"),
+      tier: "advanced",
       description: t("settings.sectionCatalogDescription"),
       fields: [
         {
@@ -224,11 +229,13 @@ export function getSettingSections(): SettingSection[] {
     {
       id: "dataPaths",
       title: t("settings.sectionDataPathsTitle"),
+      tier: "advanced",
       fields: buildDataPathFields()
     },
     {
       id: "filters",
       title: t("settings.sectionFiltersTitle"),
+      tier: "advanced",
       fields: buildFilterFields()
     },
     {
@@ -274,7 +281,8 @@ export function getSettingSections(): SettingSection[] {
           type: "number",
           default: 1,
           minimum: 1,
-          maximum: 99
+          maximum: 99,
+          tier: "advanced"
         }
       ]
     },
@@ -311,7 +319,14 @@ export function getSettingSections(): SettingSection[] {
           description: t("settings.fieldEnableVsCodeTerminalImagesHintDescription"),
           type: "boolean",
           default: true
-        },
+        }
+      ]
+    },
+    {
+      id: "terminalAdvanced",
+      title: t("settings.sectionTerminalAdvancedTitle"),
+      tier: "advanced",
+      fields: [
         {
           key: "ghosttyExecutable",
           label: t("settings.fieldGhosttyExecutableLabel"),
@@ -408,6 +423,7 @@ export function getSettingSections(): SettingSection[] {
       id: "acp",
       title: t("settings.sectionAcpTitle"),
       description: t("settings.sectionAcpDescription"),
+      tier: "advanced",
       groups: [
         {
           id: "general",
@@ -474,14 +490,16 @@ export function getSettingSections(): SettingSection[] {
           type: "number",
           default: 120000,
           minimum: 1000,
-          maximum: 500000
+          maximum: 500000,
+          tier: "advanced"
         },
         {
           key: "llm.autoRenameBackground",
           label: t("settings.fieldLlmAutoRenameBackgroundLabel"),
           description: t("settings.fieldLlmAutoRenameBackgroundDescription"),
           type: "boolean",
-          default: false
+          default: false,
+          tier: "advanced"
         },
         {
           key: "llm.autoRenameIdleMinutes",
@@ -490,7 +508,8 @@ export function getSettingSections(): SettingSection[] {
           type: "number",
           default: 10,
           minimum: 0,
-          maximum: 1440
+          maximum: 1440,
+          tier: "advanced"
         }
       ]
     },
@@ -498,6 +517,7 @@ export function getSettingSections(): SettingSection[] {
       id: "handoff",
       title: t("settings.sectionHandoffTitle"),
       description: t("settings.sectionHandoffDescription"),
+      tier: "advanced",
       fields: [
         {
           key: "handoff.attachRecentVerbatim",
