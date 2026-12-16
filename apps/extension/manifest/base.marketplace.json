@@ -109,6 +109,7 @@
     "onCommand:agentResume.renameAcpChat",
     "onCommand:agentResume.openAcpSettings",
     "onCommand:agentResume.openSettings",
+    "onCommand:agentResume.checkPlugins",
     "onCommand:agentResume.showWhatsNew",
     "onCommand:agentResume.configureMcp",
     "onCommand:agentResume.autoRenameSession"
@@ -1310,6 +1311,12 @@
         "command": "agentResume.showWhatsNew",
         "title": "Show What's New",
         "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.checkPlugins",
+        "title": "Check Agent Plugins",
+        "category": "Agent Resume",
+        "icon": "$(pulse)"
       },
       {
         "command": "agentResume.enableCurrentProjectFilter",

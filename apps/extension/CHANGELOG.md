@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **插件自检与 Plugins 设置页**：设置面板新增「Plugins」分区，可查看内置与外部插件列表并运行自检（manifest、入口与内容哈希、hooks、数据目录、CLI / ACP 可执行文件、只读同步与对话预览，以及插件自定义检查），默认忽略未启用的外部插件；命令面板同时提供 `Agent Resume: Check Agent Plugins`，异常时可直接跳转到该设置页。
+
 ### [2.40.8]
 
 #### 新增
@@ -999,6 +1003,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **Plugin self-check and Plugins settings page**: A new Plugins section in Settings lists built-in and external plugins and runs self-checks (manifest, entry and content hash, hooks, data directory, CLI / ACP executables, read-only sync and conversation preview, plus plugin-defined checks), skipping disabled external plugins by default. The command palette also provides `Agent Resume: Check Agent Plugins`, which opens the Plugins settings page when issues are found.
 
 ### [2.40.8]
 

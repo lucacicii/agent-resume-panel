@@ -6,7 +6,7 @@ import { getPluginPhysicalSettingKeys, providerRegistry } from "@agent-resume/co
 import { expandHome } from "../history/pathUtils";
 
 /** Local panelHome settings.json bridge between extension and CLI/MCP hosts. */
-interface PanelSettingsFile {
+export interface PanelSettingsFile {
   panelHome?: string;
   llm: {
     baseUrl: string;

@@ -168,6 +168,7 @@ import {
   openSettingsPanel,
   openSettingsPanelToAcp,
   openSettingsPanelToMcp,
+  openSettingsPanelToPlugins,
   openSettingsPanelToProjectMenu,
   openSettingsPanelToSessionMenu,
   refreshSettingsPanel,
@@ -179,6 +180,7 @@ import { PANEL_DOC_ISSUES, PANEL_DOC_README } from "./constants/docLinks";
 import { configureMcpCommand, syncBundledMcpIfInstalled } from "./mcp/configureMcpCommand";
 import { SidebarWebviewProvider } from "./sidebar/sidebarWebviewProvider";
 import { ExtensionPluginHost } from "./plugins/pluginHost";
+import { checkPluginsCommand, setPluginHealthHost } from "./plugins/pluginHealth";
 import { syncPanelPluginSettings } from "./settings/panelSettingsFile";
 import { promptReloadIfContributionsStale } from "./upgrade/contributionSync";
 import { loadCurrentWhatsNewNotice, loadUpdateNotice, markWhatsNewShown } from "./upgrade/whatsNew";
@@ -299,6 +301,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
   const pluginHost = new ExtensionPluginHost(panelHomeFromConfig());
   context.subscriptions.push(pluginHost);
   await pluginHost.initialize();
+  setPluginHealthHost(pluginHost);
   void syncPanelPluginSettings().catch(() => undefined);
   const reloadPrompt = promptReloadIfContributionsStale(context);
   syncBundledMcpIfInstalled(context);
@@ -990,6 +993,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
       setProjectSortMode(context, tree, node, "titleDesc")
     ),
     vscode.commands.registerCommand("agentResume.openSettings", () => openSettingsPanel(context)),
+    vscode.commands.registerCommand("agentResume.checkPlugins", () =>
+      checkPluginsCommand(() => openSettingsPanelToPlugins(context))
+    ),
     vscode.commands.registerCommand("agentResume.showWhatsNew", async () => {
       const notice = await loadCurrentWhatsNewNotice(context);
       if (!notice) {

@@ -28,6 +28,10 @@ export class ExtensionPluginHost implements vscode.Disposable {
     });
   }
 
+  appendLog(message: string): void {
+    this.logChannel.appendLine(message);
+  }
+
   setReloadHandler(handler: () => void): void {
     this.reloadHandler = handler;
   }

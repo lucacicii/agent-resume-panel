@@ -309,8 +309,29 @@ export interface AgentPluginContext {
   log?: (message: string) => void;
 }
 
+export interface AgentPluginSelfCheckContext {
+  pluginHome?: string;
+  panelHome: string;
+  homeExists: boolean;
+}
+
+export interface AgentPluginSelfCheckItem {
+  id: string;
+  status: "ok" | "warn" | "error" | "skipped";
+  message: string;
+  detail?: string;
+}
+
+export interface AgentPluginSelfCheckResult {
+  items: AgentPluginSelfCheckItem[];
+}
+
 export interface AgentPluginHooks {
   sync?: (ctx: ProviderSyncContext) => Promise<ProviderSyncResult>;
+  /** Optional plugin-specific self-check run by the host health check. Read-only. */
+  selfCheck?: (
+    ctx: AgentPluginSelfCheckContext
+  ) => AgentPluginSelfCheckResult | AgentPluginSelfCheckItem[] | void | Promise<AgentPluginSelfCheckResult | AgentPluginSelfCheckItem[] | void>;
   resolveHome?: (configured?: string, env?: NodeJS.ProcessEnv) => string | undefined;
   cli?: AgentCliHooks;
   acp?: AgentAcpHooks;

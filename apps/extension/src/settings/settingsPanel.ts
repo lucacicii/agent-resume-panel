@@ -20,6 +20,7 @@ import {
   verifyMcpRegistration
 } from "../mcp/configureMcpCommand";
 import { applySettingsPatch, loadSettingsSnapshot } from "./settingsIO";
+import { runPluginSelfCheck } from "../plugins/pluginHealth";
 
 let settingsPanel: vscode.WebviewPanel | undefined;
 let activeContext: vscode.ExtensionContext | undefined;
@@ -60,6 +61,11 @@ export async function openSettingsPanelToLlm(context: vscode.ExtensionContext): 
 
 export async function openSettingsPanelToMcp(context: vscode.ExtensionContext): Promise<void> {
   pendingActiveSection = "mcp";
+  await revealSettingsPanel(context);
+}
+
+export async function openSettingsPanelToPlugins(context: vscode.ExtensionContext): Promise<void> {
+  pendingActiveSection = "plugins";
   await revealSettingsPanel(context);
 }
 
@@ -175,6 +181,16 @@ async function attachSettingsPanel(
 
     if (message.type === "openMcpDocs") {
       await openMcpDocumentation();
+      return;
+    }
+
+    if (message.type === "runPluginHealth") {
+      try {
+        const overview = await runPluginSelfCheck();
+        settingsPanel?.webview.postMessage({ type: "pluginHealthResult", overview });
+      } catch (error) {
+        settingsPanel?.webview.postMessage({ type: "pluginHealthResult", error: formatError(error) });
+      }
       return;
     }
 

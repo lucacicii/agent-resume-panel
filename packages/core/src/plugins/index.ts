@@ -88,3 +88,13 @@ export {
   type ResolvedPluginSettings
 } from "./settings";
 export * from "./store";
+export {
+  checkAgentPlugin,
+  checkAgentPlugins,
+  firstCommandToken,
+  resolveExecutablePath,
+  type PluginHealthCheck,
+  type PluginHealthReport,
+  type PluginHealthStatus,
+  type PluginSelfCheckOptions
+} from "./health";

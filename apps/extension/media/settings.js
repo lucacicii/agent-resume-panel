@@ -57,6 +57,9 @@
   /** @type {Array<{name: string, description: string}>} */
   let mcpTools = [];
 
+  let pluginHealthOverview = null;
+  let pluginHealthError = "";
+
   const navList = document.getElementById("settings-nav-list");
   const sectionTitle = document.getElementById("section-title");
   const sectionDescription = document.getElementById("section-description");
@@ -76,6 +79,11 @@
   const mcpExamplesList = document.getElementById("mcp-examples-list");
   const mcpToolsList = document.getElementById("mcp-tools-list");
   const mcpClientsList = document.getElementById("mcp-clients-list");
+  const pluginActions = document.getElementById("plugin-actions");
+  const runPluginHealthBtn = document.getElementById("run-plugin-health-btn");
+  const pluginHealthResult = document.getElementById("plugin-health-result");
+  const pluginHealthSummary = document.getElementById("plugin-health-summary");
+  const pluginHealthList = document.getElementById("plugin-health-list");
   const resetProjectMenuBtn = document.getElementById("reset-project-menu");
   const resetSessionMenuBtn = document.getElementById("reset-session-menu");
   const testResult = document.getElementById("test-result");
@@ -162,6 +170,15 @@
     vscode.postMessage({ type: "openMcpDocs" });
   });
 
+  runPluginHealthBtn?.addEventListener("click", () => {
+    if (runPluginHealthBtn) {
+      runPluginHealthBtn.disabled = true;
+      runPluginHealthBtn.textContent = uiStrings.pluginsButtonRunning || "Running…";
+    }
+    pluginHealthError = "";
+    vscode.postMessage({ type: "runPluginHealth" });
+  });
+
   window.addEventListener("message", (event) => {
     const message = event.data;
 
@@ -223,6 +240,19 @@
         }
       }
       renderMcpVerifyResult(result);
+      return;
+    }
+
+    if (message.type === "pluginHealthResult") {
+      if (runPluginHealthBtn) {
+        runPluginHealthBtn.disabled = false;
+        runPluginHealthBtn.textContent = uiStrings.pluginsButtonRun || "Run Self-Check";
+      }
+      pluginHealthOverview = message.overview || null;
+      pluginHealthError = message.error || "";
+      if (activeSectionId === "plugins") {
+        renderPluginHealth();
+      }
       return;
     }
 
@@ -407,6 +437,17 @@
       renderSection("mcp");
     });
     navList.appendChild(mcpButton);
+
+    const pluginsButton = document.createElement("button");
+    pluginsButton.type = "button";
+    pluginsButton.className = `settings-nav-item${activeSectionId === "plugins" ? " active" : ""}`;
+    pluginsButton.textContent = uiStrings.navPlugins || "Plugins";
+    pluginsButton.addEventListener("click", () => {
+      activeSectionId = "plugins";
+      renderNav();
+      renderSection("plugins");
+    });
+    navList.appendChild(pluginsButton);
   }
 
   function renderMcpStatus() {
@@ -584,13 +625,122 @@
     }
   }
 
+  function pluginStatusLabel(status) {
+    const labels = {
+      ok: uiStrings.pluginsStatusOk || "OK",
+      warn: uiStrings.pluginsStatusWarn || "Warning",
+      error: uiStrings.pluginsStatusError || "Error",
+      pending: uiStrings.pluginsStatusPending || "Pending approval",
+      disabled: uiStrings.pluginsStatusDisabled || "Disabled",
+      skipped: uiStrings.pluginsStatusSkipped || "Skipped"
+    };
+    return labels[status] || status;
+  }
+
+  function renderPluginHealth() {
+    if (!pluginHealthSummary || !pluginHealthList) {
+      return;
+    }
+    pluginHealthSummary.innerHTML = "";
+    pluginHealthList.innerHTML = "";
+    pluginHealthResult?.classList.add("hidden");
+
+    if (pluginHealthError) {
+      if (pluginHealthResult) {
+        pluginHealthResult.classList.remove("hidden");
+        pluginHealthResult.classList.add("error");
+        pluginHealthResult.textContent = (uiStrings.pluginsRunFailed || "Plugin self-check failed: {0}").replace(
+          "{0}",
+          pluginHealthError
+        );
+      }
+      return;
+    }
+
+    if (!pluginHealthOverview) {
+      pluginHealthSummary.textContent = uiStrings.pluginsEmpty || "No plugin self-check results yet.";
+      return;
+    }
+
+    const reports = Array.isArray(pluginHealthOverview.reports) ? pluginHealthOverview.reports : [];
+    const summary = pluginHealthOverview.summary || {};
+    const summaryParts = [];
+    for (const status of ["ok", "warn", "error", "pending", "disabled"]) {
+      const count = Number(summary[status] || 0);
+      if (count > 0) {
+        summaryParts.push(`${count} ${pluginStatusLabel(status)}`);
+      }
+    }
+    pluginHealthSummary.textContent = summaryParts.join(" · ");
+
+    for (const report of reports) {
+      const card = document.createElement("div");
+      card.className = `settings-plugin-card status-${report.status}`;
+
+      const header = document.createElement("div");
+      header.className = "settings-plugin-header";
+
+      const name = document.createElement("span");
+      name.className = "settings-plugin-name";
+      name.textContent = report.label || report.id;
+      header.appendChild(name);
+
+      const source = document.createElement("span");
+      source.className = "settings-plugin-badge";
+      source.textContent =
+        report.source === "builtin"
+          ? uiStrings.pluginsSourceBuiltin || "Built-in"
+          : uiStrings.pluginsSourceExternal || "External";
+      header.appendChild(source);
+
+      const status = document.createElement("span");
+      status.className = `settings-plugin-badge status-${report.status}`;
+      status.textContent = pluginStatusLabel(report.status);
+      header.appendChild(status);
+
+      card.appendChild(header);
+
+      const meta = document.createElement("div");
+      meta.className = "settings-plugin-meta";
+      meta.textContent = `${report.id} · v${report.version || "?"}`;
+      card.appendChild(meta);
+
+      const checks = document.createElement("div");
+      checks.className = "settings-plugin-checks";
+      for (const check of Array.isArray(report.checks) ? report.checks : []) {
+        const row = document.createElement("div");
+        row.className = `settings-plugin-check status-${check.status}`;
+        const dot = document.createElement("span");
+        dot.className = "settings-plugin-check-dot";
+        dot.textContent = check.status === "ok" ? "✓" : check.status === "error" ? "✕" : check.status === "skipped" ? "–" : "!";
+        row.appendChild(dot);
+        const text = document.createElement("span");
+        text.className = "settings-plugin-check-text";
+        text.textContent = check.detail ? `${check.message} (${check.detail})` : check.message;
+        row.appendChild(text);
+        checks.appendChild(row);
+      }
+      card.appendChild(checks);
+      pluginHealthList.appendChild(card);
+    }
+  }
+
   function renderSection(sectionId) {
     fieldsEl.innerHTML = "";
     llmActions.classList.add("hidden");
     projectMenuActions.classList.add("hidden");
     sessionMenuActions.classList.add("hidden");
     mcpActions?.classList.add("hidden");
+    pluginActions?.classList.add("hidden");
     testResult.classList.add("hidden");
+
+    if (sectionId === "plugins") {
+      sectionTitle.textContent = uiStrings.pluginsTitle || "Plugins";
+      sectionDescription.textContent = uiStrings.pluginsDescription || "";
+      pluginActions?.classList.remove("hidden");
+      renderPluginHealth();
+      return;
+    }
 
     if (sectionId === "mcp") {
       sectionTitle.textContent = uiStrings.mcpTitle || "Local MCP Server";
@@ -1318,6 +1468,13 @@
     const mcpHint = document.getElementById("mcp-hint");
     if (mcpHint) {
       mcpHint.textContent = uiStrings.mcpHint || "";
+    }
+    const pluginsHint = document.getElementById("plugins-hint");
+    if (pluginsHint) {
+      pluginsHint.textContent = uiStrings.pluginsHint || "";
+    }
+    if (runPluginHealthBtn) {
+      runPluginHealthBtn.textContent = uiStrings.pluginsButtonRun || "Run Self-Check";
     }
     if (configureMcpBtn) {
       configureMcpBtn.textContent = uiStrings.mcpButtonConfigure || "Configure Local MCP Server…";
