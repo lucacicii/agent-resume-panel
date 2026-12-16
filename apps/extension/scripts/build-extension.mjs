@@ -104,7 +104,8 @@ if (path.resolve(outfile) === path.join(extRoot, "out", "extension.js")) {
     ["chart.js/dist/chart.umd.min.js", "chart.umd.min.js"],
     ["@panzoom/panzoom/dist/panzoom.min.js", "panzoom.min.js"],
     ["katex/dist/katex.min.js", "katex.min.js"],
-    ["katex/dist/katex.min.css", "katex.min.css"]
+    ["katex/dist/katex.min.css", "katex.min.css"],
+    ["restty/dist/restty.esm.js", "restty.esm.js"]
   ];
   for (const [relSrc, destName] of vendorBundles) {
     const src = path.join(extRoot, "node_modules", ...relSrc.split("/"));

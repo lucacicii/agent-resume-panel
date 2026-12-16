@@ -10,6 +10,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **高性能多标签 GPU Webview 终端（支持 Kitty 图像，Herdr 与非 Herdr 全打通）**：基于 `restty`（`libghostty-vt` WASM + WebGPU / WebGL2）内置多标签 GPU 终端，支持 Kitty Graphics 协议图片渲染（含本地文件传图实时重写与安全路径校验）、中文字体自动匹配与离线加载、编程连字、VS Code 主题实时同步、`Cmd/Ctrl+F` 终端搜索以及 `Cmd/Ctrl + = / - / 0` 快捷缩放。
+- **Native 与高性能 Webview 共存可配**：`agentResume.resumeTerminal` 与 `agentResume.herdrResumeDisplay` 均新增 `webview` 选项（默认值保持不变）；支持一键「切到原生」与初始化失败自动回退原生终端。不使用 Herdr 时自动复用宿主内置 `node-pty`（POSIX 环境兜底轻量 `python3` PTY），零额外原生模块打包。
+- **编辑区旁开与底部面板统一多标签体验**：`terminalLocation` 为 `editorBeside` 时在编辑器侧打开单个多标签 `Agent Terminal` 面板（支持重载恢复全部 Herdr 标签及原列/焦点）；设为 `panel` 时自动挂载到底部 `Agent Terminal` 视图面板，后台标签自动暂停 GPU 帧并在超限时休眠保活。
+- **GPU Webview 终端专属配置分组**：设置页「终端」分区新增「高性能 GPU Webview 终端（restty）」卡片，支持配置字号（`0` 跟随 VS Code，采用 `em` 基准对齐原生尺寸）、字体族 / 本地字体路径、GPU 渲染后端（`auto` / `webgpu` / `webgl2`）、编程连字、字体微调（Hinting）以及最大回滚缓冲（MB），除缓冲外均支持即时热更新。
+
 ### [2.40.11]
 
 #### 变更
@@ -1025,6 +1032,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **High-performance multi-tab GPU Webview terminal (Kitty graphics, with or without Herdr)**: Built-in multi-tab terminal powered by `restty` (`libghostty-vt` WASM + WebGPU with WebGL2 fallback), featuring Kitty Graphics Protocol image rendering (with safe local file-media rewriting), offline local monospace & CJK font discovery, programming ligatures, live VS Code theme sync, `Cmd/Ctrl+F` search, and `Cmd/Ctrl + = / - / 0` zoom.
+- **Configurable coexistence with Native terminals**: Added `webview` to both `agentResume.resumeTerminal` and `agentResume.herdrResumeDisplay` (existing defaults unchanged), with one-click "Switch to Native" and automatic fallback to native VS Code terminals on failure. Non-Herdr sessions reuse the host editor's bundled `node-pty` (with a lightweight POSIX `python3` PTY fallback) without shipping native addons.
+- **Unified multi-tab experience across `editorBeside` and `panel`**: `editorBeside` opens a single multi-tab `Agent Terminal` editor panel (restoring persisted Herdr tabs with original column/focus across reloads); `panel` mounts into a dedicated bottom `Agent Terminal` panel view with background GPU pausing and bounded-context tab hibernation.
+- **Dedicated GPU Webview Terminal settings group**: Added a "GPU Webview Terminal (restty)" card under Terminal settings for Font Size (`0` follows VS Code with `em` sizing), Font Family / local font file path, GPU Renderer (`auto` / `webgpu` / `webgl2`), Font Ligatures, Font Hinting, and Max Scrollback (MB) — with live hot-reload for font, size, renderer, ligatures, and hinting.
 
 ### [2.40.11]
 

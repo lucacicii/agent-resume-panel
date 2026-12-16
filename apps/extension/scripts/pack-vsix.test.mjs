@@ -55,7 +55,8 @@ try {
     "panzoom.min.js",
     "katex.min.js",
     "katex.min.css",
-    "highlight.min.js"
+    "highlight.min.js",
+    "restty.esm.js"
   ]) {
     const vendorPath = path.join(extRoot, "vendor", vendorFile);
     assert.ok(fs.existsSync(vendorPath), `VSIX must contain vendor/${vendorFile}`);

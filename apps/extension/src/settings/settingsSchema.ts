@@ -338,9 +338,10 @@ export function getSettingSections(): SettingSection[] {
               description: t("settings.fieldResumeTerminalDescription"),
               type: "enum",
               default: "vscode",
-              enum: ["vscode", "ghostty"],
+              enum: ["vscode", "webview", "ghostty"],
               enumLabels: {
                 vscode: t("settings.enum.resumeTerminalVscode"),
+                webview: t("settings.enum.resumeTerminalWebview"),
                 ghostty: t("settings.enum.resumeTerminalGhostty")
               }
             },
@@ -350,6 +351,64 @@ export function getSettingSections(): SettingSection[] {
               description: t("settings.fieldEnableVsCodeTerminalImagesHintDescription"),
               type: "boolean",
               default: true
+            }
+          ]
+        },
+        {
+          id: "webviewTerminal",
+          title: t("settings.groupWebviewTerminalTitle"),
+          fields: [
+            {
+              key: "webviewTerminal.fontSize",
+              label: t("settings.fieldWebviewTerminalFontSizeLabel"),
+              description: t("settings.fieldWebviewTerminalFontSizeDescription"),
+              type: "number",
+              default: 0,
+              minimum: 0,
+              maximum: 48
+            },
+            {
+              key: "webviewTerminal.fontFamily",
+              label: t("settings.fieldWebviewTerminalFontFamilyLabel"),
+              description: t("settings.fieldWebviewTerminalFontFamilyDescription"),
+              type: "string",
+              default: ""
+            },
+            {
+              key: "webviewTerminal.renderer",
+              label: t("settings.fieldWebviewTerminalRendererLabel"),
+              description: t("settings.fieldWebviewTerminalRendererDescription"),
+              type: "enum",
+              default: "auto",
+              enum: ["auto", "webgpu", "webgl2"],
+              enumLabels: {
+                auto: t("settings.enum.webviewTerminalRendererAuto"),
+                webgpu: t("settings.enum.webviewTerminalRendererWebgpu"),
+                webgl2: t("settings.enum.webviewTerminalRendererWebgl2")
+              }
+            },
+            {
+              key: "webviewTerminal.ligatures",
+              label: t("settings.fieldWebviewTerminalLigaturesLabel"),
+              description: t("settings.fieldWebviewTerminalLigaturesDescription"),
+              type: "boolean",
+              default: true
+            },
+            {
+              key: "webviewTerminal.fontHinting",
+              label: t("settings.fieldWebviewTerminalFontHintingLabel"),
+              description: t("settings.fieldWebviewTerminalFontHintingDescription"),
+              type: "boolean",
+              default: false
+            },
+            {
+              key: "webviewTerminal.maxScrollbackMB",
+              label: t("settings.fieldWebviewTerminalMaxScrollbackMBLabel"),
+              description: t("settings.fieldWebviewTerminalMaxScrollbackMBDescription"),
+              type: "number",
+              default: 10,
+              minimum: 1,
+              maximum: 100
             }
           ]
         },
@@ -422,10 +481,11 @@ export function getSettingSections(): SettingSection[] {
               description: t("settings.fieldHerdrResumeDisplayDescription"),
               type: "enum",
               default: "auto",
-              enum: ["auto", "vscode", "herdrApp", "ghostty"],
+              enum: ["auto", "vscode", "webview", "herdrApp", "ghostty"],
               enumLabels: {
                 auto: t("settings.enum.herdrResumeDisplayAuto"),
                 vscode: t("settings.enum.herdrResumeDisplayVscode"),
+                webview: t("settings.enum.herdrResumeDisplayWebview"),
                 herdrApp: t("settings.enum.herdrResumeDisplayHerdrApp"),
                 ghostty: t("settings.enum.herdrResumeDisplayGhostty")
               },

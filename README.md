@@ -53,6 +53,7 @@ Core library: [`packages/core/`](packages/core/) (`@agent-resume/core`).
    - **One-Click Resume**: Continue past conversations right where you left off.
    - **Multiple Dispatch Targets**:
      - *Integrated Terminal*: Launch directly in VS Code's internal terminal shell.
+     - *GPU Webview Terminal (`restty`)*: Built-in multi-tab WebGPU/WebGL2 + `libghostty-vt` WASM terminal with Kitty graphics support, available in both Editor Beside and Bottom Panel layouts (works with or without Herdr).
      - *Ghostty*: Spawn session in external high-performance Ghostty terminal.
      - *Claude / Codex Extension Panels*: Resume inside official VS Code extension webviews.
      - *Codex App*: Launch session in the native Codex app.
@@ -118,6 +119,17 @@ The extension stores its local data under **`~/.agent-resume-panel`**:
 
 - **VS Code Marketplace**: [Install Extension](https://marketplace.visualstudio.com/items?itemName=lucacicii.agent-resume-panel-v2)
 - **Open VSX Registry**: [Install from Open VSX](https://open-vsx.org/extension/wuzhengzhe/agent-resume-panel) (or search for `agent-resume-panel` in VSCodium or Open VSX compatible editors).
+
+---
+
+### High-Performance GPU Webview Terminal (WebGPU / WebGL2 + Kitty Graphics)
+
+Run CLI coding agents directly inside VS Code / VSCodium without `xterm.js` image-rendering glitches or main-thread stalls — **works both with and without Herdr**, and coexists cleanly with VS Code's native integrated terminal:
+
+- **Ghostty-Core WASM + GPU Pipeline**: Built on `restty` (`libghostty-vt` WASM + **WebGPU** with automatic **WebGL2** fallback), true `em` font sizing, programming ligatures, live VS Code theme sync, and 100% offline local monospace + CJK font loading.
+- **Kitty Graphics Protocol**: Native true-color inline terminal image rendering with hardened local file-transfer rewriting for CLI image tools.
+- **Unified Multi-Tab Container (`editorBeside` & `panel`)**: Keep all your live agent sessions in one fast multi-tab `Agent Terminal` — either beside your editor (`editorBeside`, with reload restore for Herdr tabs) or docked in the bottom `Agent Terminal` panel (`panel`). Inactive tabs pause GPU rendering and hibernate gracefully when exceeding the active GPU context pool.
+- **Configurable Coexistence & Live Settings**: Choose `High-performance GPU Webview` in **Settings → Terminal** (`agentResume.resumeTerminal` / `agentResume.herdrResumeDisplay`), switch any tab back to Native in one click, and hot-reload Font Size, Font Family / local font file, GPU Renderer, Ligatures, and Font Hinting on the fly (`Cmd/Ctrl+F` search & `Cmd/Ctrl + = / - / 0` zoom included).
 
 ---
 
@@ -197,6 +209,7 @@ pnpm run install:local # Build VSIX & install to local VSCodium
    - **一键恢复**：无缝接续过去的对话上下文，迅速重拾代码思路。
    - **多种恢复目标 (Targets)**：
      - *集成终端*：直接在 VS Code 内置终端 Shell 中恢复会话。
+     - *高性能 GPU Webview 终端（`restty`）*：内置多标签 WebGPU/WebGL2 + `libghostty-vt` WASM 终端，支持 Kitty 图像显示、编辑区旁开与底部面板双布局，可与原生终端共存切换（是否使用 Herdr 均支持）。
      - *Ghostty*：在高性能的 Ghostty 外部终端中唤起会话。
      - *Claude / Codex 插件面板*：在官方 VS Code 插件 Webview 面板中恢复。
      - *Codex App*：在 Codex 应用中唤起会话。
@@ -262,6 +275,17 @@ Google 的 **Antigravity 服务条款** 对“交互式薄客户端”与“外�
 
 - **VS Code Marketplace**: [前往 Marketplace 安装](https://marketplace.visualstudio.com/items?itemName=lucacicii.agent-resume-panel-v2)
 - **Open VSX 市场**: [前往 Open VSX 安装](https://open-vsx.org/extension/wuzhengzhe/agent-resume-panel)（或在 VSCodium / 支持 Open VSX 的编辑器中搜索 `agent-resume-panel`）。
+
+---
+
+### 高性能多标签 GPU Webview 终端（WebGPU / WebGL2 + Kitty 图像）
+
+直接在 VS Code / VSCodium 内部运行各路 CLI Coding Agent，解决内置 `xterm.js` 图片渲染异常与高吞吐卡顿痛点——**无论是否启用 Herdr 均完整可用**，并与原生终端共存、按需切换：
+
+- **Ghostty 核心 WASM + GPU 管线**：基于 `restty`（`libghostty-vt` WASM + **WebGPU**，自动回退 **WebGL2**），支持 `em` 基准字号、`Menlo` 等静态字体优先、离线自动加载本机等宽与中文字体，并实时同步 VS Code 主题配色。
+- **Kitty 图像协议支持**：终端网格内原生渲染真彩色内联图片，内置带安全路径与符号链接校验的本地文件传图重写。
+- **编辑区旁开与底部面板统一多标签**：在 `editorBeside`（编辑器旁开单个多标签面板，支持重启恢复全部 Herdr 标签）与 `panel`（底部 `Agent Terminal` 面板）两种布局下均提供毫秒级多标签切换，后台标签自动暂停 GPU 帧并支持超限休眠保活。
+- **与原生终端自由共存 + 专属设置分组**：在 **设置 → 终端** 中通过 `agentResume.resumeTerminal` / `agentResume.herdrResumeDisplay` 随时切换 Native 与高性能 Webview，终端内支持一键 **「切到原生」**、`Cmd/Ctrl+F` 搜索、`Cmd/Ctrl + = / - / 0` 缩放，以及字号、字体族 / 本地字体路径、GPU 渲染器、编程连字、字体微调的即时热更新。
 
 ---
 

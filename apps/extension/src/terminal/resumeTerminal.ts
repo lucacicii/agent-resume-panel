@@ -3,7 +3,8 @@ import { providerRegistry } from "@agent-resume/core/extension";
 import { AgentProvider, AgentSession } from "../history";
 import { insertTerminalText } from "./terminalInput";
 import { openInGhostty } from "./ghosttyTerminal";
-import { resumeTerminalSetting, terminalLocation } from "./terminalLocation";
+import { editorWebviewTerminalHost, terminalPanelViewProvider } from "./terminalPanelView";
+import { resumeTerminalSetting, terminalLocation, terminalLocationSetting } from "./terminalLocation";
 import { t } from "../i18n";
 import { buildNewSessionCommand, buildResumeCommand } from "./commandBuilder";
 import { openCodexAppSession } from "./codexApp";
@@ -21,6 +22,7 @@ export { buildNewSessionCommand, buildResumeCommand };
 const resumeTerminals = new Map<string, vscode.Terminal>();
 const resumeTerminalSessions = new Map<vscode.Terminal, AgentSession>();
 let closeTerminalListener: vscode.Disposable | undefined;
+let localNewSessionSeq = 0;
 
 export function openSessionResume(session: AgentSession, context?: vscode.ExtensionContext): void {
   const hook = extensionAgentHooks.get(session.provider);
@@ -36,12 +38,43 @@ export function openSessionResume(session: AgentSession, context?: vscode.Extens
     return;
   }
 
-  if (resumeTerminalSetting() === "ghostty") {
+  const setting = resumeTerminalSetting();
+  if (setting === "ghostty") {
     void openInGhostty(session);
+    return;
+  }
+  if (setting === "webview") {
+    openResumeWebviewTerminal(session, context);
     return;
   }
 
   openResumeTerminal(session, context);
+}
+
+export function openResumeWebviewTerminal(
+  session: AgentSession,
+  context?: vscode.ExtensionContext
+): void {
+  const terminalKey = resumeTerminalKey(session);
+  const title = t(
+    "terminal.nameResume",
+    providerRegistry.labelOf(session.provider),
+    truncate(session.title, 32)
+  );
+  const options = {
+    key: terminalKey,
+    title,
+    cwd: session.projectPath || undefined,
+    command: buildResumeCommand(session),
+    provider: session.provider,
+    projectPath: session.projectPath ?? "",
+    onFallbackToNative: () => openResumeTerminal(session, context)
+  };
+  if (terminalLocationSetting() === "panel") {
+    terminalPanelViewProvider.openLocal(options);
+    return;
+  }
+  editorWebviewTerminalHost.openLocal(options);
 }
 
 export function openResumeTerminal(session: AgentSession, context?: vscode.ExtensionContext): void {
@@ -74,7 +107,7 @@ export interface ResumeTerminalNoteTarget {
   label: string;
   provider: string;
   projectPath: string;
-  terminal: vscode.Terminal;
+  terminal?: vscode.Terminal;
   insertText(text: string): Promise<boolean>;
 }
 
@@ -92,6 +125,12 @@ export function listResumeTerminalNoteTargets(): ResumeTerminalNoteTarget[] {
       terminal,
       insertText: (text: string) => insertTerminalText(terminal, text)
     });
+  }
+  for (const webviewTarget of editorWebviewTerminalHost.listLocalNoteTargets()) {
+    targets.push(webviewTarget);
+  }
+  for (const panelTarget of terminalPanelViewProvider.listLocalNoteTargets()) {
+    targets.push(panelTarget);
   }
   return targets;
 }
@@ -157,23 +196,46 @@ function openFallbackNewSessionTerminal(
   context?: vscode.ExtensionContext,
   initialText?: string
 ): void {
-  void showImageSupportHint(context);
+  const openNative = (): void => {
+    void showImageSupportHint(context);
 
-  const terminal = vscode.window.createTerminal({
-    name: t("terminal.nameNewSession", providerRegistry.labelOf(provider)),
-    cwd: projectPath || undefined,
-    location: terminalLocation(),
-    isTransient: false
-  });
+    const terminal = vscode.window.createTerminal({
+      name: t("terminal.nameNewSession", providerRegistry.labelOf(provider)),
+      cwd: projectPath || undefined,
+      location: terminalLocation(),
+      isTransient: false
+    });
 
-  terminal.show();
-  terminal.sendText(command, true);
-  if (initialText) {
-    void (async () => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 1000));
-      await insertTerminalText(terminal, initialText);
-    })();
+    terminal.show();
+    terminal.sendText(command, true);
+    if (initialText) {
+      void (async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+        await insertTerminalText(terminal, initialText);
+      })();
+    }
+  };
+
+  if (resumeTerminalSetting() === "webview") {
+    const options = {
+      key: `new:${provider}:${++localNewSessionSeq}`,
+      title: t("terminal.nameNewSession", providerRegistry.labelOf(provider)),
+      cwd: projectPath || undefined,
+      command,
+      initialText,
+      provider,
+      projectPath,
+      onFallbackToNative: openNative
+    };
+    if (terminalLocationSetting() === "panel") {
+      terminalPanelViewProvider.openLocal(options);
+    } else {
+      editorWebviewTerminalHost.openLocal(options);
+    }
+    return;
   }
+
+  openNative();
 }
 
 

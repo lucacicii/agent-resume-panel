@@ -20,18 +20,31 @@ import { t } from "../i18n";
 import { buildResumeCommand } from "./commandBuilder";
 import { openHerdrInGhostty } from "./ghosttyTerminal";
 import {
+  BracketedPasteTracker,
+  formatTerminalPaste,
+  type HerdrTerminalHost,
+  OutputBatcher
+} from "./herdrTerminalHost";
+import {
+  editorWebviewTerminalHost,
+  HERDR_WEBVIEW_VIEW_TYPE,
+  terminalPanelViewProvider
+} from "./terminalPanelView";
+import {
   resumeTerminalSetting,
   terminalLocation,
   terminalLocationSetting
 } from "./terminalLocation";
 
-type HerdrDisplayMode = "auto" | "vscode" | "herdrApp" | "ghostty";
+export { HERDR_WEBVIEW_VIEW_TYPE };
+
+type HerdrDisplayMode = "auto" | "vscode" | "webview" | "herdrApp" | "ghostty";
 
 function herdrDisplayMode(): HerdrDisplayMode {
   const raw = vscode.workspace
     .getConfiguration("agentResume")
     .get<string>("herdrResumeDisplay", "auto");
-  if (raw === "vscode" || raw === "herdrApp" || raw === "ghostty") {
+  if (raw === "vscode" || raw === "webview" || raw === "herdrApp" || raw === "ghostty") {
     return raw;
   }
   return "auto";
@@ -39,6 +52,14 @@ function herdrDisplayMode(): HerdrDisplayMode {
 
 function shouldUseGhosttyForHerdr(display: HerdrDisplayMode): boolean {
   return display === "ghostty" || (display === "auto" && resumeTerminalSetting() === "ghostty");
+}
+
+function wantsWebviewForHerdr(display: HerdrDisplayMode): boolean {
+  return display === "webview" || (display === "auto" && resumeTerminalSetting() === "webview");
+}
+
+function shouldUseWebviewForHerdr(display: HerdrDisplayMode): boolean {
+  return wantsWebviewForHerdr(display);
 }
 
 const PERSISTED_HERDR_TERMINALS_KEY = "agentResume.openHerdrTerminals.v1";
@@ -53,18 +74,68 @@ let extensionContext: vscode.ExtensionContext | undefined;
 let workspaceState: vscode.Memento | undefined;
 let isDisposing = false;
 const attachedTerminals = new Map<string, vscode.Terminal>();
+const attachedTerminalStreams = new Map<
+  string,
+  { stream: HcAttachStream; bracketedPaste: BracketedPasteTracker }
+>();
 const attachedTerminalMeta = new Map<string, string>();
+
+const nativeHerdrHost: HerdrTerminalHost = {
+  open(tracker, address, title) {
+    openBuiltInHerdrPseudoterminal(tracker, address, title);
+  },
+  reveal(address) {
+    const existing = attachedTerminals.get(address);
+    if (!existing) {
+      return false;
+    }
+    existing.show(false);
+    return true;
+  },
+  has(address) {
+    return attachedTerminals.has(address);
+  },
+  async sendInput(address, text) {
+    const attached = attachedTerminalStreams.get(address);
+    const terminal = attachedTerminals.get(address);
+    if (!text) {
+      return false;
+    }
+    if (attached) {
+      attached.stream.writeData(formatTerminalPaste(text, attached.bracketedPaste.enabled));
+      terminal?.show(false);
+      return true;
+    }
+    if (terminal) {
+      return insertTerminalText(terminal, text);
+    }
+    return false;
+  },
+  disposeAll() {
+    for (const terminal of attachedTerminals.values()) {
+      terminal.dispose();
+    }
+    attachedTerminals.clear();
+    attachedTerminalStreams.clear();
+    attachedTerminalMeta.clear();
+  }
+};
 
 export function setHerdrSessionTracker(tracker: HerdrSessionTracker | undefined): void {
   activeTracker = tracker;
+  editorWebviewTerminalHost.setTracker(tracker);
+  terminalPanelViewProvider.setTracker(tracker);
 }
 
 export function setHerdrExtensionContext(context: vscode.ExtensionContext | undefined): void {
   extensionContext = context;
+  editorWebviewTerminalHost.setExtensionContext(context);
+  terminalPanelViewProvider.setExtensionContext(context);
 }
 
 export function notifyHerdrUsed(tracker: HerdrSessionTracker | undefined = activeTracker): void {
-  if (shouldUseGhosttyForHerdr(herdrDisplayMode())) {
+  const display = herdrDisplayMode();
+  if (shouldUseGhosttyForHerdr(display) || wantsWebviewForHerdr(display)) {
     return;
   }
   void maybeRecommendHerdrBridge(extensionContext, tracker);
@@ -73,15 +144,25 @@ export function notifyHerdrUsed(tracker: HerdrSessionTracker | undefined = activ
 export function setHerdrTerminalWorkspaceState(state: vscode.Memento | undefined): void {
   workspaceState = state;
   isDisposing = false;
+  terminalPanelViewProvider.setWorkspaceState(state);
 }
 
 export function disposeBuiltInHerdrTerminals(): void {
   isDisposing = true;
-  for (const terminal of attachedTerminals.values()) {
-    terminal.dispose();
-  }
-  attachedTerminals.clear();
-  attachedTerminalMeta.clear();
+  nativeHerdrHost.disposeAll();
+  editorWebviewTerminalHost.disposeAll();
+  terminalPanelViewProvider.disposeAll();
+}
+
+export async function restoreHerdrWebviewTerminalPanel(
+  panel: vscode.WebviewPanel,
+  state: unknown
+): Promise<void> {
+  // Always keep restored panels alive even if herdr-core is transiently offline at startup;
+  // EditorWebviewTerminalHost keeps tabs in detached state and auto-attaches once the daemon is online.
+  editorWebviewTerminalHost.restorePanel(panel, state, activeTracker, (tracker, address, title) => () => {
+    nativeHerdrHost.open(tracker, address, title);
+  });
 }
 
 function persistAttachedTerminals(): void {
@@ -185,6 +266,11 @@ function openBuiltInHerdrPseudoterminal(
   const writeEmitter = new vscode.EventEmitter<string>();
   const closeEmitter = new vscode.EventEmitter<number | void>();
   const decoder = new TextDecoder("utf-8");
+  const batcher = new OutputBatcher((merged) => {
+    if (!disposed) {
+      writeEmitter.fire(merged);
+    }
+  });
   let stream: HcAttachStream | undefined;
   const pendingInput: string[] = [];
   let disposed = false;
@@ -209,6 +295,8 @@ function openBuiltInHerdrPseudoterminal(
             return;
           }
           stream = attached;
+          const bracketedPaste = new BracketedPasteTracker();
+          attachedTerminalStreams.set(address, { stream: attached, bracketedPaste });
           attached.focus(true);
           if (pendingInput.length > 0) {
             const queued = pendingInput.splice(0, pendingInput.length);
@@ -219,15 +307,21 @@ function openBuiltInHerdrPseudoterminal(
           attached.on("data", (chunk: Buffer) => {
             const text = decoder.decode(chunk, { stream: true });
             if (text) {
-              writeEmitter.fire(text);
+              bracketedPaste.feed(text);
+              batcher.push(text);
             }
           });
           attached.on("close", (reason: string) => {
             const tail = decoder.decode();
             if (tail) {
-              writeEmitter.fire(tail);
+              bracketedPaste.feed(tail);
+              batcher.push(tail);
             }
+            batcher.flush();
             writeEmitter.fire(`\r\n\x1b[90m[herdr-core detached: ${reason}]\x1b[0m\r\n`);
+            if (attachedTerminalStreams.get(address)?.stream === attached) {
+              attachedTerminalStreams.delete(address);
+            }
             stream = undefined;
           });
         } catch (err) {
@@ -238,7 +332,9 @@ function openBuiltInHerdrPseudoterminal(
     },
     close: () => {
       disposed = true;
+      batcher.dispose();
       attachedTerminals.delete(address);
+      attachedTerminalStreams.delete(address);
       attachedTerminalMeta.delete(address);
       persistAttachedTerminals();
       stream?.close();
@@ -275,16 +371,26 @@ export async function restoreBuiltInHerdrTerminals(): Promise<void> {
   if (!activeTracker || !activeTracker.isDaemonAvailable() || !workspaceState || isDisposing) {
     return;
   }
-  const saved = workspaceState.get<PersistedHerdrTerminal[]>(PERSISTED_HERDR_TERMINALS_KEY);
-  if (!saved?.length) {
-    return;
-  }
   const liveSet = new Set(
     activeTracker
       .getTerminals()
       .filter((term) => term.state === "live")
       .map((term) => term.address)
   );
+  const display = herdrDisplayMode();
+  // Restore persisted bottom-panel Herdr Webview tabs only when current config targets panel Webview.
+  if (shouldUseWebviewForHerdr(display) && terminalLocationSetting() === "panel") {
+    terminalPanelViewProvider.restorePersistedHerdrTabs(
+      activeTracker,
+      liveSet,
+      (tracker, address, title) => () => nativeHerdrHost.open(tracker, address, title)
+    );
+  }
+
+  const saved = workspaceState.get<PersistedHerdrTerminal[]>(PERSISTED_HERDR_TERMINALS_KEY);
+  if (!saved?.length) {
+    return;
+  }
   for (const item of saved) {
     if (!item?.address || isDisposing) {
       continue;
@@ -293,8 +399,16 @@ export async function restoreBuiltInHerdrTerminals(): Promise<void> {
       attachedTerminalMeta.delete(item.address);
       continue;
     }
-    if (!attachedTerminals.has(item.address)) {
-      openBuiltInHerdrPseudoterminal(activeTracker, item.address, item.title || item.address);
+    if (
+      !nativeHerdrHost.has(item.address) &&
+      !editorWebviewTerminalHost.hasHerdr(item.address) &&
+      !terminalPanelViewProvider.hasHerdr(item.address)
+    ) {
+      if (shouldUseWebviewForHerdr(display)) {
+        openHerdrInBuiltInHost(activeTracker, item.address, item.title || item.address);
+      } else {
+        openBuiltInHerdrPseudoterminal(activeTracker, item.address, item.title || item.address);
+      }
     }
   }
   persistAttachedTerminals();
@@ -373,10 +487,32 @@ export async function openHerdrResume(
   }
 
   await openHerdrTerminalByAddress(tracker, address, spaceId, session.title);
-  if (!shouldUseGhosttyForHerdr(herdrDisplayMode())) {
+  const display = herdrDisplayMode();
+  if (!shouldUseGhosttyForHerdr(display) && !wantsWebviewForHerdr(display)) {
     void maybeRecommendHerdrBridge(context ?? extensionContext, tracker);
   }
   return true;
+}
+
+function openHerdrInBuiltInHost(
+  tracker: HerdrSessionTracker,
+  address: string,
+  title: string
+): void {
+  const shortTitle = title.length > 32 ? `${title.slice(0, 31)}...` : title;
+  const display = herdrDisplayMode();
+  if (shouldUseWebviewForHerdr(display)) {
+    const fallback = (): void => nativeHerdrHost.open(tracker, address, shortTitle);
+    if (terminalLocationSetting() === "panel") {
+      if (!terminalPanelViewProvider.revealHerdr(address)) {
+        terminalPanelViewProvider.openHerdr(tracker, address, shortTitle, fallback);
+      }
+    } else if (!editorWebviewTerminalHost.revealHerdr(address)) {
+      editorWebviewTerminalHost.openHerdr(tracker, address, shortTitle, fallback);
+    }
+    return;
+  }
+  nativeHerdrHost.open(tracker, address, shortTitle);
 }
 
 async function openHerdrTerminalByAddress(
@@ -387,6 +523,7 @@ async function openHerdrTerminalByAddress(
 ): Promise<void> {
   const display = herdrDisplayMode();
   const useGhostty = shouldUseGhosttyForHerdr(display);
+  const useWebview = wantsWebviewForHerdr(display);
 
   if (useGhostty) {
     const cwd = tracker.getTerminalByAddress(address)?.cwd;
@@ -408,6 +545,7 @@ async function openHerdrTerminalByAddress(
   const bridgeSupportsLocation = bridgeApi?.supportsTerminalLocation === true;
   const canUseBridge =
     !useGhostty &&
+    !useWebview &&
     display === "auto" &&
     bridgeApi &&
     (bridgeSupportsLocation || location !== "panel");
@@ -426,6 +564,7 @@ async function openHerdrTerminalByAddress(
   );
   const canUseBridgeCommand =
     !useGhostty &&
+    !useWebview &&
     display === "auto" &&
     hasHerdrBridge &&
     (bridgeSupportsLocation || location !== "panel");
@@ -437,12 +576,11 @@ async function openHerdrTerminalByAddress(
       );
       return;
     } catch {
-      // fall back to built-in Pseudoterminal if command fails
+      // fall back to built-in terminal host if command fails
     }
   }
 
-  const shortTitle = title.length > 32 ? `${title.slice(0, 31)}...` : title;
-  openBuiltInHerdrPseudoterminal(tracker, address, shortTitle);
+  openHerdrInBuiltInHost(tracker, address, title);
 }
 
 function describeHerdrTerminal(term: HcTerminal): string {
@@ -663,12 +801,14 @@ export async function launchCommandInHerdr(options: {
     (options.cwd ? tracker.getSpaceByFolder(options.cwd)?.id : undefined);
   const display = herdrDisplayMode();
   const useGhostty = shouldUseGhosttyForHerdr(display);
+  const useWebview = wantsWebviewForHerdr(display);
 
   const bridgeApi = tracker.getBridgeApi();
   const location = terminalLocationSetting();
   const bridgeSupportsLocation = bridgeApi?.supportsTerminalLocation === true;
   const canUseBridge =
     !useGhostty &&
+    !useWebview &&
     display === "auto" &&
     bridgeApi &&
     (bridgeSupportsLocation || location !== "panel");
@@ -766,12 +906,23 @@ export async function launchCommandInHerdr(options: {
     return { launched: true };
   }
 
-  openBuiltInHerdrPseudoterminal(tracker, created.address, options.name || created.address);
-  void maybeRecommendHerdrBridge(extensionContext, tracker);
-  return { launched: true };
+  openHerdrInBuiltInHost(tracker, created.address, options.name || created.address);
+  if (!useWebview) {
+    void maybeRecommendHerdrBridge(extensionContext, tracker);
+  }
+  return { launched: true, prefillAddress: created.address };
 }
 
 export async function prefillHerdrTerminal(address: string, text: string): Promise<boolean> {
+  if (editorWebviewTerminalHost.hasHerdr(address)) {
+    return editorWebviewTerminalHost.sendHerdrInput(address, text);
+  }
+  if (terminalPanelViewProvider.hasHerdr(address)) {
+    return terminalPanelViewProvider.sendHerdrInput(address, text);
+  }
+  if (nativeHerdrHost.has(address)) {
+    return nativeHerdrHost.sendInput(address, text);
+  }
   const bridgeApi = activeTracker?.getBridgeApi();
   if (!bridgeApi?.prefillTerminal) {
     return false;
@@ -815,6 +966,26 @@ export function listHerdrTerminalNoteTargets(): HerdrTerminalNoteTarget[] {
     .map((term) => {
       const label = term.name?.trim() || term.title?.trim() || term.address;
       const provider = term.status?.app?.trim() || term.foreground?.name?.trim() || "herdr";
+      if (editorWebviewTerminalHost.hasHerdr(term.address)) {
+        return {
+          id: `herdr:${term.address}`,
+          label,
+          provider,
+          projectPath: term.cwd,
+          prefill: true,
+          insertText: (text: string) => editorWebviewTerminalHost.sendHerdrInput(term.address, text)
+        };
+      }
+      if (terminalPanelViewProvider.hasHerdr(term.address)) {
+        return {
+          id: `herdr:${term.address}`,
+          label,
+          provider,
+          projectPath: term.cwd,
+          prefill: true,
+          insertText: (text: string) => terminalPanelViewProvider.sendHerdrInput(term.address, text)
+        };
+      }
       const attached =
         attachedTerminals.get(term.address) ?? findHerdrVsCodeTerminal(term.address);
       if (attached) {
@@ -825,7 +996,10 @@ export function listHerdrTerminalNoteTargets(): HerdrTerminalNoteTarget[] {
           projectPath: term.cwd,
           terminal: attached,
           prefill: true,
-          insertText: (text: string) => insertTerminalText(attached, text)
+          insertText: (text: string) =>
+            nativeHerdrHost.has(term.address)
+              ? nativeHerdrHost.sendInput(term.address, text)
+              : insertTerminalText(attached, text)
         };
       }
       return {

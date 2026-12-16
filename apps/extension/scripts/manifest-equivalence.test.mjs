@@ -14,14 +14,14 @@ const BASELINES = {
     commands: 106,
     menuEntries: 32,
     submenus: 0,
-    activationEvents: 60,
+    activationEvents: 62,
     views: 1
   },
   marketplace: {
     commands: 100,
     menuEntries: 32,
     submenus: 0,
-    activationEvents: 51,
+    activationEvents: 53,
     views: 1
   }
 };

@@ -49,7 +49,12 @@ import { truncateText } from "./util/dialogText";
 import { agentIconPath } from "./icons/agentIcons";
 import { openCodexAppProject } from "./terminal/codexApp";
 import { openInGhostty, openProjectInGhostty } from "./terminal/ghosttyTerminal";
-import { terminalLocation } from "./terminal/terminalLocation";
+import {
+  editorWebviewTerminalHost,
+  TERMINAL_PANEL_VIEW_ID,
+  terminalPanelViewProvider
+} from "./terminal/terminalPanelView";
+import { resumeTerminalSetting, terminalLocation, terminalLocationSetting } from "./terminal/terminalLocation";
 import { HerdrSessionTracker } from "./herdr/herdrSessionTracker";
 import {
   installHerdrCoreInTerminal,
@@ -64,10 +69,12 @@ import type { ActiveSessionEntry } from "./status/types";
 import {
   disposeBuiltInHerdrTerminals,
   getHerdrSessionTracker,
+  HERDR_WEBVIEW_VIEW_TYPE,
   linkHerdrTerminal,
   linkSessionToTerminalByAddress,
   openHerdrResume,
   restoreBuiltInHerdrTerminals,
+  restoreHerdrWebviewTerminalPanel,
   revealHerdrTerminal,
   revealHerdrTerminalByAddress,
   setHerdrExtensionContext,
@@ -780,6 +787,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
         }
         acpChatManager.restore(panel, record);
       }
+    }),
+    vscode.window.registerWebviewPanelSerializer(HERDR_WEBVIEW_VIEW_TYPE, {
+      async deserializeWebviewPanel(panel, state) {
+        await restoreHerdrWebviewTerminalPanel(panel, state);
+      }
+    }),
+    vscode.window.registerWebviewViewProvider(TERMINAL_PANEL_VIEW_ID, terminalPanelViewProvider, {
+      webviewOptions: { retainContextWhenHidden: true }
     }),
     {
       dispose: () => {
@@ -2204,12 +2219,32 @@ function openProjectInTerminal(tree: SessionTreeProvider, node: unknown): void {
     return;
   }
 
-  const terminal = vscode.window.createTerminal({
-    name: basenameOrPath(projectPath),
-    cwd: projectUri(projectPath),
-    location: terminalLocation()
-  });
-  terminal.show();
+  const openNative = (): void => {
+    const terminal = vscode.window.createTerminal({
+      name: basenameOrPath(projectPath),
+      cwd: projectUri(projectPath),
+      location: terminalLocation()
+    });
+    terminal.show();
+  };
+
+  if (resumeTerminalSetting() === "webview") {
+    const options = {
+      key: `project:${projectPath}`,
+      title: basenameOrPath(projectPath),
+      cwd: projectPath,
+      projectPath,
+      onFallbackToNative: openNative
+    };
+    if (terminalLocationSetting() === "panel") {
+      terminalPanelViewProvider.openLocal(options);
+    } else {
+      editorWebviewTerminalHost.openLocal(options);
+    }
+    return;
+  }
+
+  openNative();
 }
 
 async function openFolderAndResume(

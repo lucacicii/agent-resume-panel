@@ -1,0 +1,1353 @@
+import * as crypto from "node:crypto";
+import { TextDecoder } from "node:util";
+import * as vscode from "vscode";
+import type { HcAttachStream } from "../herdr/hcClient";
+import type { HerdrSessionTracker } from "../herdr/herdrSessionTracker";
+import { t } from "../i18n";
+import {
+  BracketedPasteTracker,
+  formatTerminalPaste,
+  type KittyMediaRewriteState,
+  OutputBatcher,
+  resolveLocalTerminalFonts,
+  rewriteKittyFileMediaToDirect
+} from "./herdrTerminalHost";
+import { type LocalPtyProcess, spawnLocalPty } from "./localPty";
+import {
+  onDidChangeWebviewTerminalConfig,
+  readWebviewTerminalConfig,
+  type WebviewTerminalConfig
+} from "./webviewTerminalConfig";
+
+export const TERMINAL_PANEL_VIEW_ID = "agentResume.terminalPanelView";
+export const HERDR_WEBVIEW_VIEW_TYPE = "agentResume.herdrTerminal";
+
+export interface OpenLocalWebviewTerminalOptions {
+  key: string;
+  title: string;
+  cwd?: string;
+  command?: string;
+  initialText?: string;
+  provider?: string;
+  projectPath?: string;
+  onFallbackToNative: () => void;
+}
+
+export interface LocalWebviewNoteTarget {
+  id: string;
+  label: string;
+  provider: string;
+  projectPath: string;
+  insertText(text: string): Promise<boolean>;
+}
+
+interface PersistedEditorState {
+  herdrTabs?: Array<{ address: string; title: string }>;
+  activeTabId?: string | null;
+  // Legacy single-tab state shape
+  address?: string;
+  title?: string;
+}
+
+type ConnectionState = "connecting" | "connected" | "detached";
+
+interface IncomingPanelMessage {
+  type: string;
+  tabId?: string;
+  data?: string;
+  cols?: number;
+  rows?: number;
+  focused?: boolean;
+  reason?: string;
+}
+
+interface BasePanelSession {
+  tabId: string;
+  title: string;
+  shortTitle: string;
+  connectionState: ConnectionState;
+  seq: number;
+  dims: { cols: number; rows: number };
+  batcher?: OutputBatcher;
+  kittyState?: KittyMediaRewriteState;
+  bracketedPaste: BracketedPasteTracker;
+  onFallbackToNative: () => void;
+}
+
+interface HerdrPanelSession extends BasePanelSession {
+  kind: "herdr";
+  address: string;
+  tracker: HerdrSessionTracker;
+  stream?: HcAttachStream;
+  decoder?: TextDecoder;
+  pendingPrefill: string[];
+  prefillTimer?: ReturnType<typeof setTimeout>;
+  waitingForDaemon: boolean;
+}
+
+interface LocalPanelSession extends BasePanelSession {
+  kind: "local";
+  options: OpenLocalWebviewTerminalOptions;
+  pty?: LocalPtyProcess;
+  commandTimer?: ReturnType<typeof setTimeout>;
+  initialTextTimer?: ReturnType<typeof setTimeout>;
+  hibernated: boolean;
+  replayBuffer: string;
+}
+
+const MAX_LOCAL_REPLAY_CHARS = 128 * 1024;
+
+function appendReplayBuffer(current: string, chunk: string): string {
+  if (!chunk) {
+    return current;
+  }
+  const combined = current + chunk;
+  return combined.length > MAX_LOCAL_REPLAY_CHARS
+    ? combined.slice(-MAX_LOCAL_REPLAY_CHARS)
+    : combined;
+}
+
+type PanelSession = HerdrPanelSession | LocalPanelSession;
+
+interface MultiTabSurfaceAdapter {
+  readonly persistHerdrState: boolean;
+  readonly closeContainerOnLastTab: boolean;
+  readonly defaultRows: number;
+  ensureSurfaceVisible(): void;
+  isSurfaceVisible(): boolean;
+  onLastTabClosed?(): void;
+  onHerdrTabsChanged?(tabs: Array<{ address: string; title: string }>): void;
+}
+
+function buildMultiTabWebviewHtml(
+  webview: vscode.Webview,
+  extensionUri: vscode.Uri,
+  fontUris: string[],
+  config: WebviewTerminalConfig,
+  persistHerdrState: boolean
+): string {
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const resttyUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "vendor", "restty.esm.js"));
+  const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "terminalPanelView.js"));
+  const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "terminalPanelView.css"));
+
+  const bootstrap = JSON.stringify({
+    resttyUri: resttyUri.toString(),
+    fontUrls: fontUris,
+    fontSize: config.fontSize,
+    renderer: config.renderer,
+    ligatures: config.ligatures,
+    fontHinting: config.fontHinting,
+    maxScrollbackBytes: config.maxScrollbackBytes,
+    persistHerdrState,
+    strings: {
+      switchToNative: t("webview.herdrTerminal.switchToNative"),
+      reconnect: t("webview.herdrTerminal.reconnect"),
+      connecting: t("webview.herdrTerminal.connecting"),
+      detached: t("webview.herdrTerminal.detached"),
+      emptyHint: t("webview.terminalPanel.emptyHint")
+    }
+  }).replace(/</g, "\\u003c");
+
+  const csp = [
+    "default-src 'none'",
+    `style-src ${webview.cspSource} 'unsafe-inline'`,
+    `script-src 'nonce-${nonce}' 'wasm-unsafe-eval' ${webview.cspSource}`,
+    `connect-src ${webview.cspSource} data: blob:`,
+    `img-src ${webview.cspSource} data: blob:`,
+    `font-src ${webview.cspSource} data:`
+  ].join("; ");
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="${csp}" />
+  <link rel="stylesheet" href="${styleUri.toString()}" />
+  <title>Agent Terminal</title>
+</head>
+<body>
+  <div id="tabbar" class="tabbar" hidden>
+    <div id="tabs" class="tabs" role="tablist"></div>
+    <div class="tabbar-actions">
+      <span id="backend-badge" class="backend-badge"></span>
+      <button id="btn-reconnect" type="button" hidden>${t("webview.herdrTerminal.reconnect")}</button>
+      <button id="btn-native" type="button">${t("webview.herdrTerminal.switchToNative")}</button>
+    </div>
+  </div>
+  <div id="stage" class="stage">
+    <div id="empty-state" class="empty-state">${t("webview.terminalPanel.emptyHint")}</div>
+  </div>
+  <script nonce="${nonce}" id="terminal-panel-bootstrap" type="application/json">${bootstrap}</script>
+  <script nonce="${nonce}" type="module" src="${scriptUri.toString()}"></script>
+</body>
+</html>`;
+}
+
+class MultiTabWebviewTerminalHost {
+  readonly sessions = new Map<string, PanelSession>();
+  activeTabId: string | undefined;
+  private webview: vscode.Webview | undefined;
+  private webviewMessageDisposable: vscode.Disposable | undefined;
+  private viewReady = false;
+  protected extensionUri: vscode.Uri | undefined;
+  protected tracker: HerdrSessionTracker | undefined;
+  private trackerListener: vscode.Disposable | undefined;
+  private themeListener: vscode.Disposable | undefined;
+  private configListener: vscode.Disposable | undefined;
+
+  constructor(private readonly surface: MultiTabSurfaceAdapter) {}
+
+  setExtensionContext(context: vscode.ExtensionContext | undefined): void {
+    this.extensionUri = context?.extensionUri;
+    this.themeListener?.dispose();
+    this.configListener?.dispose();
+    this.themeListener = undefined;
+    this.configListener = undefined;
+
+    if (!context) {
+      return;
+    }
+    this.themeListener = vscode.window.onDidChangeActiveColorTheme(() => {
+      if (this.webview && this.viewReady) {
+        void this.webview.postMessage({ type: "syncTheme" });
+      }
+    });
+    this.configListener = onDidChangeWebviewTerminalConfig((config, fontFamilyChanged) => {
+      if (!this.webview || !this.viewReady) {
+        return;
+      }
+      let fontUrls: string[] | undefined;
+      if (fontFamilyChanged && this.extensionUri) {
+        const fonts = resolveLocalTerminalFonts(config.fontFamily);
+        this.webview.options = {
+          enableScripts: true,
+          localResourceRoots: [
+            vscode.Uri.joinPath(this.extensionUri, "media"),
+            vscode.Uri.joinPath(this.extensionUri, "vendor"),
+            ...fonts.resourceRoots
+          ]
+        };
+        fontUrls = fonts.fontPaths.map((p) =>
+          this.webview!.asWebviewUri(vscode.Uri.file(p)).toString()
+        );
+      }
+      void this.webview.postMessage({ type: "updateConfig", config, ...(fontUrls ? { fontUrls } : {}) });
+    });
+  }
+
+  setTracker(tracker: HerdrSessionTracker | undefined): void {
+    this.trackerListener?.dispose();
+    this.trackerListener = undefined;
+    this.tracker = tracker;
+    if (!tracker) {
+      return;
+    }
+    this.trackerListener = tracker.onDidChange(() => {
+      if (!tracker.isDaemonAvailable()) {
+        return;
+      }
+      for (const session of this.sessions.values()) {
+        if (session.kind === "herdr" && session.waitingForDaemon && !session.stream) {
+          session.waitingForDaemon = false;
+          void this.attachHerdrSession(session);
+        }
+      }
+    });
+  }
+
+  attachWebview(webview: vscode.Webview, fontResourceRoots?: vscode.Uri[]): void {
+    const extensionUri = this.extensionUri;
+    if (!extensionUri) {
+      return;
+    }
+
+    this.webviewMessageDisposable?.dispose();
+    this.webview = webview;
+    this.viewReady = false;
+
+    const config = readWebviewTerminalConfig();
+    const fonts = resolveLocalTerminalFonts(config.fontFamily);
+    webview.options = {
+      enableScripts: true,
+      localResourceRoots: [
+        vscode.Uri.joinPath(extensionUri, "media"),
+        vscode.Uri.joinPath(extensionUri, "vendor"),
+        ...(fontResourceRoots ?? fonts.resourceRoots)
+      ]
+    };
+
+    const fontUris = fonts.fontPaths.map((p) =>
+      webview.asWebviewUri(vscode.Uri.file(p)).toString()
+    );
+    webview.html = buildMultiTabWebviewHtml(
+      webview,
+      extensionUri,
+      fontUris,
+      config,
+      this.surface.persistHerdrState
+    );
+
+    this.webviewMessageDisposable = webview.onDidReceiveMessage((msg: IncomingPanelMessage) => {
+      if (!msg || typeof msg.type !== "string") {
+        return;
+      }
+      this.handleMessage(msg);
+    });
+  }
+
+  detachWebview(closeAllSessions: boolean): void {
+    this.webviewMessageDisposable?.dispose();
+    this.webviewMessageDisposable = undefined;
+    this.webview = undefined;
+    this.viewReady = false;
+    if (closeAllSessions) {
+      for (const session of this.sessions.values()) {
+        session.seq += 1;
+        this.teardownSession(session);
+      }
+      this.sessions.clear();
+      this.activeTabId = undefined;
+      return;
+    }
+    // Bottom panel WebviewView disposed: tear down & drop local PTYs so they cannot leak or
+    // re-run commands on reopen; tear down Herdr streams while preserving Herdr tab entries for re-attach.
+    for (const [tabId, session] of Array.from(this.sessions.entries())) {
+      session.seq += 1;
+      this.teardownSession(session);
+      if (session.kind === "local") {
+        this.sessions.delete(tabId);
+        if (this.activeTabId === tabId) {
+          this.activeTabId = undefined;
+        }
+      }
+    }
+    if (!this.activeTabId && this.sessions.size > 0) {
+      this.activeTabId = this.sessions.keys().next().value;
+    }
+  }
+
+  hasHerdr(address: string): boolean {
+    return this.sessions.has(this.herdrTabId(address));
+  }
+
+  revealHerdr(address: string): boolean {
+    const tabId = this.herdrTabId(address);
+    if (!this.sessions.has(tabId)) {
+      return false;
+    }
+    this.activateTab(tabId);
+    this.surface.ensureSurfaceVisible();
+    return true;
+  }
+
+  async sendHerdrInput(address: string, text: string): Promise<boolean> {
+    const session = this.sessions.get(this.herdrTabId(address));
+    if (!session || session.kind !== "herdr" || !text) {
+      return false;
+    }
+    this.activateTab(session.tabId);
+    this.surface.ensureSurfaceVisible();
+    if (session.stream && session.connectionState === "connected" && !session.prefillTimer) {
+      session.stream.writeData(formatTerminalPaste(text, session.bracketedPaste.enabled));
+      return true;
+    }
+    if (session.connectionState === "connecting" || session.prefillTimer) {
+      session.pendingPrefill.push(text);
+      return true;
+    }
+    return false;
+  }
+
+  openHerdr(
+    tracker: HerdrSessionTracker,
+    address: string,
+    title: string,
+    onFallbackToNative: () => void,
+    activate = true,
+    revealSurface = true
+  ): void {
+    const tabId = this.herdrTabId(address);
+    if (this.sessions.has(tabId)) {
+      if (activate) {
+        this.activateTab(tabId);
+        if (revealSurface) {
+          this.surface.ensureSurfaceVisible();
+        }
+      }
+      return;
+    }
+
+    const session: HerdrPanelSession = {
+      kind: "herdr",
+      tabId,
+      address,
+      title: `Herdr: ${title} (${address})`,
+      shortTitle: title,
+      tracker,
+      connectionState: "connecting",
+      seq: 0,
+      dims: { cols: 120, rows: this.surface.defaultRows },
+      bracketedPaste: new BracketedPasteTracker(),
+      pendingPrefill: [],
+      waitingForDaemon: false,
+      onFallbackToNative
+    };
+    this.sessions.set(tabId, session);
+    if (activate || !this.activeTabId) {
+      this.activeTabId = tabId;
+    }
+    this.notifyHerdrTabsChanged();
+    this.notifyWebviewTabOpened(session, activate);
+    if (activate && revealSurface) {
+      this.surface.ensureSurfaceVisible();
+    }
+  }
+
+  openLocal(options: OpenLocalWebviewTerminalOptions): void {
+    const tabId = this.localTabId(options.key);
+    if (this.sessions.has(tabId)) {
+      this.activateTab(tabId);
+      this.surface.ensureSurfaceVisible();
+      return;
+    }
+
+    const session: LocalPanelSession = {
+      kind: "local",
+      tabId,
+      title: options.title,
+      shortTitle: options.title,
+      options,
+      connectionState: "connecting",
+      seq: 0,
+      dims: { cols: 120, rows: this.surface.defaultRows },
+      bracketedPaste: new BracketedPasteTracker(),
+      hibernated: false,
+      replayBuffer: "",
+      onFallbackToNative: options.onFallbackToNative
+    };
+    this.sessions.set(tabId, session);
+    this.activeTabId = tabId;
+    this.notifyWebviewTabOpened(session, true);
+    this.surface.ensureSurfaceVisible();
+  }
+
+  listLocalNoteTargets(): LocalWebviewNoteTarget[] {
+    const targets: LocalWebviewNoteTarget[] = [];
+    for (const session of this.sessions.values()) {
+      if (
+        session.kind !== "local" ||
+        !session.options.provider ||
+        session.connectionState !== "connected"
+      ) {
+        continue;
+      }
+      targets.push({
+        id: `webview-tab:${session.options.key}`,
+        label: session.title,
+        provider: session.options.provider,
+        projectPath: session.options.projectPath ?? session.options.cwd ?? "",
+        insertText: async (text: string) => {
+          if (!session.pty || session.connectionState !== "connected" || !text) {
+            return false;
+          }
+          session.pty.write(formatTerminalPaste(text, session.bracketedPaste.enabled));
+          this.activateTab(session.tabId);
+          this.surface.ensureSurfaceVisible();
+          return true;
+        }
+      });
+    }
+    return targets;
+  }
+
+  syncHerdrFocus(): void {
+    const visible = this.surface.isSurfaceVisible();
+    for (const session of this.sessions.values()) {
+      if (session.kind === "herdr") {
+        session.stream?.focus(visible && session.tabId === this.activeTabId);
+      }
+    }
+  }
+
+  disposeAll(): void {
+    this.trackerListener?.dispose();
+    this.themeListener?.dispose();
+    this.configListener?.dispose();
+    this.trackerListener = undefined;
+    this.themeListener = undefined;
+    this.configListener = undefined;
+    this.detachWebview(true);
+  }
+
+  private herdrTabId(address: string): string {
+    return `herdr:${address}`;
+  }
+
+  private localTabId(key: string): string {
+    return `local:${key}`;
+  }
+
+  private activateTab(tabId: string): void {
+    if (!this.sessions.has(tabId)) {
+      return;
+    }
+    this.activeTabId = tabId;
+    if (this.webview && this.viewReady) {
+      void this.webview.postMessage({ type: "activateTab", tabId });
+    }
+    this.syncHerdrFocus();
+  }
+
+  private notifyHerdrTabsChanged(): void {
+    if (!this.surface.onHerdrTabsChanged) {
+      return;
+    }
+    const herdrTabs: Array<{ address: string; title: string }> = [];
+    for (const session of this.sessions.values()) {
+      if (session.kind === "herdr") {
+        herdrTabs.push({ address: session.address, title: session.shortTitle });
+      }
+    }
+    this.surface.onHerdrTabsChanged(herdrTabs);
+  }
+
+  private notifyWebviewTabOpened(session: PanelSession, activate: boolean): void {
+    if (!this.webview || !this.viewReady) {
+      return;
+    }
+    void this.webview.postMessage({
+      type: "openTab",
+      tab: { tabId: session.tabId, title: session.title, shortTitle: session.shortTitle },
+      activate
+    });
+  }
+
+  private handleMessage(msg: IncomingPanelMessage): void {
+    switch (msg.type) {
+      case "viewReady": {
+        this.viewReady = true;
+        const tabs = Array.from(this.sessions.values()).map((s) => ({
+          tabId: s.tabId,
+          title: s.title,
+          shortTitle: s.shortTitle
+        }));
+        void this.webview?.postMessage({
+          type: "syncTabs",
+          tabs,
+          activeTabId: this.activeTabId ?? tabs[0]?.tabId ?? null
+        });
+        return;
+      }
+      case "selectTab": {
+        if (typeof msg.tabId === "string" && this.sessions.has(msg.tabId)) {
+          this.activeTabId = msg.tabId;
+          this.syncHerdrFocus();
+        }
+        return;
+      }
+      case "closeTab": {
+        if (typeof msg.tabId === "string") {
+          this.closeSession(msg.tabId, false);
+        }
+        return;
+      }
+      case "hibernateTab": {
+        const session = typeof msg.tabId === "string" ? this.sessions.get(msg.tabId) : undefined;
+        if (!session) {
+          return;
+        }
+        if (session.kind === "herdr") {
+          session.seq += 1;
+          this.teardownSession(session);
+        } else {
+          session.hibernated = true;
+          session.batcher?.dispose();
+          session.batcher = undefined;
+        }
+        return;
+      }
+      case "tabReady": {
+        const session = typeof msg.tabId === "string" ? this.sessions.get(msg.tabId) : undefined;
+        if (!session) {
+          return;
+        }
+        const cols = typeof msg.cols === "number" && msg.cols > 0 ? Math.floor(msg.cols) : 120;
+        const rows =
+          typeof msg.rows === "number" && msg.rows > 0 ? Math.floor(msg.rows) : this.surface.defaultRows;
+        session.dims = { cols, rows };
+        if (session.kind === "herdr") {
+          void this.attachHerdrSession(session);
+        } else if (session.pty && session.connectionState === "connected") {
+          this.wakeLocalSession(session);
+        } else {
+          this.startLocalSession(session, true);
+        }
+        return;
+      }
+      case "input": {
+        const session = typeof msg.tabId === "string" ? this.sessions.get(msg.tabId) : undefined;
+        if (!session || typeof msg.data !== "string" || !msg.data) {
+          return;
+        }
+        if (session.connectionState !== "connected") {
+          return;
+        }
+        if (session.kind === "herdr") {
+          session.stream?.writeData(msg.data);
+        } else {
+          session.pty?.write(msg.data);
+        }
+        return;
+      }
+      case "resize": {
+        const session = typeof msg.tabId === "string" ? this.sessions.get(msg.tabId) : undefined;
+        if (!session) {
+          return;
+        }
+        const cols = typeof msg.cols === "number" && msg.cols > 0 ? Math.floor(msg.cols) : 0;
+        const rows = typeof msg.rows === "number" && msg.rows > 0 ? Math.floor(msg.rows) : 0;
+        if (cols > 0 && rows > 0) {
+          session.dims = { cols, rows };
+          if (session.kind === "herdr") {
+            session.stream?.resize(cols, rows);
+          } else {
+            session.pty?.resize(cols, rows);
+          }
+        }
+        return;
+      }
+      case "reconnect": {
+        const session = typeof msg.tabId === "string" ? this.sessions.get(msg.tabId) : undefined;
+        if (!session) {
+          return;
+        }
+        if (session.kind === "herdr") {
+          void this.attachHerdrSession(session);
+        } else {
+          this.startLocalSession(session, false);
+        }
+        return;
+      }
+      case "switchToNative": {
+        const tabId = typeof msg.tabId === "string" ? msg.tabId : this.activeTabId;
+        if (tabId) {
+          this.closeSession(tabId, true);
+        }
+        return;
+      }
+      case "initFailed": {
+        const tabId = typeof msg.tabId === "string" ? msg.tabId : this.activeTabId;
+        const reason = typeof msg.reason === "string" && msg.reason ? msg.reason : "GPU/WASM error";
+        void vscode.window.showWarningMessage(t("notification.herdrWebviewFallbackNative", reason));
+        if (tabId) {
+          this.closeSession(tabId, true);
+        }
+        return;
+      }
+    }
+  }
+
+  private closeSession(tabId: string, fallbackToNative: boolean): void {
+    const session = this.sessions.get(tabId);
+    if (!session) {
+      return;
+    }
+    const orderedKeys = Array.from(this.sessions.keys());
+    const closedIdx = orderedKeys.indexOf(tabId);
+
+    session.seq += 1;
+    this.teardownSession(session);
+    this.sessions.delete(tabId);
+    if (session.kind === "herdr") {
+      this.notifyHerdrTabsChanged();
+    }
+
+    if (this.activeTabId === tabId) {
+      const remaining = orderedKeys.filter((k) => k !== tabId);
+      this.activeTabId =
+        remaining.length > 0 ? remaining[Math.min(Math.max(0, closedIdx), remaining.length - 1)] : undefined;
+    }
+    if (this.webview && this.viewReady) {
+      void this.webview.postMessage({
+        type: "removeTab",
+        tabId,
+        nextActiveTabId: this.activeTabId ?? null
+      });
+    }
+    if (this.sessions.size === 0 && this.surface.closeContainerOnLastTab) {
+      this.surface.onLastTabClosed?.();
+    }
+    if (fallbackToNative) {
+      session.onFallbackToNative();
+    }
+  }
+
+  private teardownSession(session: PanelSession): void {
+    session.batcher?.dispose();
+    session.batcher = undefined;
+    session.kittyState = undefined;
+    session.bracketedPaste.reset();
+    if (session.kind === "herdr") {
+      if (session.prefillTimer) {
+        clearTimeout(session.prefillTimer);
+        session.prefillTimer = undefined;
+      }
+      session.stream?.close();
+      session.stream = undefined;
+      session.decoder = undefined;
+    } else {
+      if (session.commandTimer) {
+        clearTimeout(session.commandTimer);
+        session.commandTimer = undefined;
+      }
+      if (session.initialTextTimer) {
+        clearTimeout(session.initialTextTimer);
+        session.initialTextTimer = undefined;
+      }
+      session.pty?.kill();
+      session.pty = undefined;
+      session.hibernated = false;
+      session.replayBuffer = "";
+    }
+  }
+
+  private wakeLocalSession(session: LocalPanelSession): void {
+    const seq = session.seq;
+    session.hibernated = false;
+    session.batcher?.dispose();
+    session.batcher = new OutputBatcher((merged) => {
+      if (session.seq === seq && this.sessions.has(session.tabId) && !session.hibernated) {
+        void this.webview?.postMessage({
+          type: "output",
+          tabId: session.tabId,
+          data: merged
+        });
+      }
+    });
+    session.pty?.resize(session.dims.cols, session.dims.rows);
+    void this.webview?.postMessage({ type: "connected", tabId: session.tabId });
+    if (session.replayBuffer) {
+      void this.webview?.postMessage({
+        type: "output",
+        tabId: session.tabId,
+        data: session.replayBuffer
+      });
+    }
+  }
+
+  private async attachHerdrSession(session: HerdrPanelSession): Promise<void> {
+    const seq = ++session.seq;
+    this.teardownSession(session);
+    if (!this.sessions.has(session.tabId)) {
+      return;
+    }
+
+    session.connectionState = "connecting";
+    session.waitingForDaemon = false;
+    const tracker = this.tracker ?? session.tracker;
+
+    if (!tracker.isDaemonAvailable()) {
+      const ready = await tracker.ensureDaemonReady();
+      if (session.seq !== seq || !this.sessions.has(session.tabId)) {
+        return;
+      }
+      if (!ready.available) {
+        session.connectionState = "detached";
+        session.pendingPrefill.length = 0;
+        session.waitingForDaemon = true;
+        void this.webview?.postMessage({
+          type: "detached",
+          tabId: session.tabId,
+          reason: t("warning.herdrDaemonOffline")
+        });
+        return;
+      }
+    }
+
+    const decoder = new TextDecoder("utf-8");
+    const kittyState: KittyMediaRewriteState = { remainder: "" };
+    const batcher = new OutputBatcher((merged) => {
+      if (session.seq === seq && this.sessions.has(session.tabId)) {
+        void this.webview?.postMessage({
+          type: "output",
+          tabId: session.tabId,
+          data: merged
+        });
+      }
+    });
+    session.decoder = decoder;
+    session.kittyState = kittyState;
+    session.batcher = batcher;
+
+    try {
+      const attached = await tracker.client.attach({
+        terminal: session.address,
+        cols: session.dims.cols,
+        rows: session.dims.rows,
+        history: 1000,
+        resize_notifications: true
+      });
+      if (session.seq !== seq || !this.sessions.has(session.tabId)) {
+        attached.close();
+        return;
+      }
+      session.stream = attached;
+      session.connectionState = "connected";
+      attached.focus(this.surface.isSurfaceVisible() && this.activeTabId === session.tabId);
+      void this.webview?.postMessage({ type: "connected", tabId: session.tabId });
+
+      const flushPendingPrefill = (): void => {
+        if (session.prefillTimer) {
+          clearTimeout(session.prefillTimer);
+          session.prefillTimer = undefined;
+        }
+        if (
+          session.seq !== seq ||
+          session.stream !== attached ||
+          session.connectionState !== "connected" ||
+          session.pendingPrefill.length === 0
+        ) {
+          return;
+        }
+        const queued = session.pendingPrefill.splice(0, session.pendingPrefill.length);
+        for (const text of queued) {
+          attached.writeData(formatTerminalPaste(text, session.bracketedPaste.enabled));
+        }
+      };
+
+      const allowLocalFileMedia = !session.address.includes("/");
+      let chunkQueue = Promise.resolve();
+
+      attached.on("data", (chunk: Buffer) => {
+        if (session.stream !== attached || session.seq !== seq) {
+          return;
+        }
+        const text = decoder.decode(chunk, { stream: true });
+        if (!text) {
+          return;
+        }
+        session.bracketedPaste.feed(text);
+        if (session.pendingPrefill.length > 0 && session.bracketedPaste.enabled) {
+          flushPendingPrefill();
+        }
+        chunkQueue = chunkQueue
+          .then(async () => {
+            if (session.seq !== seq || !this.sessions.has(session.tabId)) {
+              return;
+            }
+            const rewritten = allowLocalFileMedia
+              ? await rewriteKittyFileMediaToDirect(text, kittyState)
+              : text;
+            if (rewritten && session.seq === seq && this.sessions.has(session.tabId)) {
+              batcher.push(rewritten);
+            }
+          })
+          .catch(() => undefined);
+      });
+
+      attached.on("close", (reason: string) => {
+        if (session.stream !== attached || session.seq !== seq) {
+          return;
+        }
+        if (session.prefillTimer) {
+          clearTimeout(session.prefillTimer);
+          session.prefillTimer = undefined;
+        }
+        session.stream = undefined;
+        session.connectionState = "detached";
+        session.pendingPrefill.length = 0;
+        const tail = decoder.decode();
+        chunkQueue = chunkQueue
+          .then(() => {
+            if (session.seq !== seq || !this.sessions.has(session.tabId)) {
+              return;
+            }
+            const remaining = kittyState.remainder ? `${kittyState.remainder}${tail}` : tail;
+            kittyState.remainder = "";
+            if (remaining) {
+              batcher.push(remaining);
+            }
+            batcher.flush();
+            void this.webview?.postMessage({
+              type: "detached",
+              tabId: session.tabId,
+              reason
+            });
+          })
+          .catch(() => undefined);
+      });
+
+      if (session.pendingPrefill.length > 0) {
+        session.prefillTimer = setTimeout(() => {
+          flushPendingPrefill();
+        }, 80);
+      }
+    } catch (err) {
+      if (session.seq !== seq || !this.sessions.has(session.tabId)) {
+        return;
+      }
+      session.connectionState = "detached";
+      session.pendingPrefill.length = 0;
+      const msg = err instanceof Error ? err.message : String(err);
+      void this.webview?.postMessage({
+        type: "detached",
+        tabId: session.tabId,
+        reason: msg
+      });
+    }
+  }
+
+  private startLocalSession(session: LocalPanelSession, isInitialStart: boolean): void {
+    const seq = ++session.seq;
+    this.teardownSession(session);
+    if (!this.sessions.has(session.tabId)) {
+      return;
+    }
+
+    const pty = spawnLocalPty({
+      cwd: session.options.cwd,
+      cols: session.dims.cols,
+      rows: session.dims.rows
+    });
+    if (!pty) {
+      void vscode.window.showWarningMessage(
+        t("notification.herdrWebviewFallbackNative", "Local PTY backend unavailable")
+      );
+      this.closeSession(session.tabId, true);
+      return;
+    }
+
+    const kittyState: KittyMediaRewriteState = { remainder: "" };
+    const batcher = new OutputBatcher((merged) => {
+      if (session.seq === seq && this.sessions.has(session.tabId) && !session.hibernated) {
+        void this.webview?.postMessage({
+          type: "output",
+          tabId: session.tabId,
+          data: merged
+        });
+      }
+    });
+
+    session.pty = pty;
+    session.kittyState = kittyState;
+    session.batcher = batcher;
+    session.hibernated = false;
+    session.replayBuffer = "";
+    session.connectionState = "connected";
+    void this.webview?.postMessage({ type: "connected", tabId: session.tabId });
+
+    let commandSent = false;
+    const sendStartupCommand = (): void => {
+      if (commandSent || session.seq !== seq || session.pty !== pty) {
+        return;
+      }
+      commandSent = true;
+      if (session.commandTimer) {
+        clearTimeout(session.commandTimer);
+        session.commandTimer = undefined;
+      }
+      const cmd = session.options.command?.trim();
+      if (cmd) {
+        pty.write(`${cmd}\r`);
+      }
+      if (isInitialStart && session.options.initialText) {
+        const text = session.options.initialText;
+        session.initialTextTimer = setTimeout(() => {
+          session.initialTextTimer = undefined;
+          if (session.seq === seq && session.pty === pty) {
+            pty.write(formatTerminalPaste(text, session.bracketedPaste.enabled));
+          }
+        }, 1200);
+      }
+    };
+
+    let chunkQueue = Promise.resolve();
+
+    pty.onData((text: string) => {
+      if (session.seq !== seq || !text) {
+        return;
+      }
+      session.bracketedPaste.feed(text);
+      if (!commandSent && session.options.command) {
+        sendStartupCommand();
+      }
+      chunkQueue = chunkQueue
+        .then(async () => {
+          if (session.seq !== seq || !this.sessions.has(session.tabId)) {
+            return;
+          }
+          const rewritten = await rewriteKittyFileMediaToDirect(text, kittyState);
+          if (rewritten && session.seq === seq && this.sessions.has(session.tabId)) {
+            session.replayBuffer = appendReplayBuffer(session.replayBuffer, rewritten);
+            if (!session.hibernated) {
+              session.batcher?.push(rewritten);
+            }
+          }
+        })
+        .catch(() => undefined);
+    });
+
+    pty.onExit(({ exitCode, spawnError }) => {
+      if (session.seq !== seq) {
+        return;
+      }
+      if (session.commandTimer) {
+        clearTimeout(session.commandTimer);
+        session.commandTimer = undefined;
+      }
+      if (session.initialTextTimer) {
+        clearTimeout(session.initialTextTimer);
+        session.initialTextTimer = undefined;
+      }
+      session.pty = undefined;
+      session.connectionState = "detached";
+      if (spawnError) {
+        void vscode.window.showWarningMessage(
+          t("notification.herdrWebviewFallbackNative", spawnError)
+        );
+        this.closeSession(session.tabId, true);
+        return;
+      }
+      chunkQueue = chunkQueue
+        .then(() => {
+          if (session.seq !== seq || !this.sessions.has(session.tabId)) {
+            return;
+          }
+          if (kittyState.remainder) {
+            session.replayBuffer = appendReplayBuffer(session.replayBuffer, kittyState.remainder);
+            if (!session.hibernated) {
+              session.batcher?.push(kittyState.remainder);
+            }
+            kittyState.remainder = "";
+          }
+          if (!session.hibernated) {
+            session.batcher?.flush();
+          }
+          void this.webview?.postMessage({
+            type: "detached",
+            tabId: session.tabId,
+            reason: `exit ${exitCode}`
+          });
+        })
+        .catch(() => undefined);
+    });
+
+    if (session.options.command) {
+      session.commandTimer = setTimeout(() => {
+        sendStartupCommand();
+      }, 150);
+    }
+  }
+}
+
+const PERSISTED_PANEL_HERDR_TABS_KEY = "agentResume.openHerdrPanelTabs.v1";
+
+/** Bottom Panel WebviewView host (`terminalLocation === "panel"`). */
+export class TerminalPanelViewProvider implements vscode.WebviewViewProvider {
+  private view: vscode.WebviewView | undefined;
+  private workspaceState: vscode.Memento | undefined;
+  private isDisposing = false;
+  private readonly host: MultiTabWebviewTerminalHost;
+
+  constructor() {
+    this.host = new MultiTabWebviewTerminalHost({
+      persistHerdrState: false,
+      closeContainerOnLastTab: false,
+      defaultRows: 24,
+      ensureSurfaceVisible: () => {
+        if (this.view) {
+          this.view.show(false);
+          return;
+        }
+        void vscode.commands.executeCommand(`${TERMINAL_PANEL_VIEW_ID}.focus`);
+      },
+      isSurfaceVisible: () => Boolean(this.view?.visible),
+      onHerdrTabsChanged: (tabs) => {
+        if (this.workspaceState && !this.isDisposing) {
+          void this.workspaceState.update(PERSISTED_PANEL_HERDR_TABS_KEY, tabs);
+        }
+      }
+    });
+  }
+
+  setWorkspaceState(state: vscode.Memento | undefined): void {
+    this.workspaceState = state;
+    this.isDisposing = false;
+  }
+
+  restorePersistedHerdrTabs(
+    tracker: HerdrSessionTracker,
+    liveAddresses: Set<string>,
+    createNativeFallback: (
+      tracker: HerdrSessionTracker,
+      address: string,
+      title: string
+    ) => () => void
+  ): void {
+    if (!this.workspaceState || this.isDisposing) {
+      return;
+    }
+    const saved = this.workspaceState.get<Array<{ address: string; title: string }>>(
+      PERSISTED_PANEL_HERDR_TABS_KEY
+    );
+    if (!saved?.length) {
+      return;
+    }
+    const valid = saved.filter((item) => item?.address && liveAddresses.has(item.address));
+    if (valid.length !== saved.length) {
+      void this.workspaceState.update(PERSISTED_PANEL_HERDR_TABS_KEY, valid);
+    }
+    for (const item of valid) {
+      if (!this.host.hasHerdr(item.address)) {
+        const title = item.title || item.address;
+        this.host.openHerdr(
+          tracker,
+          item.address,
+          title,
+          createNativeFallback(tracker, item.address, title),
+          item === valid[0],
+          false
+        );
+      }
+    }
+  }
+
+  setExtensionContext(context: vscode.ExtensionContext | undefined): void {
+    this.host.setExtensionContext(context);
+  }
+
+  setTracker(tracker: HerdrSessionTracker | undefined): void {
+    this.host.setTracker(tracker);
+  }
+
+  resolveWebviewView(webviewView: vscode.WebviewView): void {
+    this.view = webviewView;
+    this.host.attachWebview(webviewView.webview);
+    webviewView.onDidChangeVisibility(() => {
+      this.host.syncHerdrFocus();
+    });
+    webviewView.onDidDispose(() => {
+      if (this.view === webviewView) {
+        this.view = undefined;
+        this.host.detachWebview(false);
+      }
+    });
+  }
+
+  hasHerdr(address: string): boolean {
+    return this.host.hasHerdr(address);
+  }
+
+  revealHerdr(address: string): boolean {
+    return this.host.revealHerdr(address);
+  }
+
+  sendHerdrInput(address: string, text: string): Promise<boolean> {
+    return this.host.sendHerdrInput(address, text);
+  }
+
+  openHerdr(
+    tracker: HerdrSessionTracker,
+    address: string,
+    title: string,
+    onFallbackToNative: () => void
+  ): void {
+    this.host.openHerdr(tracker, address, title, onFallbackToNative);
+  }
+
+  openLocal(options: OpenLocalWebviewTerminalOptions): void {
+    this.host.openLocal(options);
+  }
+
+  listLocalNoteTargets(): LocalWebviewNoteTarget[] {
+    return this.host.listLocalNoteTargets();
+  }
+
+  disposeAll(): void {
+    this.isDisposing = true;
+    this.host.disposeAll();
+  }
+}
+
+/** Singleton Multi-Tab Editor WebviewPanel host (`terminalLocation === "editorBeside"`). */
+export class EditorWebviewTerminalHost {
+  private panel: vscode.WebviewPanel | undefined;
+  private extensionUri: vscode.Uri | undefined;
+  private tracker: HerdrSessionTracker | undefined;
+  private readonly host: MultiTabWebviewTerminalHost;
+
+  constructor() {
+    this.host = new MultiTabWebviewTerminalHost({
+      persistHerdrState: true,
+      closeContainerOnLastTab: true,
+      defaultRows: 36,
+      ensureSurfaceVisible: () => {
+        if (this.panel) {
+          this.panel.reveal(undefined, false);
+          return;
+        }
+        this.createPanel({ viewColumn: vscode.ViewColumn.Beside, preserveFocus: false });
+      },
+      isSurfaceVisible: () => Boolean(this.panel?.visible && this.panel?.active),
+      onLastTabClosed: () => {
+        const panel = this.panel;
+        this.panel = undefined;
+        panel?.dispose();
+      }
+    });
+  }
+
+  setExtensionContext(context: vscode.ExtensionContext | undefined): void {
+    this.extensionUri = context?.extensionUri;
+    this.host.setExtensionContext(context);
+  }
+
+  setTracker(tracker: HerdrSessionTracker | undefined): void {
+    this.tracker = tracker;
+    this.host.setTracker(tracker);
+  }
+
+  hasHerdr(address: string): boolean {
+    return this.host.hasHerdr(address);
+  }
+
+  revealHerdr(address: string): boolean {
+    return this.host.revealHerdr(address);
+  }
+
+  sendHerdrInput(address: string, text: string): Promise<boolean> {
+    return this.host.sendHerdrInput(address, text);
+  }
+
+  openHerdr(
+    tracker: HerdrSessionTracker,
+    address: string,
+    title: string,
+    onFallbackToNative: () => void
+  ): void {
+    if (!this.extensionUri) {
+      onFallbackToNative();
+      return;
+    }
+    this.host.openHerdr(tracker, address, title, onFallbackToNative);
+  }
+
+  openLocal(options: OpenLocalWebviewTerminalOptions): void {
+    if (!this.extensionUri) {
+      options.onFallbackToNative();
+      return;
+    }
+    this.host.openLocal(options);
+  }
+
+  restorePanel(
+    deserializedPanel: vscode.WebviewPanel,
+    state: unknown,
+    tracker: HerdrSessionTracker | undefined,
+    createNativeFallback: (
+      tracker: HerdrSessionTracker,
+      address: string,
+      title: string
+    ) => () => void
+  ): void {
+    const resolvedTracker = tracker ?? this.tracker;
+    const parsed = state as PersistedEditorState | undefined;
+    const restoredTabs: Array<{ address: string; title: string }> = [];
+
+    if (Array.isArray(parsed?.herdrTabs)) {
+      for (const item of parsed.herdrTabs) {
+        const address = typeof item?.address === "string" ? item.address.trim() : "";
+        if (address) {
+          const title = typeof item.title === "string" && item.title.trim() ? item.title.trim() : address;
+          restoredTabs.push({ address, title });
+        }
+      }
+    } else if (typeof parsed?.address === "string" && parsed.address.trim()) {
+      const address = parsed.address.trim();
+      const title = typeof parsed.title === "string" && parsed.title.trim() ? parsed.title.trim() : address;
+      restoredTabs.push({ address, title });
+    }
+
+    if (restoredTabs.length === 0 || !resolvedTracker || !this.extensionUri) {
+      deserializedPanel.dispose();
+      return;
+    }
+
+    const viewColumn = deserializedPanel.viewColumn ?? vscode.ViewColumn.Beside;
+    const preserveFocus = !deserializedPanel.active;
+    deserializedPanel.dispose();
+
+    const activeId = typeof parsed?.activeTabId === "string" ? parsed.activeTabId : undefined;
+    for (const item of restoredTabs) {
+      const tabId = `herdr:${item.address}`;
+      const isActive = activeId ? tabId === activeId : item === restoredTabs[0];
+      this.host.openHerdr(
+        resolvedTracker,
+        item.address,
+        item.title,
+        createNativeFallback(resolvedTracker, item.address, item.title),
+        isActive,
+        false
+      );
+    }
+
+    if (!this.panel) {
+      this.createPanel({ viewColumn, preserveFocus });
+    } else if (!preserveFocus) {
+      this.panel.reveal(viewColumn, false);
+    }
+  }
+
+  listLocalNoteTargets(): LocalWebviewNoteTarget[] {
+    return this.host.listLocalNoteTargets();
+  }
+
+  disposeAll(): void {
+    const panel = this.panel;
+    this.panel = undefined;
+    this.host.disposeAll();
+    panel?.dispose();
+  }
+
+  private createPanel(showOptions: { viewColumn: vscode.ViewColumn; preserveFocus: boolean }): void {
+    if (!this.extensionUri || this.panel) {
+      return;
+    }
+
+    const config = readWebviewTerminalConfig();
+    const fonts = resolveLocalTerminalFonts(config.fontFamily);
+    const panel = vscode.window.createWebviewPanel(
+      HERDR_WEBVIEW_VIEW_TYPE,
+      "Agent Terminal",
+      showOptions,
+      {
+        enableScripts: true,
+        retainContextWhenHidden: true,
+        localResourceRoots: [
+          vscode.Uri.joinPath(this.extensionUri, "media"),
+          vscode.Uri.joinPath(this.extensionUri, "vendor"),
+          ...fonts.resourceRoots
+        ]
+      }
+    );
+    panel.iconPath = vscode.Uri.joinPath(this.extensionUri, "resources", "icon.png");
+    this.panel = panel;
+    this.host.attachWebview(panel.webview, fonts.resourceRoots);
+
+    panel.onDidChangeViewState(() => {
+      this.host.syncHerdrFocus();
+    });
+
+    panel.onDidDispose(() => {
+      if (this.panel === panel) {
+        this.panel = undefined;
+        this.host.detachWebview(true);
+      }
+    });
+  }
+}
+
+export const terminalPanelViewProvider = new TerminalPanelViewProvider();
+export const editorWebviewTerminalHost = new EditorWebviewTerminalHost();

@@ -69,7 +69,9 @@
     "onWebviewPanel:agentResume.reportViewer",
     "onWebviewPanel:agentResume.sessionPreview",
     "onWebviewPanel:agentResume.acpChatPanel",
+    "onWebviewPanel:agentResume.herdrTerminal",
     "onView:agentResume.panel",
+    "onView:agentResume.terminalPanelView",
     "onCommand:agentResume.refresh",
     "onCommand:agentResume.refreshGtd",
     "onCommand:agentResume.refreshNotes",
@@ -134,6 +136,7 @@
     "katex": "^0.19.1",
     "mermaid": "^12.4.1",
     "ovsx": "1.0.2",
+    "restty": "^0.3.2",
     "typescript": "^5.9.3"
   },
   "dependencies": {
@@ -411,10 +414,11 @@
           "type": "string",
           "enum": [
             "vscode",
+            "webview",
             "ghostty"
           ],
           "default": "vscode",
-          "description": "Terminal used by default when clicking a session or choosing Resume Session. Ghostty uses the Ghostty launch mode and executable settings; VS Code terminals follow terminalLocation."
+          "description": "Terminal used by default when clicking a session or choosing Resume Session. Webview uses a high-performance GPU/WASM terminal with Kitty graphics; Ghostty uses the Ghostty launch mode and executable settings; VS Code terminals follow terminalLocation."
         },
         "agentResume.nestProjectsByDirectory": {
           "type": "boolean",
@@ -425,6 +429,45 @@
           "type": "boolean",
           "default": true,
           "description": "Show a one-time hint about VS Code terminal image support and the Ghostty fallback."
+        },
+        "agentResume.webviewTerminal.fontSize": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 48,
+          "description": "Font size (in CSS px) for the high-performance GPU Webview terminal. Set to 0 to follow VS Code's terminal.integrated.fontSize / editor.fontSize."
+        },
+        "agentResume.webviewTerminal.fontFamily": {
+          "type": "string",
+          "default": "",
+          "description": "Font family name or absolute path to a .ttf/.otf/.ttc font file for the GPU Webview terminal. Leave empty to follow VS Code's terminal.integrated.fontFamily / editor.fontFamily."
+        },
+        "agentResume.webviewTerminal.renderer": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "webgpu",
+            "webgl2"
+          ],
+          "default": "auto",
+          "description": "GPU rendering backend for the Webview terminal (auto prefers WebGPU with WebGL2 fallback)."
+        },
+        "agentResume.webviewTerminal.ligatures": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable programming font ligatures in the GPU Webview terminal."
+        },
+        "agentResume.webviewTerminal.fontHinting": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable TrueType font hinting during glyph rasterization in the GPU Webview terminal."
+        },
+        "agentResume.webviewTerminal.maxScrollbackMB": {
+          "type": "number",
+          "default": 10,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Maximum scrollback buffer size per GPU Webview terminal in megabytes."
         },
         "agentResume.ghosttyExecutable": {
           "type": "string",
@@ -468,11 +511,12 @@
           "enum": [
             "auto",
             "vscode",
+            "webview",
             "herdrApp",
             "ghostty"
           ],
           "default": "auto",
-          "description": "How Herdr-resumed terminals are displayed: auto (attach in Ghostty when Resume Terminal is ghostty; otherwise prefer Herdr Bridge extension, fallback to built-in VS Code PTY), vscode (built-in PTY), herdrApp (activate Herdr desktop app), or ghostty (attach via herdr-core in Ghostty)."
+          "description": "How Herdr-resumed terminals are displayed: auto (attach in Ghostty when Resume Terminal is ghostty; otherwise prefer Herdr Bridge extension, fallback to built-in VS Code PTY), vscode (built-in native PTY), webview (high-performance GPU/WASM Webview terminal with Kitty graphics), herdrApp (activate Herdr desktop app), or ghostty (attach via herdr-core in Ghostty)."
         },
         "agentResume.herdrSocketPath": {
           "type": "string",
@@ -811,6 +855,13 @@
           "title": "Agent Resume",
           "icon": "resources/agent-resume.svg"
         }
+      ],
+      "panel": [
+        {
+          "id": "agentResumeTerminalPanel",
+          "title": "Agent Terminal",
+          "icon": "resources/agent-resume.svg"
+        }
       ]
     },
     "views": {
@@ -820,6 +871,14 @@
           "name": "Agent Resume",
           "type": "webview",
           "icon": "$(layers)"
+        }
+      ],
+      "agentResumeTerminalPanel": [
+        {
+          "id": "agentResume.terminalPanelView",
+          "name": "Agent Terminal",
+          "type": "webview",
+          "icon": "$(terminal)"
         }
       ]
     },
