@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 修复
+
+- **GPU Webview 终端在同步输出期间调整尺寸或滚轮滚动时显示错乱/冻结**：构建期修补 `restty`，在 DEC 2026 同步输出进行中仍允许调整尺寸或滚动后的渲染立即重绘，并忽略零尺寸画布测量，避免隐藏时把网格与 PTY 压成 1×1；Herdr 附着完成后重新应用最新终端尺寸，防止附着期间尺寸变更丢失。
+
 ### [2.41.0]
 
 #### 新增
@@ -1034,6 +1038,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Fixed
+
+- **Squashed/frozen layout in the GPU Webview terminal during synchronized output on resize or wheel scroll**: patch `restty` at build time so resizes and wheel scrolls repaint during DEC 2026 synchronized output and zero-sized canvas measurements are ignored (preventing hidden views from collapsing the grid and PTY to 1×1); re-apply the latest dims after Herdr attach resolves so resizes during attach are not dropped.
 
 ### [2.41.0]
 
