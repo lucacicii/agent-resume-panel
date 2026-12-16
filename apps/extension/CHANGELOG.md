@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.40.10]
+
 #### 变更
 
 - **`install:local` 改为安装到 VSCodium**：本地安装脚本固定使用 `--editors=codium --require-all`，找不到 `codium` CLI 时直接报错，并支持从 `/Applications/VSCodium.app` 兜底查找；Antigravity IDE 仍可用 `install:local-antigravity`。
@@ -1016,6 +1018,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.40.10]
 
 #### Changed
 
