@@ -12,3 +12,11 @@ export function terminalLocationSetting(): "panel" | "editorBeside" {
   const config = vscode.workspace.getConfiguration("agentResume");
   return config.get<string>("terminalLocation", "editorBeside") === "panel" ? "panel" : "editorBeside";
 }
+
+export type ResumeTerminalSetting = "vscode" | "ghostty";
+
+/** Which terminal runs the default resume action, from `agentResume.resumeTerminal`. */
+export function resumeTerminalSetting(): ResumeTerminalSetting {
+  const config = vscode.workspace.getConfiguration("agentResume");
+  return config.get<string>("resumeTerminal", "vscode") === "ghostty" ? "ghostty" : "vscode";
+}

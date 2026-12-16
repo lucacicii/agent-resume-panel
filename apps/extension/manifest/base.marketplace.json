@@ -407,6 +407,15 @@
           "default": "editorBeside",
           "description": "Where VS Code integrated resume terminals should open."
         },
+        "agentResume.resumeTerminal": {
+          "type": "string",
+          "enum": [
+            "vscode",
+            "ghostty"
+          ],
+          "default": "vscode",
+          "description": "Terminal used by default when clicking a session or choosing Resume Session. Ghostty uses the Ghostty launch mode and executable settings; VS Code terminals follow terminalLocation."
+        },
         "agentResume.nestProjectsByDirectory": {
           "type": "boolean",
           "default": true,

@@ -314,6 +314,18 @@ export function getSettingSections(): SettingSection[] {
           }
         },
         {
+          key: "resumeTerminal",
+          label: t("settings.fieldResumeTerminalLabel"),
+          description: t("settings.fieldResumeTerminalDescription"),
+          type: "enum",
+          default: "vscode",
+          enum: ["vscode", "ghostty"],
+          enumLabels: {
+            vscode: t("settings.enum.resumeTerminalVscode"),
+            ghostty: t("settings.enum.resumeTerminalGhostty")
+          }
+        },
+        {
           key: "enableVsCodeTerminalImagesHint",
           label: t("settings.fieldEnableVsCodeTerminalImagesHintLabel"),
           description: t("settings.fieldEnableVsCodeTerminalImagesHintDescription"),

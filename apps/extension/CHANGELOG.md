@@ -10,6 +10,7 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+- **恢复会话默认终端可选 Ghostty**：新增 `agentResume.resumeTerminal` 设置（默认 `vscode`，可选 `ghostty`）。点击会话、右键「恢复会话」、搜索/预览恢复按钮以及「打开文件夹并恢复」在进入终端路径时按该设置选择 VS Code 内置终端或 Ghostty；Claude/Codex 面板与 Herdr 自动恢复的优先级不变，「在 Ghostty 中打开」和「Resume with…」仍为显式选择。
 ### [2.40.9]
 
 #### 新增
@@ -1010,6 +1011,7 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+- **Ghostty as the default resume terminal**: new `agentResume.resumeTerminal` setting (`vscode` by default, or `ghostty`). Clicking a session, Resume Session, resume buttons in search/preview, and Open Folder and Resume use it when they reach the terminal path; Claude/Codex panel and Herdr auto-resume precedence is unchanged, and Open in Ghostty / Resume with… remain explicit choices.
 ### [2.40.9]
 
 #### Added

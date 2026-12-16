@@ -2,7 +2,8 @@ import * as vscode from "vscode";
 import { providerRegistry } from "@agent-resume/core/extension";
 import { AgentProvider, AgentSession } from "../history";
 import { insertTerminalText } from "./terminalInput";
-import { terminalLocation } from "./terminalLocation";
+import { openInGhostty } from "./ghosttyTerminal";
+import { resumeTerminalSetting, terminalLocation } from "./terminalLocation";
 import { t } from "../i18n";
 import { buildNewSessionCommand, buildResumeCommand } from "./commandBuilder";
 import { openCodexAppSession } from "./codexApp";
@@ -32,6 +33,11 @@ export function openSessionResume(session: AgentSession, context?: vscode.Extens
     return;
   }
   if (hook?.openResumeAfterHerdr?.(session, hookCtx)) {
+    return;
+  }
+
+  if (resumeTerminalSetting() === "ghostty") {
+    void openInGhostty(session);
     return;
   }
 

@@ -53,6 +53,7 @@
     "settings.enum.ghosttyLaunchModeCopyCommand",
     "settings.enum.ghosttyLaunchModeExecuteCommand",
     "settings.enum.ghosttyLaunchModePasteCommand",
+    "settings.enum.resumeTerminalGhostty",
     "settings.enum.terminalLocationEditorBeside",
     "settings.enum.terminalLocationPanel",
     "settings.enum.terminalModeNewPerSession",
