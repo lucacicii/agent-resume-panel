@@ -199,7 +199,7 @@
         activeSectionId = message.activeSection;
       }
       applyStaticUiStrings();
-      renderNav();
+      renderNav(true);
       renderSection(activeSectionId);
       return;
     }
@@ -398,7 +398,6 @@
     { id: "llm", tier: "general" },
     { id: "projectMenu", tier: "general" },
     { id: "sessionMenu", tier: "general" },
-    { id: "terminalAdvanced", tier: "advanced" },
     { id: "acp", tier: "advanced" },
     { id: "handoff", tier: "advanced" },
     { id: "mcp", tier: "advanced" },
@@ -408,10 +407,10 @@
     { id: "filters", tier: "advanced" }
   ];
 
-  function renderNav() {
+  function renderNav(expandActiveAdvanced = false) {
     navList.innerHTML = "";
     const activeItem = NAV_LAYOUT.find((item) => item.id === activeSectionId);
-    if (activeItem?.tier === "advanced") {
+    if (expandActiveAdvanced && activeItem?.tier === "advanced") {
       advancedExpanded = true;
     }
 
@@ -439,7 +438,7 @@
       button.textContent = title;
       button.addEventListener("click", () => {
         activeSectionId = item.id;
-        renderNav();
+        renderNav(true);
         renderSection(item.id);
       });
       navList.appendChild(button);

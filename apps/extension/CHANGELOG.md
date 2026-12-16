@@ -10,8 +10,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 变更
+
+- **`install:local` 改为安装到 VSCodium**：本地安装脚本固定使用 `--editors=codium --require-all`，找不到 `codium` CLI 时直接报错，并支持从 `/Applications/VSCodium.app` 兜底查找；Antigravity IDE 仍可用 `install:local-antigravity`。
 - **恢复会话默认终端可选 Ghostty**：新增 `agentResume.resumeTerminal` 设置（默认 `vscode`，可选 `ghostty`）。点击会话、右键「恢复会话」、搜索/预览恢复按钮以及「打开文件夹并恢复」在进入终端路径时按该设置选择 VS Code 内置终端或 Ghostty；Claude/Codex 面板与 Herdr 自动恢复的优先级不变，「在 Ghostty 中打开」和「Resume with…」仍为显式选择。
 - **Herdr 终端支持在 Ghostty 中附着**：`agentResume.herdrResumeDisplay` 新增 `ghostty` 选项（通过 `hc attach` 附着到 herdr-core 终端）；设为 `auto` 时若 `resumeTerminal` 为 `ghostty` 也会走 Ghostty，覆盖 Herdr 恢复会话、默认 Herdr 新建会话和 Handoff 启动。
+- **设置页终端分区合并与 Ghostty 默认启动模式**：「Herdr 与 Ghostty」从「高级」移到「通用」并并入「终端」分区，标题改为「终端、Ghostty 与 Herdr」；Ghostty 启动模式默认值改为 `executeCommand`；修复选中高级分区时「高级」分组展开后无法折叠的问题。
 
 ### [2.40.9]
 
@@ -1013,8 +1017,12 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### Changed
+
+- **`install:local` now installs into VSCodium**: the local install script always uses `--editors=codium --require-all`, fails when the `codium` CLI is missing, and falls back to `/Applications/VSCodium.app`; Antigravity IDE remains available via `install:local-antigravity`.
 - **Ghostty as the default resume terminal**: new `agentResume.resumeTerminal` setting (`vscode` by default, or `ghostty`). Clicking a session, Resume Session, resume buttons in search/preview, and Open Folder and Resume use it when they reach the terminal path; Claude/Codex panel and Herdr auto-resume precedence is unchanged, and Open in Ghostty / Resume with… remain explicit choices.
 - **Herdr terminals can attach in Ghostty**: `agentResume.herdrResumeDisplay` gains a `ghostty` option (attaches to herdr-core terminals via `hc attach`); with `auto`, setting `resumeTerminal` to `ghostty` also uses Ghostty for Herdr resume, default Herdr new sessions, and handoff launches.
+- **Terminal settings merge and Ghostty launch mode default**: Herdr & Ghostty moves from Advanced to General and merges into the Terminal section as Terminal, Ghostty & Herdr; the Ghostty Launch Mode default is now `executeCommand`; and the Advanced group can now collapse even when an Advanced section is selected.
 
 ### [2.40.9]
 

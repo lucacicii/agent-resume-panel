@@ -331,14 +331,7 @@ export function getSettingSections(): SettingSection[] {
           description: t("settings.fieldEnableVsCodeTerminalImagesHintDescription"),
           type: "boolean",
           default: true
-        }
-      ]
-    },
-    {
-      id: "terminalAdvanced",
-      title: t("settings.sectionTerminalAdvancedTitle"),
-      tier: "advanced",
-      fields: [
+        },
         {
           key: "ghosttyExecutable",
           label: t("settings.fieldGhosttyExecutableLabel"),
@@ -351,7 +344,7 @@ export function getSettingSections(): SettingSection[] {
           label: t("settings.fieldGhosttyLaunchModeLabel"),
           description: t("settings.fieldGhosttyLaunchModeDescription"),
           type: "enum",
-          default: "pasteCommand",
+          default: "executeCommand",
           enum: ["pasteCommand", "copyCommand", "executeCommand"],
           enumLabels: {
             pasteCommand: t("settings.enum.ghosttyLaunchModePasteCommand"),

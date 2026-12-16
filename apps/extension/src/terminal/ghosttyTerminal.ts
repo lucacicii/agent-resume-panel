@@ -32,7 +32,7 @@ export async function openHerdrInGhostty(address: string, cwd?: string): Promise
 async function launchGhosttyCommand(command: string, cwd: string): Promise<boolean> {
   const config = vscode.workspace.getConfiguration("agentResume");
   const ghosttyExecutable = config.get<string>("ghosttyExecutable", "Ghostty");
-  const launchMode = config.get<string>("ghosttyLaunchMode", "pasteCommand");
+  const launchMode = config.get<string>("ghosttyLaunchMode", "executeCommand");
   const autoPasteDelayMs = config.get<number>("ghosttyAutoPasteDelayMs", 900);
   const shell = process.env.SHELL || "/bin/zsh";
 
