@@ -145,7 +145,16 @@ function buildMultiTabWebviewHtml(
       reconnect: t("webview.herdrTerminal.reconnect"),
       connecting: t("webview.herdrTerminal.connecting"),
       detached: t("webview.herdrTerminal.detached"),
-      emptyHint: t("webview.terminalPanel.emptyHint")
+      emptyHint: t("webview.terminalPanel.emptyHint"),
+      find: t("webview.terminalPanel.find"),
+      findTooltip: t("webview.terminalPanel.findTooltip"),
+      searchPlaceholder: t("webview.terminalPanel.searchPlaceholder"),
+      searchClear: t("webview.terminalPanel.searchClear"),
+      copy: t("webview.terminalPanel.copy"),
+      paste: t("webview.terminalPanel.paste"),
+      mouseHint: t("webview.terminalPanel.mouseHint"),
+      mouseMenuHint: t("webview.terminalPanel.mouseMenuHint"),
+      mouseHintDismiss: t("webview.terminalPanel.mouseHintDismiss")
     }
   }).replace(/</g, "\\u003c");
 
@@ -172,6 +181,7 @@ function buildMultiTabWebviewHtml(
     <div id="tabs" class="tabs" role="tablist"></div>
     <div class="tabbar-actions">
       <span id="backend-badge" class="backend-badge"></span>
+      <button id="btn-find" type="button" disabled title="${t("webview.terminalPanel.findTooltip")}" aria-label="${t("webview.terminalPanel.find")}">${t("webview.terminalPanel.find")}</button>
       <button id="btn-reconnect" type="button" hidden>${t("webview.herdrTerminal.reconnect")}</button>
       <button id="btn-native" type="button">${t("webview.herdrTerminal.switchToNative")}</button>
     </div>

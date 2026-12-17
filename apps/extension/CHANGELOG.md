@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **GPU Webview 终端右键菜单与查找入口**：终端右键菜单提供复制、粘贴、查找；标签栏新增查找按钮（`Cmd/Ctrl+F` 同样可用），并支持本地化查找栏。终端应用开启鼠标上报时底部提示可用 `Shift` 拖拽选择文本、右键打开菜单，可关闭。
+
 ### [2.41.1]
 
 #### 修复
@@ -1040,6 +1044,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **Context menu and find entry in the GPU Webview terminal**: right-click menu with Copy, Paste, and Find; tab bar Find button (also `Cmd/Ctrl+F`) with a localized find bar. When a terminal app enables mouse reporting, a dismissible hint explains Shift-drag text selection and the right-click menu.
 
 ### [2.41.1]
 

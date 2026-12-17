@@ -10,6 +10,17 @@ const emptyStateEl = document.getElementById("empty-state");
 const backendBadgeEl = document.getElementById("backend-badge");
 const reconnectBtn = document.getElementById("btn-reconnect");
 const nativeBtn = document.getElementById("btn-native");
+const findBtn = document.getElementById("btn-find");
+const uiText = bootstrap.strings || {};
+const isMacPlatform = navigator.platform.toUpperCase().includes("MAC");
+
+function primaryShortcut(key) {
+  return isMacPlatform ? `Cmd+${key}` : `Ctrl+${key}`;
+}
+
+function copyPasteShortcut(key) {
+  return isMacPlatform ? `Cmd+${key}` : `Ctrl+Shift+${key}`;
+}
 
 let resttyModule = null;
 let activeTabId = null;
@@ -27,6 +38,10 @@ let maxScrollbackBytes =
 
 /** @type {Map<string, any>} */
 const tabs = new Map();
+
+let contextMenuEl = null;
+let mouseHintEl = null;
+let mouseHintDismissed = false;
 
 function effectiveFontSize() {
   return Math.max(10, Math.min(48, Math.round(baseFontSize + fontSizeOffset)));
@@ -202,6 +217,10 @@ function updateChrome() {
   if (reconnectBtn) {
     reconnectBtn.hidden = !active || !active.detached;
   }
+  if (findBtn) {
+    findBtn.disabled = !active || !active.restty;
+  }
+  updateMouseHint();
   persistHerdrTabsState();
 }
 
@@ -351,7 +370,11 @@ async function mountTabRestty(record) {
         createInitialPane: { focus: record.tabId === activeTabId },
         shortcuts: false,
         defaultContextMenu: false,
-        searchUi: true
+        searchUi: {
+          enabled: true,
+          placeholder: uiText.searchPlaceholder || "Find in scrollback",
+          clearButtonText: uiText.searchClear || "Clear"
+        }
       },
       terminal: {
         renderer: currentRenderer,
@@ -476,6 +499,133 @@ function removeTab(tabId, nextActiveTabId) {
   record.stageEl?.remove();
   tabs.delete(tabId);
   setActiveTab(nextActiveTabId ?? (tabs.keys().next().value || null), false);
+}
+
+function closeContextMenu() {
+  if (contextMenuEl) {
+    contextMenuEl.remove();
+    contextMenuEl = null;
+  }
+}
+
+function openContextMenu(clientX, clientY, record) {
+  const instance = record?.restty;
+  if (!instance) {
+    return;
+  }
+  closeContextMenu();
+
+  const menu = document.createElement("div");
+  menu.className = "terminal-context-menu";
+  menu.setAttribute("role", "menu");
+  menu.addEventListener("contextmenu", (event) => event.preventDefault());
+
+  const addItem = (label, shortcut, action) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "terminal-context-menu-item";
+    item.setAttribute("role", "menuitem");
+    const labelEl = document.createElement("span");
+    labelEl.textContent = label;
+    item.append(labelEl);
+    if (shortcut) {
+      const shortcutEl = document.createElement("span");
+      shortcutEl.className = "terminal-context-menu-shortcut";
+      shortcutEl.textContent = shortcut;
+      item.append(shortcutEl);
+    }
+    item.addEventListener("click", () => {
+      closeContextMenu();
+      action();
+    });
+    menu.append(item);
+  };
+
+  const addSeparator = () => {
+    const separator = document.createElement("div");
+    separator.className = "terminal-context-menu-separator";
+    separator.setAttribute("role", "separator");
+    menu.append(separator);
+  };
+
+  addItem(uiText.copy || "Copy", copyPasteShortcut("C"), () => {
+    void instance.copySelectionToClipboard?.();
+    instance.focus?.();
+  });
+  addItem(uiText.paste || "Paste", copyPasteShortcut("V"), () => {
+    void instance.pasteFromClipboard?.();
+    instance.focus?.();
+  });
+  addSeparator();
+  addItem(uiText.find || "Find", primaryShortcut("F"), () => {
+    instance.openSearch?.({ selectAll: true });
+  });
+
+  let mouseActive = false;
+  try {
+    mouseActive = Boolean(instance.getMouseStatus?.()?.active);
+  } catch {
+    mouseActive = false;
+  }
+  if (mouseActive) {
+    addSeparator();
+    const hint = document.createElement("div");
+    hint.className = "terminal-context-menu-hint";
+    hint.textContent = uiText.mouseMenuHint || "Hold Shift while dragging to select text";
+    menu.append(hint);
+  }
+
+  document.body.append(menu);
+  const rect = menu.getBoundingClientRect();
+  const x = Math.max(6, Math.min(clientX, window.innerWidth - rect.width - 6));
+  const y = Math.max(6, Math.min(clientY, window.innerHeight - rect.height - 6));
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+  contextMenuEl = menu;
+}
+
+function updateMouseHint() {
+  const active = activeTabId ? tabs.get(activeTabId) : null;
+  let mouseActive = false;
+  if (active?.restty) {
+    try {
+      mouseActive = Boolean(active.restty.getMouseStatus?.()?.active);
+    } catch {
+      mouseActive = false;
+    }
+  }
+  if (mouseHintDismissed || !mouseActive) {
+    if (mouseHintEl) {
+      mouseHintEl.hidden = true;
+    }
+    return;
+  }
+  if (!mouseHintEl && stageEl) {
+    const hint = document.createElement("div");
+    hint.className = "terminal-mouse-hint";
+    const text = document.createElement("span");
+    text.className = "terminal-mouse-hint-text";
+    text.textContent =
+      uiText.mouseHint || "Terminal is capturing mouse input. Hold Shift while dragging to select text.";
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "terminal-mouse-hint-close";
+    close.textContent = "×";
+    close.title = uiText.mouseHintDismiss || "Dismiss";
+    close.setAttribute("aria-label", uiText.mouseHintDismiss || "Dismiss");
+    close.addEventListener("click", () => {
+      mouseHintDismissed = true;
+      updateMouseHint();
+      const rec = activeTabId ? tabs.get(activeTabId) : null;
+      rec?.restty?.focus?.();
+    });
+    hint.append(text, close);
+    mouseHintEl = hint;
+    stageEl.append(hint);
+  }
+  if (mouseHintEl) {
+    mouseHintEl.hidden = false;
+  }
 }
 
 window.addEventListener("message", (event) => {
@@ -614,8 +764,7 @@ window.addEventListener(
     if (!active?.restty) {
       return;
     }
-    const isMac = navigator.platform.toUpperCase().includes("MAC");
-    const mod = isMac ? event.metaKey : event.ctrlKey;
+    const mod = isMacPlatform ? event.metaKey : event.ctrlKey;
     if (!mod || event.altKey) {
       return;
     }
@@ -624,7 +773,7 @@ window.addEventListener(
     if (key === "f" && !event.shiftKey) {
       event.preventDefault();
       event.stopPropagation();
-      active.restty.openSearch?.();
+      active.restty.openSearch?.({ selectAll: true });
       return;
     }
 
@@ -649,7 +798,9 @@ window.addEventListener(
       return;
     }
 
-    const isCopyOrPasteMod = isMac ? event.metaKey && !event.shiftKey : event.ctrlKey && event.shiftKey;
+    const isCopyOrPasteMod = isMacPlatform
+      ? event.metaKey && !event.shiftKey
+      : event.ctrlKey && event.shiftKey;
     if (!isCopyOrPasteMod) {
       return;
     }
@@ -679,5 +830,69 @@ nativeBtn?.addEventListener("click", () => {
     vscode.postMessage({ type: "switchToNative", tabId: activeTabId });
   }
 });
+
+if (findBtn) {
+  const base = uiText.findTooltip || "Find in terminal";
+  findBtn.title = `${base} (${primaryShortcut("F")})`;
+}
+
+findBtn?.addEventListener("click", () => {
+  const active = activeTabId ? tabs.get(activeTabId) : null;
+  active?.restty?.openSearch?.({ selectAll: true });
+});
+
+stageEl?.addEventListener(
+  "contextmenu",
+  (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) {
+      return;
+    }
+    const editable = target.closest("input, textarea, select, [contenteditable='true'], .restty-pane-search");
+    if (editable && !editable.matches(".pane-ime-input, .restty-pane-ime-input")) {
+      return;
+    }
+    if (!target.closest(".tab-stage.active")) {
+      return;
+    }
+    const active = activeTabId ? tabs.get(activeTabId) : null;
+    if (!active?.restty) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    openContextMenu(event.clientX, event.clientY, active);
+  },
+  true
+);
+
+document.addEventListener(
+  "pointerdown",
+  (event) => {
+    if (contextMenuEl && event.target instanceof Node && !contextMenuEl.contains(event.target)) {
+      closeContextMenu();
+    }
+  },
+  true
+);
+
+document.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key === "Escape" && contextMenuEl) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeContextMenu();
+      const active = activeTabId ? tabs.get(activeTabId) : null;
+      active?.restty?.focus?.();
+    }
+  },
+  true
+);
+
+window.addEventListener("resize", closeContextMenu);
+window.addEventListener("blur", closeContextMenu);
+
+setInterval(updateMouseHint, 1000);
 
 vscode.postMessage({ type: "viewReady" });
