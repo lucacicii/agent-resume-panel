@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.43.1]
+
 #### 变更
 
 - **设置文本按 Herdr Core Bridge 风格整改**：设置页枚举标签由原始值（如 `pasteCommand`、`allowAll`）改为自明文案，多项说明补齐生效时机、默认值与取值范围；修正与实现不一致的表述（`catalog.stalePolicy` 的 purge 语义、后台自动重命名的时间窗、`handoff.maxBriefTokens` 默认值 2500→4000）；`uiLanguage` / `llm.outputLanguage` 枚举收敛为实际支持的 auto/en/zh-cn/ja；设置页页脚新增「在 VS Code 设置中打开」入口并注明设置保存位置；为通用、数据路径、会话筛选、恢复行为、终端分区补齐分区说明。
@@ -1060,6 +1062,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.43.1]
 
 #### Changed
 
