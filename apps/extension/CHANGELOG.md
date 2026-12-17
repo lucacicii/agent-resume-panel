@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.43.0]
+
 #### 新增
 
 - **向 Herdr Core Bridge 开放内置终端宿主**：扩展 API 新增 `windowHost`，提供 `canHostHerdrTerminal`、`openHerdrTerminalBuiltIn`、`focusHerdrTerminal`、`hasHerdrTerminal`、`getActiveHerdrTerminal`、`getOpenHerdrTerminals`、`prefillHerdrTerminal`、`restoreHerdrTerminals`、`closeHerdrTerminal` 以及窗口状态/输入事件，让内置 GPU Webview（编辑器/底部面板）与原生终端统一承接 Herdr Core Bridge 的终端打开、聚焦、预填与恢复。
@@ -1054,6 +1056,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.43.0]
 
 #### Added
 
