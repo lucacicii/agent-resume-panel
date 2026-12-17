@@ -10,6 +10,14 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **向 Herdr Core Bridge 开放内置终端宿主**：扩展 API 新增 `windowHost`，提供 `canHostHerdrTerminal`、`openHerdrTerminalBuiltIn`、`focusHerdrTerminal`、`hasHerdrTerminal`、`getActiveHerdrTerminal`、`getOpenHerdrTerminals`、`prefillHerdrTerminal`、`restoreHerdrTerminals`、`closeHerdrTerminal` 以及窗口状态/输入事件，让内置 GPU Webview（编辑器/底部面板）与原生终端统一承接 Herdr Core Bridge 的终端打开、聚焦、预填与恢复。
+
+#### 修复
+
+- **内置终端窗口状态与预填**：按真实聚焦上报 Webview/原生 active 状态；原生预填在 PTY 未附着时排队，避免抢占焦点；底部面板尚未创建时保留 `preserveFocus`；同一终端不会在多个内置宿主间重复打开。
+
 ### [2.42.0]
 
 #### 新增
@@ -1046,6 +1054,14 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **Built-in terminal host API for Herdr Core Bridge**: the extension API now exposes `windowHost` with `canHostHerdrTerminal`, `openHerdrTerminalBuiltIn`, `focusHerdrTerminal`, `hasHerdrTerminal`, `getActiveHerdrTerminal`, `getOpenHerdrTerminals`, `prefillHerdrTerminal`, `restoreHerdrTerminals`, `closeHerdrTerminal`, plus window-state and terminal-input events, letting the built-in GPU Webview (editor/panel) and native terminals host Herdr Core Bridge terminal open, focus, prefill and restore flows.
+
+#### Fixed
+
+- **Built-in terminal window state and prefill**: Webview/native active state now follows real focus; native prefill queues until the PTY attaches instead of stealing focus; `preserveFocus` is honored while the bottom panel is not yet created; and the same terminal can no longer open in multiple built-in hosts.
 
 ### [2.42.0]
 

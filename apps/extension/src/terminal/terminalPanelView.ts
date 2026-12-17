@@ -5,6 +5,11 @@ import type { HcAttachStream } from "../herdr/hcClient";
 import type { HerdrSessionTracker } from "../herdr/herdrSessionTracker";
 import { t } from "../i18n";
 import {
+  onDidInputHerdrTerminalEmitter,
+  refreshHerdrWindowState,
+  registerHerdrWindowStateProvider
+} from "./herdrWindowEvents";
+import {
   BracketedPasteTracker,
   formatTerminalPaste,
   type KittyMediaRewriteState,
@@ -113,10 +118,12 @@ interface MultiTabSurfaceAdapter {
   readonly persistHerdrState: boolean;
   readonly closeContainerOnLastTab: boolean;
   readonly defaultRows: number;
-  ensureSurfaceVisible(): void;
+  ensureSurfaceVisible(preserveFocus?: boolean): void;
   isSurfaceVisible(): boolean;
   onLastTabClosed?(): void;
   onHerdrTabsChanged?(tabs: Array<{ address: string; title: string }>): void;
+  onHerdrInput?(address: string, data: string): void;
+  onHerdrActiveChanged?(address: string | undefined): void;
 }
 
 function buildMultiTabWebviewHtml(
@@ -201,6 +208,7 @@ class MultiTabWebviewTerminalHost {
   private webview: vscode.Webview | undefined;
   private webviewMessageDisposable: vscode.Disposable | undefined;
   private viewReady = false;
+  private webviewFocused = false;
   protected extensionUri: vscode.Uri | undefined;
   protected tracker: HerdrSessionTracker | undefined;
   private trackerListener: vscode.Disposable | undefined;
@@ -276,6 +284,7 @@ class MultiTabWebviewTerminalHost {
     this.webviewMessageDisposable?.dispose();
     this.webview = webview;
     this.viewReady = false;
+    this.webviewFocused = false;
 
     const config = readWebviewTerminalConfig();
     const fonts = resolveLocalTerminalFonts(config.fontFamily);
@@ -312,6 +321,7 @@ class MultiTabWebviewTerminalHost {
     this.webviewMessageDisposable = undefined;
     this.webview = undefined;
     this.viewReady = false;
+    this.webviewFocused = false;
     if (closeAllSessions) {
       for (const session of this.sessions.values()) {
         session.seq += 1;
@@ -319,6 +329,7 @@ class MultiTabWebviewTerminalHost {
       }
       this.sessions.clear();
       this.activeTabId = undefined;
+      this.notifyHerdrStateChanged();
       return;
     }
     // Bottom panel WebviewView disposed: tear down & drop local PTYs so they cannot leak or
@@ -336,35 +347,74 @@ class MultiTabWebviewTerminalHost {
     if (!this.activeTabId && this.sessions.size > 0) {
       this.activeTabId = this.sessions.keys().next().value;
     }
+    this.notifyHerdrStateChanged();
   }
 
   hasHerdr(address: string): boolean {
     return this.sessions.has(this.herdrTabId(address));
   }
 
-  revealHerdr(address: string): boolean {
+  revealHerdr(address: string, preserveFocus = false): boolean {
     const tabId = this.herdrTabId(address);
     if (!this.sessions.has(tabId)) {
       return false;
     }
     this.activateTab(tabId);
-    this.surface.ensureSurfaceVisible();
+    this.surface.ensureSurfaceVisible(preserveFocus);
     return true;
   }
 
-  async sendHerdrInput(address: string, text: string): Promise<boolean> {
+  closeHerdr(address: string): boolean {
+    const tabId = this.herdrTabId(address);
+    if (!this.sessions.has(tabId)) {
+      return false;
+    }
+    this.closeSession(tabId, false);
+    return true;
+  }
+
+  getOpenHerdrAddresses(): string[] {
+    const addresses: string[] = [];
+    for (const session of this.sessions.values()) {
+      if (session.kind === "herdr") {
+        addresses.push(session.address);
+      }
+    }
+    return addresses;
+  }
+
+  getActiveHerdrAddress(): string | undefined {
+    if (!this.webviewFocused || !this.surface.isSurfaceVisible()) {
+      return undefined;
+    }
+    const session = this.activeTabId ? this.sessions.get(this.activeTabId) : undefined;
+    return session && session.kind === "herdr" ? session.address : undefined;
+  }
+
+  async sendHerdrInput(address: string, text: string, preserveFocus = false): Promise<boolean> {
     const session = this.sessions.get(this.herdrTabId(address));
     if (!session || session.kind !== "herdr" || !text) {
       return false;
     }
-    this.activateTab(session.tabId);
-    this.surface.ensureSurfaceVisible();
+    if (!preserveFocus) {
+      this.activateTab(session.tabId);
+      this.surface.ensureSurfaceVisible(false);
+    }
     if (session.stream && session.connectionState === "connected" && !session.prefillTimer) {
       session.stream.writeData(formatTerminalPaste(text, session.bracketedPaste.enabled));
       return true;
     }
     if (session.connectionState === "connecting" || session.prefillTimer) {
       session.pendingPrefill.push(text);
+      return true;
+    }
+    if (session.connectionState === "detached") {
+      const tracker = this.tracker ?? session.tracker;
+      if (!tracker || !tracker.isDaemonAvailable()) {
+        return false;
+      }
+      session.pendingPrefill.push(text);
+      void this.attachHerdrSession(session);
       return true;
     }
     return false;
@@ -376,14 +426,15 @@ class MultiTabWebviewTerminalHost {
     title: string,
     onFallbackToNative: () => void,
     activate = true,
-    revealSurface = true
+    revealSurface = true,
+    preserveFocus = false
   ): void {
     const tabId = this.herdrTabId(address);
     if (this.sessions.has(tabId)) {
       if (activate) {
         this.activateTab(tabId);
         if (revealSurface) {
-          this.surface.ensureSurfaceVisible();
+          this.surface.ensureSurfaceVisible(preserveFocus);
         }
       }
       return;
@@ -411,8 +462,9 @@ class MultiTabWebviewTerminalHost {
     this.notifyHerdrTabsChanged();
     this.notifyWebviewTabOpened(session, activate);
     if (activate && revealSurface) {
-      this.surface.ensureSurfaceVisible();
+      this.surface.ensureSurfaceVisible(preserveFocus);
     }
+    this.notifyHerdrStateChanged();
   }
 
   openLocal(options: OpenLocalWebviewTerminalOptions): void {
@@ -473,10 +525,10 @@ class MultiTabWebviewTerminalHost {
   }
 
   syncHerdrFocus(): void {
-    const visible = this.surface.isSurfaceVisible();
+    const focused = this.webviewFocused && this.surface.isSurfaceVisible();
     for (const session of this.sessions.values()) {
       if (session.kind === "herdr") {
-        session.stream?.focus(visible && session.tabId === this.activeTabId);
+        session.stream?.focus(focused && session.tabId === this.activeTabId);
       }
     }
   }
@@ -508,6 +560,11 @@ class MultiTabWebviewTerminalHost {
       void this.webview.postMessage({ type: "activateTab", tabId });
     }
     this.syncHerdrFocus();
+    this.notifyHerdrStateChanged();
+  }
+
+  private notifyHerdrStateChanged(): void {
+    this.surface.onHerdrActiveChanged?.(this.getActiveHerdrAddress());
   }
 
   private notifyHerdrTabsChanged(): void {
@@ -554,7 +611,20 @@ class MultiTabWebviewTerminalHost {
         if (typeof msg.tabId === "string" && this.sessions.has(msg.tabId)) {
           this.activeTabId = msg.tabId;
           this.syncHerdrFocus();
+          this.notifyHerdrStateChanged();
         }
+        return;
+      }
+      case "surfaceFocus": {
+        this.webviewFocused = true;
+        this.syncHerdrFocus();
+        this.notifyHerdrStateChanged();
+        return;
+      }
+      case "surfaceBlur": {
+        this.webviewFocused = false;
+        this.syncHerdrFocus();
+        this.notifyHerdrStateChanged();
         return;
       }
       case "closeTab": {
@@ -606,6 +676,7 @@ class MultiTabWebviewTerminalHost {
         }
         if (session.kind === "herdr") {
           session.stream?.writeData(msg.data);
+          this.surface.onHerdrInput?.(session.address, msg.data);
         } else {
           session.pty?.write(msg.data);
         }
@@ -686,6 +757,7 @@ class MultiTabWebviewTerminalHost {
         nextActiveTabId: this.activeTabId ?? null
       });
     }
+    this.notifyHerdrStateChanged();
     if (this.sessions.size === 0 && this.surface.closeContainerOnLastTab) {
       this.surface.onLastTabClosed?.();
     }
@@ -706,6 +778,7 @@ class MultiTabWebviewTerminalHost {
       }
       session.stream?.close();
       session.stream = undefined;
+      session.connectionState = "detached";
       session.decoder = undefined;
     } else {
       if (session.commandTimer) {
@@ -765,7 +838,6 @@ class MultiTabWebviewTerminalHost {
       }
       if (!ready.available) {
         session.connectionState = "detached";
-        session.pendingPrefill.length = 0;
         session.waitingForDaemon = true;
         void this.webview?.postMessage({
           type: "detached",
@@ -807,7 +879,9 @@ class MultiTabWebviewTerminalHost {
       // Re-apply dims that changed while attach was in flight.
       attached.resize(session.dims.cols, session.dims.rows);
       session.connectionState = "connected";
-      attached.focus(this.surface.isSurfaceVisible() && this.activeTabId === session.tabId);
+      attached.focus(
+        this.webviewFocused && this.surface.isSurfaceVisible() && this.activeTabId === session.tabId
+      );
       void this.webview?.postMessage({ type: "connected", tabId: session.tabId });
 
       const flushPendingPrefill = (): void => {
@@ -869,7 +943,6 @@ class MultiTabWebviewTerminalHost {
         }
         session.stream = undefined;
         session.connectionState = "detached";
-        session.pendingPrefill.length = 0;
         const tail = decoder.decode();
         chunkQueue = chunkQueue
           .then(() => {
@@ -901,7 +974,6 @@ class MultiTabWebviewTerminalHost {
         return;
       }
       session.connectionState = "detached";
-      session.pendingPrefill.length = 0;
       const msg = err instanceof Error ? err.message : String(err);
       void this.webview?.postMessage({
         type: "detached",
@@ -1061,6 +1133,7 @@ export class TerminalPanelViewProvider implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
   private workspaceState: vscode.Memento | undefined;
   private isDisposing = false;
+  private pendingPreserveFocusReveal = false;
   private readonly host: MultiTabWebviewTerminalHost;
 
   constructor() {
@@ -1068,9 +1141,13 @@ export class TerminalPanelViewProvider implements vscode.WebviewViewProvider {
       persistHerdrState: false,
       closeContainerOnLastTab: false,
       defaultRows: 24,
-      ensureSurfaceVisible: () => {
+      ensureSurfaceVisible: (preserveFocus) => {
         if (this.view) {
-          this.view.show(false);
+          this.view.show(preserveFocus === true);
+          return;
+        }
+        if (preserveFocus === true) {
+          this.pendingPreserveFocusReveal = true;
           return;
         }
         void vscode.commands.executeCommand(`${TERMINAL_PANEL_VIEW_ID}.focus`);
@@ -1080,8 +1157,18 @@ export class TerminalPanelViewProvider implements vscode.WebviewViewProvider {
         if (this.workspaceState && !this.isDisposing) {
           void this.workspaceState.update(PERSISTED_PANEL_HERDR_TABS_KEY, tabs);
         }
+      },
+      onHerdrInput: (address, data) => {
+        onDidInputHerdrTerminalEmitter.fire({ address, data });
+      },
+      onHerdrActiveChanged: () => {
+        refreshHerdrWindowState();
       }
     });
+    registerHerdrWindowStateProvider(1, () => ({
+      open: this.host.getOpenHerdrAddresses(),
+      active: this.host.getActiveHerdrAddress()
+    }));
   }
 
   setWorkspaceState(state: vscode.Memento | undefined): void {
@@ -1137,13 +1224,20 @@ export class TerminalPanelViewProvider implements vscode.WebviewViewProvider {
   resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.view = webviewView;
     this.host.attachWebview(webviewView.webview);
+    refreshHerdrWindowState();
+    if (this.pendingPreserveFocusReveal) {
+      this.pendingPreserveFocusReveal = false;
+      webviewView.show(true);
+    }
     webviewView.onDidChangeVisibility(() => {
       this.host.syncHerdrFocus();
+      refreshHerdrWindowState();
     });
     webviewView.onDidDispose(() => {
       if (this.view === webviewView) {
         this.view = undefined;
         this.host.detachWebview(false);
+        refreshHerdrWindowState();
       }
     });
   }
@@ -1152,21 +1246,36 @@ export class TerminalPanelViewProvider implements vscode.WebviewViewProvider {
     return this.host.hasHerdr(address);
   }
 
-  revealHerdr(address: string): boolean {
-    return this.host.revealHerdr(address);
+  revealHerdr(address: string, preserveFocus = false): boolean {
+    return this.host.revealHerdr(address, preserveFocus);
   }
 
-  sendHerdrInput(address: string, text: string): Promise<boolean> {
-    return this.host.sendHerdrInput(address, text);
+  closeHerdr(address: string): boolean {
+    return this.host.closeHerdr(address);
+  }
+
+  sendHerdrInput(address: string, text: string, preserveFocus = false): Promise<boolean> {
+    return this.host.sendHerdrInput(address, text, preserveFocus);
   }
 
   openHerdr(
     tracker: HerdrSessionTracker,
     address: string,
     title: string,
-    onFallbackToNative: () => void
+    onFallbackToNative: () => void,
+    activate = true,
+    revealSurface = true,
+    preserveFocus = false
   ): void {
-    this.host.openHerdr(tracker, address, title, onFallbackToNative);
+    this.host.openHerdr(
+      tracker,
+      address,
+      title,
+      onFallbackToNative,
+      activate,
+      revealSurface,
+      preserveFocus
+    );
   }
 
   openLocal(options: OpenLocalWebviewTerminalOptions): void {
@@ -1195,20 +1304,34 @@ export class EditorWebviewTerminalHost {
       persistHerdrState: true,
       closeContainerOnLastTab: true,
       defaultRows: 36,
-      ensureSurfaceVisible: () => {
+      ensureSurfaceVisible: (preserveFocus) => {
         if (this.panel) {
-          this.panel.reveal(undefined, false);
+          this.panel.reveal(undefined, preserveFocus === true);
           return;
         }
-        this.createPanel({ viewColumn: vscode.ViewColumn.Beside, preserveFocus: false });
+        this.createPanel({
+          viewColumn: vscode.ViewColumn.Beside,
+          preserveFocus: preserveFocus === true
+        });
       },
       isSurfaceVisible: () => Boolean(this.panel?.visible && this.panel?.active),
       onLastTabClosed: () => {
         const panel = this.panel;
         this.panel = undefined;
         panel?.dispose();
+        refreshHerdrWindowState();
+      },
+      onHerdrInput: (address, data) => {
+        onDidInputHerdrTerminalEmitter.fire({ address, data });
+      },
+      onHerdrActiveChanged: () => {
+        refreshHerdrWindowState();
       }
     });
+    registerHerdrWindowStateProvider(0, () => ({
+      open: this.host.getOpenHerdrAddresses(),
+      active: this.host.getActiveHerdrAddress()
+    }));
   }
 
   setExtensionContext(context: vscode.ExtensionContext | undefined): void {
@@ -1225,25 +1348,40 @@ export class EditorWebviewTerminalHost {
     return this.host.hasHerdr(address);
   }
 
-  revealHerdr(address: string): boolean {
-    return this.host.revealHerdr(address);
+  revealHerdr(address: string, preserveFocus = false): boolean {
+    return this.host.revealHerdr(address, preserveFocus);
   }
 
-  sendHerdrInput(address: string, text: string): Promise<boolean> {
-    return this.host.sendHerdrInput(address, text);
+  closeHerdr(address: string): boolean {
+    return this.host.closeHerdr(address);
+  }
+
+  sendHerdrInput(address: string, text: string, preserveFocus = false): Promise<boolean> {
+    return this.host.sendHerdrInput(address, text, preserveFocus);
   }
 
   openHerdr(
     tracker: HerdrSessionTracker,
     address: string,
     title: string,
-    onFallbackToNative: () => void
+    onFallbackToNative: () => void,
+    activate = true,
+    revealSurface = true,
+    preserveFocus = false
   ): void {
     if (!this.extensionUri) {
       onFallbackToNative();
       return;
     }
-    this.host.openHerdr(tracker, address, title, onFallbackToNative);
+    this.host.openHerdr(
+      tracker,
+      address,
+      title,
+      onFallbackToNative,
+      activate,
+      revealSurface,
+      preserveFocus
+    );
   }
 
   openLocal(options: OpenLocalWebviewTerminalOptions): void {
@@ -1348,14 +1486,18 @@ export class EditorWebviewTerminalHost {
     this.panel = panel;
     this.host.attachWebview(panel.webview, fonts.resourceRoots);
 
+    refreshHerdrWindowState();
+
     panel.onDidChangeViewState(() => {
       this.host.syncHerdrFocus();
+      refreshHerdrWindowState();
     });
 
     panel.onDidDispose(() => {
       if (this.panel === panel) {
         this.panel = undefined;
         this.host.detachWebview(true);
+        refreshHerdrWindowState();
       }
     });
   }

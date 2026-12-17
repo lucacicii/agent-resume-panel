@@ -892,7 +892,16 @@ document.addEventListener(
 
 window.addEventListener("resize", closeContextMenu);
 window.addEventListener("blur", closeContextMenu);
+window.addEventListener("focus", () => {
+  vscode.postMessage({ type: "surfaceFocus" });
+});
+window.addEventListener("blur", () => {
+  vscode.postMessage({ type: "surfaceBlur" });
+});
 
 setInterval(updateMouseHint, 1000);
 
 vscode.postMessage({ type: "viewReady" });
+if (document.hasFocus()) {
+  vscode.postMessage({ type: "surfaceFocus" });
+}

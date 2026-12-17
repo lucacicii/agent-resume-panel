@@ -16,7 +16,7 @@ export interface HerdrTerminalHost {
   open(tracker: HerdrSessionTracker, address: string, title: string): void;
   reveal(address: string): boolean;
   has(address: string): boolean;
-  sendInput(address: string, text: string): Promise<boolean>;
+  sendInput(address: string, text: string, preserveFocus?: boolean): Promise<boolean>;
   disposeAll(): void;
 }
 

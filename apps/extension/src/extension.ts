@@ -67,13 +67,22 @@ import { SessionStatusService } from "./status/sessionStatusService";
 import { StatusBarMonitor } from "./status/statusBarMonitor";
 import type { ActiveSessionEntry } from "./status/types";
 import {
+  canHostBuiltInHerdrTerminal,
+  closeBuiltInHerdrTerminal,
   disposeBuiltInHerdrTerminals,
+  focusBuiltInHerdrTerminal,
+  getActiveBuiltInHerdrTerminal,
   getHerdrSessionTracker,
+  getOpenBuiltInHerdrTerminals,
+  hasBuiltInHerdrTerminal,
   HERDR_WEBVIEW_VIEW_TYPE,
   linkHerdrTerminal,
   linkSessionToTerminalByAddress,
+  openBuiltInHerdrTerminal,
   openHerdrResume,
+  prefillBuiltInHerdrTerminal,
   restoreBuiltInHerdrTerminals,
+  restoreBuiltInHerdrTerminalsForHost,
   restoreHerdrWebviewTerminalPanel,
   revealHerdrTerminal,
   revealHerdrTerminalByAddress,
@@ -83,6 +92,10 @@ import {
   unlinkHerdrTerminal,
   unlinkSessionFromTerminalByAddress
 } from "./terminal/herdrTerminal";
+import {
+  onDidChangeHerdrWindowsEmitter,
+  onDidInputHerdrTerminalEmitter
+} from "./terminal/herdrWindowEvents";
 
 import type { HerdrLinkOutcome, HerdrUnlinkOutcome } from "./terminal/herdrTerminal";
 import { consumePendingResumeForWorkspace, storePendingResume } from "./terminal/pendingResume";
@@ -273,9 +286,53 @@ export interface AgentResumeTerminalQuery {
   updatedNearMs?: number;
 }
 
+export interface AgentResumeHerdrWindowState {
+  open: string[];
+  active?: string;
+}
+
+export interface AgentResumeHerdrTerminalInput {
+  address: string;
+  data: string;
+}
+
+export interface AgentResumeBuiltInHerdrOpenOptions {
+  mode?: "native" | "webview";
+  location?: "panel" | "editorBeside";
+  title?: string;
+  preserveFocus?: boolean;
+}
+
+export type AgentResumeBuiltInHerdrOpenResult =
+  | { status: "opened"; hostKind: "native" | "webview" }
+  | { status: "focused"; hostKind: "native" | "webview" }
+  | { status: "unhandled"; reason: string };
+
+export interface AgentResumeBuiltInWindowHostApi {
+  readonly version: 1;
+  readonly onDidChangeWindows: vscode.Event<AgentResumeHerdrWindowState>;
+  readonly onDidInputTerminal: vscode.Event<AgentResumeHerdrTerminalInput>;
+  canHostHerdrTerminal(address: string): boolean;
+  openHerdrTerminalBuiltIn(
+    address: string,
+    options?: AgentResumeBuiltInHerdrOpenOptions
+  ): Promise<AgentResumeBuiltInHerdrOpenResult>;
+  focusHerdrTerminal(address: string): boolean;
+  hasHerdrTerminal(address: string): boolean;
+  getActiveHerdrTerminal(): string | undefined;
+  getOpenHerdrTerminals(): string[];
+  prefillHerdrTerminal(address: string, text: string): Promise<boolean>;
+  restoreHerdrTerminals(
+    addresses: string[],
+    options?: { mode?: "native" | "webview"; location?: "panel" | "editorBeside" }
+  ): Promise<void>;
+  closeHerdrTerminal(address: string): boolean;
+}
+
 export interface AgentResumePanelApi {
   readonly version: 1;
   readonly onDidChangeSessions: vscode.Event<void>;
+  readonly windowHost: AgentResumeBuiltInWindowHostApi;
   listSessions(): AgentResumeSessionSummary[];
   findSessionForTerminal(query: AgentResumeTerminalQuery): AgentResumeSessionSummary | undefined;
   linkSessionToTerminal(
@@ -286,6 +343,7 @@ export interface AgentResumePanelApi {
     session: { provider: AgentProvider; id: string },
     address: string
   ): Promise<HerdrUnlinkOutcome>;
+  focusOpenHerdrTerminal(address: string): boolean;
 }
 
 function normalizePathForMatch(dir?: string): string {
@@ -1378,6 +1436,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
   return {
     version: 1,
     onDidChangeSessions: onDidChangeSessionsEmitter.event,
+    windowHost: {
+      version: 1,
+      onDidChangeWindows: onDidChangeHerdrWindowsEmitter.event,
+      onDidInputTerminal: onDidInputHerdrTerminalEmitter.event,
+      canHostHerdrTerminal: canHostBuiltInHerdrTerminal,
+      openHerdrTerminalBuiltIn: openBuiltInHerdrTerminal,
+      focusHerdrTerminal: focusBuiltInHerdrTerminal,
+      hasHerdrTerminal: hasBuiltInHerdrTerminal,
+      getActiveHerdrTerminal: getActiveBuiltInHerdrTerminal,
+      getOpenHerdrTerminals: getOpenBuiltInHerdrTerminals,
+      prefillHerdrTerminal: prefillBuiltInHerdrTerminal,
+      restoreHerdrTerminals: restoreBuiltInHerdrTerminalsForHost,
+      closeHerdrTerminal: closeBuiltInHerdrTerminal
+    },
+    focusOpenHerdrTerminal(address: string): boolean {
+      return focusBuiltInHerdrTerminal(address);
+    },
     listSessions(): AgentResumeSessionSummary[] {
       return [...collectApiSessions()].sort((a, b) => b.updatedAt - a.updatedAt).map(toApiSessionSummary);
     },
