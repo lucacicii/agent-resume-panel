@@ -88,6 +88,7 @@ export function getSettingsUiStrings(): Record<string, string> {
     statusSaveFailed: t("webview.settings.statusSaveFailed"),
     linkDocumentation: t("webview.settings.linkDocumentation"),
     linkReportIssue: t("webview.settings.linkReportIssue"),
+    linkOpenVscodeSettings: t("webview.settings.linkOpenVscodeSettings"),
     footerHint: t("webview.settings.footerHint")
   };
 }

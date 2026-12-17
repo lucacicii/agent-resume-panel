@@ -96,6 +96,7 @@
   const footerHint = document.getElementById("settings-footer-hint");
   const linkDocumentationBtn = document.getElementById("settings-link-documentation");
   const linkReportIssueBtn = document.getElementById("settings-link-report-issue");
+  const linkOpenVscodeSettingsBtn = document.getElementById("settings-link-open-vscode-settings");
 
   saveBtn.addEventListener("click", () => {
     saveBtn.disabled = true;
@@ -150,6 +151,10 @@
     if (docLinks.reportIssue) {
       vscode.postMessage({ type: "openExternal", href: docLinks.reportIssue });
     }
+  });
+
+  linkOpenVscodeSettingsBtn?.addEventListener("click", () => {
+    vscode.postMessage({ type: "openVscodeSettings" });
   });
 
   configureMcpBtn?.addEventListener("click", () => {
@@ -1647,6 +1652,9 @@
     }
     if (linkReportIssueBtn) {
       linkReportIssueBtn.textContent = uiStrings.linkReportIssue || "Report Issue";
+    }
+    if (linkOpenVscodeSettingsBtn) {
+      linkOpenVscodeSettingsBtn.textContent = uiStrings.linkOpenVscodeSettings || "Open in VS Code Settings";
     }
   }
 

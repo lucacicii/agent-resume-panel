@@ -232,13 +232,17 @@
         "agentResume.catalog.dbPath": {
           "type": "string",
           "default": "",
-          "description": "SQLite catalog database path. Empty uses <panelHome>/catalog.db."
+          "description": "Path to the SQLite session catalog database. Empty uses catalog.db inside the ACP Data Directory (agentResume.panelHome, default ~/.agent-resume-panel/catalog.db)."
         },
         "agentResume.catalog.stalePolicy": {
           "type": "string",
           "enum": [
             "off",
             "purge"
+          ],
+          "enumDescriptions": [
+            "Keep all catalog rows.",
+            "Delete rows for sessions no longer present in agent storage during sync."
           ],
           "default": "off",
           "description": "When a session disappears from agent storage during sync: off keeps all catalog rows; purge deletes rows no longer present in agent storage."
@@ -254,6 +258,10 @@
             "ask",
             "allowAll"
           ],
+          "enumDescriptions": [
+            "Show a quick pick before each tool call.",
+            "Auto-approve tool calls when possible."
+          ],
           "default": "ask",
           "description": "How ACP Chat handles agent permission requests. ask shows a quick pick; allowAll auto-approves when possible."
         },
@@ -262,6 +270,10 @@
           "enum": [
             "auto",
             "off"
+          ],
+          "enumDescriptions": [
+            "Auto (run ACP Chat in a persistent herdr-core terminal when Herdr is online)",
+            "Off (always run ACP in-process; still attaches if already started in Herdr)"
           ],
           "default": "auto",
           "description": "Run ACP Chat sessions inside a persistent herdr-core (hc) terminal when local Herdr is online so Herdr.app and VS Code share the same live session. Set to off to always run ACP in-process (still attaches if already started in Herdr)."
@@ -399,31 +411,37 @@
             "auto",
             "en",
             "zh-cn",
-            "ja",
-            "ko",
-            "es",
-            "fr",
-            "de",
-            "pt-br",
-            "it",
-            "ru"
+            "ja"
+          ],
+          "enumDescriptions": [
+            "Automatic (follow the VS Code display language)",
+            "English",
+            "Simplified Chinese",
+            "Japanese"
           ],
           "default": "auto",
-          "description": "Extension UI language. auto follows the VS Code display language; choose a language to override."
+          "description": "Extension UI language. Auto follows the VS Code display language. Only English, Simplified Chinese, and Japanese are available; unsupported values fall back to Auto."
         },
         "agentResume.terminalMode": {
           "type": "string",
           "enum": [
             "newPerSession"
           ],
+          "enumDescriptions": [
+            "New terminal per resumed session"
+          ],
           "default": "newPerSession",
-          "description": "Terminal launch behavior. The first version opens one terminal per resumed session."
+          "description": "Terminal allocation for resumed sessions. Only one option is available: a new terminal per resumed session."
         },
         "agentResume.terminalLocation": {
           "type": "string",
           "enum": [
             "editorBeside",
             "panel"
+          ],
+          "enumDescriptions": [
+            "Open beside the active editor.",
+            "Open in the bottom terminal panel."
           ],
           "default": "editorBeside",
           "description": "Where VS Code integrated resume terminals should open."
@@ -434,6 +452,11 @@
             "vscode",
             "webview",
             "ghostty"
+          ],
+          "enumDescriptions": [
+            "VS Code integrated terminal",
+            "High-performance GPU Webview terminal (restty, Kitty graphics)",
+            "External Ghostty terminal"
           ],
           "default": "vscode",
           "description": "Terminal used by default when clicking a session or choosing Resume Session. Webview uses a high-performance GPU/WASM terminal with Kitty graphics; Ghostty uses the Ghostty launch mode and executable settings; VS Code terminals follow terminalLocation."
@@ -467,6 +490,11 @@
             "webgpu",
             "webgl2"
           ],
+          "enumDescriptions": [
+            "Auto (WebGPU with WebGL2 fallback)",
+            "WebGPU (high-performance rendering)",
+            "WebGL2 (compatibility fallback)"
+          ],
           "default": "auto",
           "description": "GPU rendering backend for the Webview terminal (auto prefers WebGPU with WebGL2 fallback)."
         },
@@ -499,15 +527,20 @@
             "copyCommand",
             "executeCommand"
           ],
+          "enumDescriptions": [
+            "Copy the resume command, open Ghostty, and auto-paste it (macOS only; elsewhere behaves like Copy Command).",
+            "Copy the resume command and open Ghostty for you to paste it yourself.",
+            "Run the resume command directly in Ghostty."
+          ],
           "default": "executeCommand",
-          "description": "How Open in Ghostty starts a session. pasteCommand opens Ghostty, pastes the copied resume command, and presses Enter without using Ghostty's execute-command path."
+          "description": "How Open in Ghostty starts a session. Execute Command runs the resume command directly in Ghostty; Copy Command copies it for you to paste yourself; Paste Command copies the command, opens Ghostty, and auto-pastes it (macOS only; elsewhere it behaves like Copy Command)."
         },
         "agentResume.ghosttyAutoPasteDelayMs": {
           "type": "number",
           "default": 900,
           "minimum": 100,
           "maximum": 5000,
-          "description": "Delay before auto-pasting the resume command into Ghostty when ghosttyLaunchMode is pasteCommand."
+          "description": "Delay before auto-pasting the resume command into Ghostty when Ghostty Launch Mode is Paste Command."
         },
         "agentResume.herdrEnabled": {
           "type": "boolean",
@@ -533,6 +566,13 @@
             "herdrApp",
             "ghostty"
           ],
+          "enumDescriptions": [
+            "Auto (Ghostty when Resume Terminal is Ghostty; else Herdr Bridge if installed, otherwise built-in PTY)",
+            "Built-in VS Code PTY (native terminal)",
+            "High-performance GPU Webview (restty / Kitty graphics)",
+            "Herdr Desktop App (open in Herdr app)",
+            "Ghostty (attach via herdr-core)"
+          ],
           "default": "auto",
           "description": "How Herdr-resumed terminals are displayed: auto (attach in Ghostty when Resume Terminal is ghostty; otherwise prefer Herdr Bridge extension, fallback to built-in VS Code PTY), vscode (built-in native PTY), webview (high-performance GPU/WASM Webview terminal with Kitty graphics), herdrApp (activate Herdr desktop app), or ghostty (attach via herdr-core in Ghostty)."
         },
@@ -552,6 +592,11 @@
             "auto",
             "always",
             "never"
+          ],
+          "enumDescriptions": [
+            "Auto (start in Herdr when hc is installed or running; auto-create Space if needed)",
+            "Always start in Herdr",
+            "Never (always use VS Code terminal)"
           ],
           "default": "auto",
           "description": "Whether New Session commands start inside Herdr: auto (start in Herdr when local herdr-core is installed or running, auto-creating a Space if needed), always, or never."
@@ -636,6 +681,10 @@
             "terminal",
             "panel"
           ],
+          "enumDescriptions": [
+            "Resume with claude --resume in the integrated terminal.",
+            "Open the Claude Code VS Code extension panel."
+          ],
           "default": "panel",
           "description": "How Claude sessions resume from a click or Open Folder and Resume. panel opens the Claude Code VS Code extension; terminal uses the integrated terminal CLI (claude --resume)."
         },
@@ -646,8 +695,13 @@
             "panel",
             "app"
           ],
+          "enumDescriptions": [
+            "Resume with the Codex CLI in the integrated terminal.",
+            "Use the Codex VS Code extension (experimental).",
+            "Open the ChatGPT desktop app via a codex:// deep link."
+          ],
           "default": "terminal",
-          "description": "How Codex sessions resume from a click or Open Folder and Resume. terminal uses the integrated terminal CLI; panel uses the Codex VS Code extension (experimental); app opens the ChatGPT desktop app via codex:// deep link."
+          "description": "How Codex sessions resume from a click or Open Folder and Resume. Terminal uses the integrated terminal CLI; Panel uses the Codex VS Code extension (experimental); App opens the ChatGPT desktop app via codex:// deep link."
         },
         "agentResume.codexIdePanelResume.enabled": {
           "type": "boolean",
@@ -677,17 +731,16 @@
             "auto",
             "en",
             "zh-cn",
-            "ja",
-            "ko",
-            "es",
-            "fr",
-            "de",
-            "pt-br",
-            "it",
-            "ru"
+            "ja"
+          ],
+          "enumDescriptions": [
+            "Automatic (follow UI Language)",
+            "English",
+            "Simplified Chinese",
+            "Japanese"
           ],
           "default": "auto",
-          "description": "Language for Summarize, Auto Rename, and digests. auto follows UI Language."
+          "description": "Language for Summarize, Auto Rename, and digests. auto follows UI Language. Only English, Simplified Chinese, and Japanese are available; unsupported values fall back to Auto."
         },
         "agentResume.llm.maxContextChars": {
           "type": "number",
@@ -699,7 +752,7 @@
         "agentResume.llm.autoRenameBackground": {
           "type": "boolean",
           "default": false,
-          "description": "Automatically rename unnamed sessions from the last 10 minutes in the background after refresh or when a Herdr session becomes idle. Requires LLM configuration."
+          "description": "Automatically rename unnamed sessions in the background once they have been inactive for the configured minutes (agentResume.llm.autoRenameIdleMinutes, default 10; sessions older than 24 hours are never renamed), after refresh or when a Herdr session becomes idle. Requires LLM configuration."
         },
         "agentResume.llm.autoRenameIdleMinutes": {
           "type": "number",
@@ -860,7 +913,7 @@
         },
         "agentResume.handoff.maxBriefTokens": {
           "type": "number",
-          "default": 2500,
+          "default": 4000,
           "minimum": 500,
           "maximum": 8000,
           "description": "Maximum LLM output tokens for the generated handoff brief."

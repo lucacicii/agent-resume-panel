@@ -155,6 +155,11 @@ async function attachSettingsPanel(
       return;
     }
 
+    if (message.type === "openVscodeSettings") {
+      await vscode.commands.executeCommand("workbench.action.openSettings", `@ext:${ctx.extension.id}`);
+      return;
+    }
+
     if (message.type === "configureMcp") {
       await vscode.commands.executeCommand("agentResume.configureMcp");
       if (settingsPanel) {

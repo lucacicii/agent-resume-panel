@@ -169,6 +169,7 @@ export function getSettingSections(): SettingSection[] {
     {
       id: "general",
       title: t("settings.sectionGeneralTitle"),
+      description: t("settings.sectionGeneralDescription"),
       fields: [
         {
           key: "uiLanguage",
@@ -245,17 +246,20 @@ export function getSettingSections(): SettingSection[] {
       id: "dataPaths",
       title: t("settings.sectionDataPathsTitle"),
       tier: "advanced",
+      description: t("settings.sectionDataPathsDescription"),
       fields: buildDataPathFields()
     },
     {
       id: "filters",
       title: t("settings.sectionFiltersTitle"),
       tier: "advanced",
+      description: t("settings.sectionFiltersDescription"),
       fields: buildFilterFields()
     },
     {
       id: "resume",
       title: t("settings.sectionResumeTitle"),
+      description: t("settings.sectionResumeDescription"),
       fields: [
         {
           key: "claudeResumeMode",
@@ -304,6 +308,7 @@ export function getSettingSections(): SettingSection[] {
     {
       id: "terminal",
       title: t("settings.sectionTerminalTitle"),
+      description: t("settings.sectionTerminalDescription"),
       groups: [
         {
           id: "terminalDefaults",
