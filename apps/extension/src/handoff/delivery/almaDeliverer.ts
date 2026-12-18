@@ -1,3 +1,4 @@
+import { providerRegistry } from "@agent-resume/core/extension";
 import { deliverHandoffToAlma } from "../../terminal/almaApp";
 import { HandoffDeliverer } from "./types";
 
@@ -5,7 +6,8 @@ export const almaHandoffDeliverer: HandoffDeliverer = {
   channel: "alma",
 
   canDeliver(input) {
-    return input.targetProvider === "alma";
+    const caps = providerRegistry.get(input.targetProvider)?.manifest.capabilities;
+    return caps?.handoffCustomChannel === "alma";
   },
 
   async deliver(input) {

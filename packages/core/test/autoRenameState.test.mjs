@@ -10,7 +10,6 @@ import {
   listBackgroundAutoRenameCandidates,
   markSessionAutoRenameDone,
   markSessionAutoRenameFailed,
-  markSessionAutoRenameSkipped,
   runSqlite,
   setUserTitleIfUnsetInCatalog
 } from "../dist/index.js";
@@ -50,34 +49,35 @@ async function seedSession(dbPath, overrides = {}) {
   );
 }
 
-test("listBackgroundAutoRenameCandidates filters by time window, message count, and exclusions", async () => {
+test("listBackgroundAutoRenameCandidates filters by inactivity window and exclusions, not message_count", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "auto-rename-candidates-"));
   const dbPath = path.join(dir, "catalog.db");
   await ensureExtensionCatalogSchema(dbPath);
 
   const nowMs = 1_700_100_000_000;
-  const sinceMs = nowMs - 24 * 60 * 60 * 1000;
+  const idleMs = 10 * 60 * 1000;
+  const maxAgeMs = 24 * 60 * 60 * 1000;
 
-  await seedSession(dbPath, { agent_session_id: "eligible", updated_at_ms: nowMs - 1000, message_count: 4 });
-  await seedSession(dbPath, { agent_session_id: "too-old", updated_at_ms: sinceMs - 1, message_count: 4 });
-  await seedSession(dbPath, { agent_session_id: "too-few-msgs", updated_at_ms: nowMs - 500, message_count: 1 });
-  await seedSession(dbPath, { agent_session_id: "archived", updated_at_ms: nowMs - 500, archived: 1 });
-  await seedSession(dbPath, { agent_session_id: "hidden", updated_at_ms: nowMs - 500, hidden: 1 });
-  await seedSession(dbPath, { agent_session_id: "subagent", updated_at_ms: nowMs - 500, source: "subagent-worker" });
-  await seedSession(dbPath, { provider: "chat", agent_session_id: "acp-chat", updated_at_ms: nowMs - 500 });
-  await seedSession(dbPath, { agent_session_id: "already-named", updated_at_ms: nowMs - 500, user_title: "Custom" });
+  await seedSession(dbPath, { agent_session_id: "eligible", updated_at_ms: nowMs - idleMs, message_count: 4 });
+  await seedSession(dbPath, { agent_session_id: "no-message-count", updated_at_ms: nowMs - idleMs - 1000, message_count: null });
+  await seedSession(dbPath, { agent_session_id: "single-message", updated_at_ms: nowMs - idleMs - 500, message_count: 1 });
+  await seedSession(dbPath, { agent_session_id: "still-active", updated_at_ms: nowMs - idleMs + 1, message_count: 4 });
+  await seedSession(dbPath, { agent_session_id: "too-old", updated_at_ms: nowMs - maxAgeMs - 1, message_count: 4 });
+  await seedSession(dbPath, { agent_session_id: "archived", updated_at_ms: nowMs - idleMs - 500, archived: 1 });
+  await seedSession(dbPath, { agent_session_id: "hidden", updated_at_ms: nowMs - idleMs - 500, hidden: 1 });
+  await seedSession(dbPath, { agent_session_id: "subagent", updated_at_ms: nowMs - idleMs - 500, source: "subagent-worker" });
+  await seedSession(dbPath, { provider: "chat", agent_session_id: "acp-chat", updated_at_ms: nowMs - idleMs - 500 });
+  await seedSession(dbPath, { agent_session_id: "already-named", updated_at_ms: nowMs - idleMs - 500, user_title: "Custom" });
 
-  const candidates = await listBackgroundAutoRenameCandidates(dbPath, {
-    sinceMs,
-    minMessages: 2,
-    limit: 10,
-    nowMs
-  });
+  const candidates = await listBackgroundAutoRenameCandidates(dbPath, { idleMs, maxAgeMs, limit: 10, nowMs });
 
   assert.deepEqual(
     candidates.map((s) => s.id),
-    ["acp-chat", "eligible"]
+    ["eligible", "single-message", "acp-chat", "no-message-count"]
   );
+
+  const recentOnly = await listBackgroundAutoRenameCandidates(dbPath, { idleMs: 0, maxAgeMs, limit: 1, nowMs });
+  assert.deepEqual(recentOnly.map((s) => s.id), ["still-active"]);
 
   await fs.rm(dir, { recursive: true, force: true });
 });
@@ -99,8 +99,8 @@ test("claimSessionAutoRename prevents duplicate claims, respects user_title, and
 
   // While active claim holds, s1 should not be listed as a candidate
   const duringClaim = await listBackgroundAutoRenameCandidates(dbPath, {
-    sinceMs: nowMs - 10_000,
-    minMessages: 2,
+    idleMs: 0,
+    maxAgeMs: 24 * 60 * 60 * 1000,
     limit: 10,
     nowMs: nowMs + 1000
   });
@@ -109,8 +109,8 @@ test("claimSessionAutoRename prevents duplicate claims, respects user_title, and
   // After TTL expires, s1 becomes eligible and reclaimable
   const afterTtl = nowMs + AUTO_RENAME_CLAIM_TTL_MS + 1;
   const staleCandidates = await listBackgroundAutoRenameCandidates(dbPath, {
-    sinceMs: nowMs - 10_000,
-    minMessages: 2,
+    idleMs: 0,
+    maxAgeMs: 24 * 60 * 60 * 1000,
     limit: 10,
     nowMs: afterTtl
   });
@@ -120,7 +120,7 @@ test("claimSessionAutoRename prevents duplicate claims, respects user_title, and
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test("failure retries up to max attempts then marks skipped; done and skipped stay excluded", async () => {
+test("failure retries up to max attempts then stays excluded; done stays excluded", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "auto-rename-retry-"));
   const dbPath = path.join(dir, "catalog.db");
   await ensureExtensionCatalogSchema(dbPath);
@@ -128,14 +128,13 @@ test("failure retries up to max attempts then marks skipped; done and skipped st
   const nowMs = 1_700_100_000_000;
   await seedSession(dbPath, { agent_session_id: "flaky", updated_at_ms: nowMs });
   await seedSession(dbPath, { agent_session_id: "done-sess", updated_at_ms: nowMs });
-  await seedSession(dbPath, { agent_session_id: "skip-sess", updated_at_ms: nowMs });
 
   // Attempt 1 fails -> remains retryable
   assert.equal(await claimSessionAutoRename(dbPath, "codex", "flaky", nowMs), true);
   await markSessionAutoRenameFailed(dbPath, "codex", "flaky", "network timeout", nowMs + 100);
   let candidates = await listBackgroundAutoRenameCandidates(dbPath, {
-    sinceMs: nowMs - 10_000,
-    minMessages: 2,
+    idleMs: 0,
+    maxAgeMs: 24 * 60 * 60 * 1000,
     limit: 10,
     nowMs: nowMs + 200
   });
@@ -147,13 +146,11 @@ test("failure retries up to max attempts then marks skipped; done and skipped st
   assert.equal(await claimSessionAutoRename(dbPath, "codex", "flaky", nowMs + 500), false);
 
   await markSessionAutoRenameDone(dbPath, "codex", "done-sess", nowMs);
-  await markSessionAutoRenameSkipped(dbPath, "codex", "skip-sess", "insufficient-messages", nowMs);
   assert.equal(await claimSessionAutoRename(dbPath, "codex", "done-sess", nowMs + 500), false);
-  assert.equal(await claimSessionAutoRename(dbPath, "codex", "skip-sess", nowMs + 500), false);
 
   candidates = await listBackgroundAutoRenameCandidates(dbPath, {
-    sinceMs: nowMs - 10_000,
-    minMessages: 2,
+    idleMs: 0,
+    maxAgeMs: 24 * 60 * 60 * 1000,
     limit: 10,
     nowMs: nowMs + 500
   });
@@ -177,9 +174,10 @@ test("setUserTitleIfUnsetInCatalog writes only when user_title is empty", async 
   assert.equal(await setUserTitleIfUnsetInCatalog(dbPath, "codex", "s3", "Overwrite Attempt"), false);
 
   const candidates = await listBackgroundAutoRenameCandidates(dbPath, {
-    sinceMs: 0,
-    minMessages: 2,
-    limit: 10
+    idleMs: 0,
+    maxAgeMs: 10_000,
+    limit: 10,
+    nowMs: 1_700_000_000_000 + 1
   });
   assert.equal(candidates.length, 0);
 

@@ -1,11 +1,14 @@
 (function () {
   const vscode = acquireVsCodeApi();
 
-  /** @type {Array<{id: string, title: string, description?: string, fields: Array<{key: string, label: string, description: string, type: string, default: unknown, enum?: string[], minimum?: number, maximum?: number}>}>} */
+  /** @type {Array<{id: string, title: string, description?: string, tier?: string, fields: Array<{key: string, label: string, description: string, type: string, default: unknown, enum?: string[], enumLabels?: Record<string, string>, minimum?: number, maximum?: number, tier?: string, visibleWhen?: unknown}>}>} */
   let sections = [];
   /** @type {Record<string, unknown>} */
   let values = {};
+  /** @type {Map<string, {key: string, visibleWhen?: unknown}>} */
+  let renderedFields = new Map();
   let activeSectionId = "general";
+  let advancedExpanded = false;
   let llmApiKeyConfigured = false;
   let apiKeyInput = "";
   /** @type {string[]} */
@@ -23,14 +26,18 @@
 
   /** @type {string[]} */
   let projectMenuOrder = [];
+  /** @type {Array<{ id: string, title?: string, hint?: string, actions: string[] }>} */
+  let projectMenuGroups = [];
   /** @type {Set<string>} */
   let projectMenuChecked = new Set();
   /** @type {Record<string, string>} */
   let projectMenuLabels = {};
   /** @type {string[]} */
   let projectMenuDefaultMainActions = [];
-  /** @type {number | null} */
-  let draggedProjectMenuIndex = null;
+  /** @type {string | null} */
+  let draggedProjectMenuActionId = null;
+  /** @type {string | null} */
+  let draggedProjectMenuGroupId = null;
   let projectMenuDirty = false;
 
   /** @type {string[]} */
@@ -53,6 +60,9 @@
   /** @type {Array<{name: string, description: string}>} */
   let mcpTools = [];
 
+  let pluginHealthOverview = null;
+  let pluginHealthError = "";
+
   const navList = document.getElementById("settings-nav-list");
   const sectionTitle = document.getElementById("section-title");
   const sectionDescription = document.getElementById("section-description");
@@ -72,6 +82,11 @@
   const mcpExamplesList = document.getElementById("mcp-examples-list");
   const mcpToolsList = document.getElementById("mcp-tools-list");
   const mcpClientsList = document.getElementById("mcp-clients-list");
+  const pluginActions = document.getElementById("plugin-actions");
+  const runPluginHealthBtn = document.getElementById("run-plugin-health-btn");
+  const pluginHealthResult = document.getElementById("plugin-health-result");
+  const pluginHealthSummary = document.getElementById("plugin-health-summary");
+  const pluginHealthList = document.getElementById("plugin-health-list");
   const resetProjectMenuBtn = document.getElementById("reset-project-menu");
   const resetSessionMenuBtn = document.getElementById("reset-session-menu");
   const testResult = document.getElementById("test-result");
@@ -81,6 +96,7 @@
   const footerHint = document.getElementById("settings-footer-hint");
   const linkDocumentationBtn = document.getElementById("settings-link-documentation");
   const linkReportIssueBtn = document.getElementById("settings-link-report-issue");
+  const linkOpenVscodeSettingsBtn = document.getElementById("settings-link-open-vscode-settings");
 
   saveBtn.addEventListener("click", () => {
     saveBtn.disabled = true;
@@ -137,6 +153,10 @@
     }
   });
 
+  linkOpenVscodeSettingsBtn?.addEventListener("click", () => {
+    vscode.postMessage({ type: "openVscodeSettings" });
+  });
+
   configureMcpBtn?.addEventListener("click", () => {
     vscode.postMessage({ type: "configureMcp" });
   });
@@ -158,6 +178,15 @@
     vscode.postMessage({ type: "openMcpDocs" });
   });
 
+  runPluginHealthBtn?.addEventListener("click", () => {
+    if (runPluginHealthBtn) {
+      runPluginHealthBtn.disabled = true;
+      runPluginHealthBtn.textContent = uiStrings.pluginsButtonRunning || "Running…";
+    }
+    pluginHealthError = "";
+    vscode.postMessage({ type: "runPluginHealth" });
+  });
+
   window.addEventListener("message", (event) => {
     const message = event.data;
 
@@ -177,7 +206,7 @@
         activeSectionId = message.activeSection;
       }
       applyStaticUiStrings();
-      renderNav();
+      renderNav(true);
       renderSection(activeSectionId);
       return;
     }
@@ -222,6 +251,19 @@
       return;
     }
 
+    if (message.type === "pluginHealthResult") {
+      if (runPluginHealthBtn) {
+        runPluginHealthBtn.disabled = false;
+        runPluginHealthBtn.textContent = uiStrings.pluginsButtonRun || "Run Self-Check";
+      }
+      pluginHealthOverview = message.overview || null;
+      pluginHealthError = message.error || "";
+      if (activeSectionId === "plugins") {
+        renderPluginHealth();
+      }
+      return;
+    }
+
     if (message.type === "llmModelsResult") {
       fetchingModels = false;
       if (message.success) {
@@ -254,18 +296,51 @@
 
     if (!projectMenu) {
       projectMenuOrder = [];
+      projectMenuGroups = [];
       projectMenuChecked = new Set();
       projectMenuLabels = {};
       projectMenuDefaultMainActions = [];
       return;
     }
 
+    projectMenuGroups = Array.isArray(projectMenu.groups)
+      ? projectMenu.groups.filter(
+          (group) => group && typeof group.id === "string" && Array.isArray(group.actions)
+        )
+      : [];
+    if (projectMenuGroups.length === 0) {
+      projectMenuGroups = [{ id: "other", actions: [] }];
+    }
     projectMenuOrder = Array.isArray(projectMenu.order) ? [...projectMenu.order] : [];
+    projectMenuOrder = normalizeProjectMenuGroupOrder(projectMenuOrder);
+    if (projectMenuGroups[0]?.actions.length === 0) {
+      projectMenuGroups[0].actions = [...projectMenuOrder];
+    }
     projectMenuChecked = new Set(Array.isArray(projectMenu.mainActions) ? projectMenu.mainActions : []);
     projectMenuLabels = projectMenu.labels || {};
     projectMenuDefaultMainActions = Array.isArray(projectMenu.defaultMainActions)
       ? [...projectMenu.defaultMainActions]
       : [];
+  }
+
+  function normalizeProjectMenuGroupOrder(order) {
+    const ordered = [];
+    const seen = new Set();
+    for (const group of projectMenuGroups) {
+      for (const actionId of order) {
+        if (group.actions.includes(actionId) && !seen.has(actionId)) {
+          ordered.push(actionId);
+          seen.add(actionId);
+        }
+      }
+    }
+    for (const actionId of order) {
+      if (!seen.has(actionId)) {
+        ordered.push(actionId);
+        seen.add(actionId);
+      }
+    }
+    return ordered;
   }
 
   function loadSessionMenuState(sessionMenu) {
@@ -319,57 +394,106 @@
       }
     }
 
-    projectMenuOrder = order;
+    projectMenuOrder = normalizeProjectMenuGroupOrder(order);
     projectMenuChecked = new Set(projectMenuDefaultMainActions);
   }
 
-  function renderNav() {
+  const NAV_LAYOUT = [
+    { id: "general", tier: "general" },
+    { id: "terminal", tier: "general" },
+    { id: "resume", tier: "general" },
+    { id: "llm", tier: "general" },
+    { id: "projectMenu", tier: "general" },
+    { id: "sessionMenu", tier: "general" },
+    { id: "acp", tier: "advanced" },
+    { id: "handoff", tier: "advanced" },
+    { id: "mcp", tier: "advanced" },
+    { id: "plugins", tier: "advanced" },
+    { id: "catalog", tier: "advanced" },
+    { id: "dataPaths", tier: "advanced" },
+    { id: "filters", tier: "advanced" }
+  ];
+
+  function renderNav(expandActiveAdvanced = false) {
     navList.innerHTML = "";
-    for (const section of sections) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = `settings-nav-item${section.id === activeSectionId ? " active" : ""}`;
-      button.textContent = section.title;
-      button.addEventListener("click", () => {
-        activeSectionId = section.id;
-        renderNav();
-        renderSection(section.id);
-      });
-      navList.appendChild(button);
+    const activeItem = NAV_LAYOUT.find((item) => item.id === activeSectionId);
+    if (expandActiveAdvanced && activeItem?.tier === "advanced") {
+      advancedExpanded = true;
     }
 
-    const projectButton = document.createElement("button");
-    projectButton.type = "button";
-    projectButton.className = `settings-nav-item${activeSectionId === "projectMenu" ? " active" : ""}`;
-    projectButton.textContent = uiStrings.navProjectMenu || "Project Menu";
-    projectButton.addEventListener("click", () => {
-      activeSectionId = "projectMenu";
-      renderNav();
-      renderSection("projectMenu");
-    });
-    navList.appendChild(projectButton);
+    const getItemTitle = (item) => {
+      if (item.id === "projectMenu") {
+        return uiStrings.navProjectMenu || "Project Menu";
+      }
+      if (item.id === "sessionMenu") {
+        return uiStrings.navSessionMenu || "Session Menu";
+      }
+      if (item.id === "mcp") {
+        return uiStrings.navMcp || "Local MCP";
+      }
+      if (item.id === "plugins") {
+        return uiStrings.navPlugins || "Plugins";
+      }
+      return sections.find((entry) => entry.id === item.id)?.title || item.id;
+    };
 
-    const sessionButton = document.createElement("button");
-    sessionButton.type = "button";
-    sessionButton.className = `settings-nav-item${activeSectionId === "sessionMenu" ? " active" : ""}`;
-    sessionButton.textContent = uiStrings.navSessionMenu || "Session Menu";
-    sessionButton.addEventListener("click", () => {
-      activeSectionId = "sessionMenu";
-      renderNav();
-      renderSection("sessionMenu");
-    });
-    navList.appendChild(sessionButton);
+    const appendItem = (item) => {
+      const title = getItemTitle(item);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `settings-nav-item${item.id === activeSectionId ? " active" : ""}`;
+      button.textContent = title;
+      button.addEventListener("click", () => {
+        activeSectionId = item.id;
+        renderNav(true);
+        renderSection(item.id);
+      });
+      navList.appendChild(button);
+    };
 
-    const mcpButton = document.createElement("button");
-    mcpButton.type = "button";
-    mcpButton.className = `settings-nav-item${activeSectionId === "mcp" ? " active" : ""}`;
-    mcpButton.textContent = uiStrings.navMcp || "Local MCP";
-    mcpButton.addEventListener("click", () => {
-      activeSectionId = "mcp";
+    const generalLabel = document.createElement("div");
+    generalLabel.className = "settings-nav-group-label";
+    generalLabel.textContent = uiStrings.navGeneralGroup || "General";
+    navList.appendChild(generalLabel);
+
+    const layoutIds = new Set(NAV_LAYOUT.map((item) => item.id));
+    const generalItems = NAV_LAYOUT.filter((item) => item.tier === "general");
+    const advancedItems = NAV_LAYOUT.filter((item) => item.tier === "advanced");
+    for (const section of sections) {
+      if (layoutIds.has(section.id)) {
+        continue;
+      }
+      const item = { id: section.id, tier: section.tier === "advanced" ? "advanced" : "general" };
+      if (item.tier === "advanced") {
+        advancedItems.push(item);
+      } else {
+        generalItems.push(item);
+      }
+    }
+    for (const item of generalItems) {
+      appendItem(item);
+    }
+
+    const advancedToggle = document.createElement("button");
+    advancedToggle.type = "button";
+    advancedToggle.className = "settings-nav-group-toggle";
+    advancedToggle.setAttribute("aria-expanded", String(advancedExpanded));
+    const chevron = document.createElement("span");
+    chevron.className = "settings-nav-group-chevron";
+    chevron.textContent = advancedExpanded ? "▾" : "▸";
+    advancedToggle.appendChild(chevron);
+    advancedToggle.appendChild(document.createTextNode(uiStrings.navAdvancedGroup || "Advanced"));
+    advancedToggle.addEventListener("click", () => {
+      advancedExpanded = !advancedExpanded;
       renderNav();
-      renderSection("mcp");
     });
-    navList.appendChild(mcpButton);
+    navList.appendChild(advancedToggle);
+
+    if (advancedExpanded) {
+      for (const item of advancedItems) {
+        appendItem(item);
+      }
+    }
   }
 
   function renderMcpStatus() {
@@ -547,13 +671,182 @@
     }
   }
 
+  function pluginStatusLabel(status) {
+    const labels = {
+      ok: uiStrings.pluginsStatusOk || "OK",
+      warn: uiStrings.pluginsStatusWarn || "Warning",
+      error: uiStrings.pluginsStatusError || "Error",
+      pending: uiStrings.pluginsStatusPending || "Pending approval",
+      disabled: uiStrings.pluginsStatusDisabled || "Disabled",
+      skipped: uiStrings.pluginsStatusSkipped || "Skipped"
+    };
+    return labels[status] || status;
+  }
+
+  function renderPluginHealth() {
+    if (!pluginHealthSummary || !pluginHealthList) {
+      return;
+    }
+    pluginHealthSummary.innerHTML = "";
+    pluginHealthList.innerHTML = "";
+    pluginHealthResult?.classList.add("hidden");
+
+    if (pluginHealthError) {
+      if (pluginHealthResult) {
+        pluginHealthResult.classList.remove("hidden");
+        pluginHealthResult.classList.add("error");
+        pluginHealthResult.textContent = (uiStrings.pluginsRunFailed || "Plugin self-check failed: {0}").replace(
+          "{0}",
+          pluginHealthError
+        );
+      }
+      return;
+    }
+
+    if (!pluginHealthOverview) {
+      pluginHealthSummary.textContent = uiStrings.pluginsEmpty || "No plugin self-check results yet.";
+      return;
+    }
+
+    const reports = Array.isArray(pluginHealthOverview.reports) ? pluginHealthOverview.reports : [];
+    const summary = pluginHealthOverview.summary || {};
+    const summaryParts = [];
+    for (const status of ["ok", "warn", "error", "pending", "disabled"]) {
+      const count = Number(summary[status] || 0);
+      if (count > 0) {
+        summaryParts.push(`${count} ${pluginStatusLabel(status)}`);
+      }
+    }
+    pluginHealthSummary.textContent = summaryParts.join(" · ");
+
+    for (const report of reports) {
+      const card = document.createElement("div");
+      card.className = `settings-plugin-card status-${report.status}`;
+
+      const header = document.createElement("div");
+      header.className = "settings-plugin-header";
+
+      const name = document.createElement("span");
+      name.className = "settings-plugin-name";
+      name.textContent = report.label || report.id;
+      header.appendChild(name);
+
+      const source = document.createElement("span");
+      source.className = "settings-plugin-badge";
+      source.textContent =
+        report.source === "builtin"
+          ? uiStrings.pluginsSourceBuiltin || "Built-in"
+          : uiStrings.pluginsSourceExternal || "External";
+      header.appendChild(source);
+
+      const status = document.createElement("span");
+      status.className = `settings-plugin-badge status-${report.status}`;
+      status.textContent = pluginStatusLabel(report.status);
+      header.appendChild(status);
+
+      card.appendChild(header);
+
+      const meta = document.createElement("div");
+      meta.className = "settings-plugin-meta";
+      meta.textContent = `${report.id} · v${report.version || "?"}`;
+      card.appendChild(meta);
+
+      const checks = document.createElement("div");
+      checks.className = "settings-plugin-checks";
+      for (const check of Array.isArray(report.checks) ? report.checks : []) {
+        const row = document.createElement("div");
+        row.className = `settings-plugin-check status-${check.status}`;
+        const dot = document.createElement("span");
+        dot.className = "settings-plugin-check-dot";
+        dot.textContent = check.status === "ok" ? "✓" : check.status === "error" ? "✕" : check.status === "skipped" ? "–" : "!";
+        row.appendChild(dot);
+        const text = document.createElement("span");
+        text.className = "settings-plugin-check-text";
+        text.textContent = check.detail ? `${check.message} (${check.detail})` : check.message;
+        row.appendChild(text);
+        checks.appendChild(row);
+      }
+      card.appendChild(checks);
+      pluginHealthList.appendChild(card);
+    }
+  }
+
+  function evaluateVisibility(condition) {
+    if (!condition || typeof condition !== "object") {
+      return true;
+    }
+    if (Array.isArray(condition.allOf)) {
+      return condition.allOf.every(evaluateVisibility);
+    }
+    if (Array.isArray(condition.anyOf)) {
+      return condition.anyOf.some(evaluateVisibility);
+    }
+    if (condition.not) {
+      return !evaluateVisibility(condition.not);
+    }
+    if (typeof condition.key !== "string") {
+      return true;
+    }
+    const value = values[condition.key];
+    if ("equals" in condition) {
+      return value === condition.equals;
+    }
+    if ("notEquals" in condition) {
+      return value !== condition.notEquals;
+    }
+    if (Array.isArray(condition.in)) {
+      return condition.in.includes(value);
+    }
+    if (Array.isArray(condition.notIn)) {
+      return !condition.notIn.includes(value);
+    }
+    return true;
+  }
+
+  function isFieldVisible(field) {
+    return evaluateVisibility(field.visibleWhen);
+  }
+
+  function setFieldValue(key, value) {
+    values[key] = value;
+    refreshFieldVisibility();
+  }
+
+  function refreshFieldVisibility() {
+    for (const wrapper of fieldsEl.querySelectorAll(".settings-field[data-field-key]")) {
+      const field = renderedFields.get(wrapper.dataset.fieldKey);
+      if (!field) {
+        continue;
+      }
+      wrapper.classList.toggle("hidden", !isFieldVisible(field));
+    }
+    for (const details of fieldsEl.querySelectorAll("details.settings-advanced-fields")) {
+      const hasVisibleField = Boolean(details.querySelector(".settings-field:not(.hidden)"));
+      details.classList.toggle("hidden", !hasVisibleField);
+    }
+    for (const group of fieldsEl.querySelectorAll(".settings-group")) {
+      const hasVisibleField = Boolean(group.querySelector(".settings-field:not(.hidden)"));
+      group.classList.toggle("hidden", !hasVisibleField);
+    }
+  }
+
   function renderSection(sectionId) {
     fieldsEl.innerHTML = "";
+    renderedFields = new Map();
     llmActions.classList.add("hidden");
     projectMenuActions.classList.add("hidden");
     sessionMenuActions.classList.add("hidden");
     mcpActions?.classList.add("hidden");
+    pluginActions?.classList.add("hidden");
     testResult.classList.add("hidden");
+
+    if (sectionId === "plugins") {
+      sectionTitle.textContent = uiStrings.pluginsTitle || "Plugins";
+      sectionDescription.textContent = uiStrings.pluginsDescription || "";
+      pluginActions?.classList.remove("hidden");
+      renderPluginHealth();
+      return;
+    }
 
     if (sectionId === "mcp") {
       sectionTitle.textContent = uiStrings.mcpTitle || "Local MCP Server";
@@ -596,13 +889,35 @@
         fieldsEl.appendChild(renderFieldGroup(group));
       }
     } else {
-      for (const field of section.fields ?? []) {
+      const fields = section.fields ?? [];
+      const commonFields =
+        section.tier === "advanced" ? fields : fields.filter((field) => field.tier !== "advanced");
+      const advancedFields =
+        section.tier === "advanced" ? [] : fields.filter((field) => field.tier === "advanced");
+      for (const field of commonFields) {
         fieldsEl.appendChild(renderField(field));
         if (sectionId === "llm" && field.key === "llm.baseUrl") {
           fieldsEl.appendChild(renderApiKeyField());
         }
       }
+      if (advancedFields.length) {
+        const details = document.createElement("details");
+        details.className = "settings-advanced-fields";
+        const summary = document.createElement("summary");
+        summary.className = "settings-advanced-summary";
+        summary.textContent = uiStrings.advancedOptions || "Advanced options";
+        details.appendChild(summary);
+        const body = document.createElement("div");
+        body.className = "settings-advanced-body";
+        for (const field of advancedFields) {
+          body.appendChild(renderField(field));
+        }
+        details.appendChild(body);
+        fieldsEl.appendChild(details);
+      }
     }
+
+    refreshFieldVisibility();
 
     if (sectionId === "llm") {
       llmActions.classList.remove("hidden");
@@ -641,99 +956,177 @@
     }
 
     projectMenuList.innerHTML = "";
+    const groups = projectMenuGroups.length
+      ? projectMenuGroups
+      : [{ id: "other", actions: [...projectMenuOrder] }];
+    const renderedActions = new Set();
 
-    projectMenuOrder.forEach((actionId, index) => {
-      const row = document.createElement("div");
-      row.className = "project-menu-row";
-      row.dataset.index = String(index);
+    for (const group of groups) {
+      const groupActions = projectMenuOrder.filter((actionId) => group.actions.includes(actionId));
+      if (groupActions.length === 0) {
+        continue;
+      }
+      for (const actionId of groupActions) {
+        renderedActions.add(actionId);
+      }
+      projectMenuList.appendChild(renderProjectMenuGroup(group, groupActions));
+    }
 
-      const handle = document.createElement("button");
-      handle.type = "button";
-      handle.className = "project-menu-drag-handle";
-      handle.title = uiStrings.dragHandleTitle || "Drag to reorder";
-      handle.setAttribute("aria-label", uiStrings.dragHandleTitle || "Drag to reorder");
-      handle.draggable = true;
-      handle.textContent = "⋮⋮";
+    const orphanActions = projectMenuOrder.filter((actionId) => !renderedActions.has(actionId));
+    if (orphanActions.length > 0) {
+      projectMenuList.appendChild(
+        renderProjectMenuGroup({ id: "other", actions: orphanActions }, orphanActions)
+      );
+    }
+  }
 
-      handle.addEventListener("dragstart", (event) => {
-        draggedProjectMenuIndex = index;
-        row.classList.add("is-dragging");
-        if (event.dataTransfer) {
-          event.dataTransfer.effectAllowed = "move";
-          event.dataTransfer.setData("text/plain", String(index));
-        }
-      });
+  function renderProjectMenuGroup(group, actionIds) {
+    const section = document.createElement("section");
+    section.className = "project-menu-group";
 
-      handle.addEventListener("dragend", () => {
-        draggedProjectMenuIndex = null;
-        clearProjectMenuDragState();
-      });
+    if (group.title) {
+      const title = document.createElement("h3");
+      title.className = "project-menu-group-title";
+      title.textContent = group.title;
+      section.appendChild(title);
+    }
 
-      row.addEventListener("dragover", (event) => {
-        event.preventDefault();
-        if (event.dataTransfer) {
-          event.dataTransfer.dropEffect = "move";
-        }
-        row.classList.add("drag-over");
-      });
+    if (group.hint) {
+      const hint = document.createElement("p");
+      hint.className = "project-menu-group-hint";
+      hint.textContent = group.hint;
+      section.appendChild(hint);
+    }
 
-      row.addEventListener("dragleave", () => {
-        row.classList.remove("drag-over");
-      });
+    const list = document.createElement("div");
+    list.className = "project-menu-list";
+    for (const actionId of actionIds) {
+      list.appendChild(renderProjectMenuRow(actionId, group));
+    }
+    section.appendChild(list);
+    return section;
+  }
 
-      row.addEventListener("drop", (event) => {
-        event.preventDefault();
-        const fromIndex =
-          draggedProjectMenuIndex ?? Number(event.dataTransfer?.getData("text/plain") ?? Number.NaN);
-        reorderProjectMenuItem(fromIndex, index);
-        clearProjectMenuDragState();
-      });
+  function renderProjectMenuRow(actionId, group) {
+    const row = document.createElement("div");
+    row.className = "project-menu-row";
+    row.dataset.actionId = actionId;
 
-      const checkbox = document.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.checked = projectMenuChecked.has(actionId);
-      checkbox.addEventListener("change", () => {
-        if (checkbox.checked) {
-          projectMenuChecked.add(actionId);
-        } else {
-          projectMenuChecked.delete(actionId);
-        }
-        projectMenuDirty = true;
-      });
+    const handle = document.createElement("button");
+    handle.type = "button";
+    handle.className = "project-menu-drag-handle";
+    handle.title = uiStrings.dragHandleTitle || "Drag to reorder";
+    handle.setAttribute("aria-label", uiStrings.dragHandleTitle || "Drag to reorder");
+    handle.draggable = true;
+    handle.textContent = "⋮⋮";
 
-      const label = document.createElement("span");
-      label.className = "project-menu-label";
-      label.textContent = projectMenuLabels[actionId] || actionId;
-
-      row.appendChild(handle);
-      row.appendChild(checkbox);
-      row.appendChild(label);
-      projectMenuList.appendChild(row);
+    handle.addEventListener("dragstart", (event) => {
+      draggedProjectMenuActionId = actionId;
+      draggedProjectMenuGroupId = group.id;
+      row.classList.add("is-dragging");
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", actionId);
+      }
     });
+
+    handle.addEventListener("dragend", () => {
+      clearProjectMenuDragState();
+    });
+
+    row.addEventListener("dragover", (event) => {
+      if (draggedProjectMenuGroupId !== group.id) {
+        return;
+      }
+      event.preventDefault();
+      if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = "move";
+      }
+      row.classList.add("drag-over");
+    });
+
+    row.addEventListener("dragleave", () => {
+      row.classList.remove("drag-over");
+    });
+
+    row.addEventListener("drop", (event) => {
+      event.preventDefault();
+      if (draggedProjectMenuGroupId !== group.id) {
+        clearProjectMenuDragState();
+        return;
+      }
+      const sourceActionId =
+        draggedProjectMenuActionId ?? event.dataTransfer?.getData("text/plain") ?? null;
+      reorderProjectMenuItem(sourceActionId, actionId);
+      clearProjectMenuDragState();
+    });
+
+    row.appendChild(handle);
+
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = projectMenuChecked.has(actionId);
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) {
+        projectMenuChecked.add(actionId);
+      } else {
+        projectMenuChecked.delete(actionId);
+      }
+      projectMenuDirty = true;
+    });
+    row.appendChild(checkbox);
+
+    const label = document.createElement("span");
+    label.className = "project-menu-label";
+    label.textContent = projectMenuLabels[actionId] || actionId;
+    row.appendChild(label);
+    return row;
   }
 
   function clearProjectMenuDragState() {
+    draggedProjectMenuActionId = null;
+    draggedProjectMenuGroupId = null;
     projectMenuList.querySelectorAll(".project-menu-row").forEach((row) => {
       row.classList.remove("is-dragging", "drag-over");
     });
   }
 
-  function reorderProjectMenuItem(fromIndex, toIndex) {
-    if (
-      !Number.isInteger(fromIndex) ||
-      !Number.isInteger(toIndex) ||
-      fromIndex === toIndex ||
-      fromIndex < 0 ||
-      toIndex < 0 ||
-      fromIndex >= projectMenuOrder.length ||
-      toIndex >= projectMenuOrder.length
-    ) {
+  function reorderProjectMenuItem(sourceActionId, targetActionId) {
+    if (!sourceActionId || !targetActionId || sourceActionId === targetActionId) {
       return;
     }
 
-    const next = [...projectMenuOrder];
-    const [item] = next.splice(fromIndex, 1);
-    next.splice(toIndex, 0, item);
+    const group = projectMenuGroups.find(
+      (entry) => entry.actions.includes(sourceActionId) && entry.actions.includes(targetActionId)
+    );
+    if (!group) {
+      return;
+    }
+
+    const groupOrder = projectMenuOrder.filter((actionId) => group.actions.includes(actionId));
+    const fromIndex = groupOrder.indexOf(sourceActionId);
+    const toIndex = groupOrder.indexOf(targetActionId);
+    if (fromIndex < 0 || toIndex < 0) {
+      return;
+    }
+
+    const [item] = groupOrder.splice(fromIndex, 1);
+    groupOrder.splice(toIndex, 0, item);
+
+    const next = [];
+    for (const entry of projectMenuGroups) {
+      if (entry.id === group.id) {
+        next.push(...groupOrder);
+      } else {
+        next.push(...projectMenuOrder.filter((actionId) => entry.actions.includes(actionId)));
+      }
+    }
+    for (const actionId of projectMenuOrder) {
+      if (!next.includes(actionId)) {
+        next.push(actionId);
+      }
+    }
+
     projectMenuOrder = next;
     projectMenuDirty = true;
     renderProjectMenuList();
@@ -1043,6 +1436,8 @@
   function renderField(field) {
     const wrapper = document.createElement("div");
     wrapper.className = "settings-field";
+    wrapper.dataset.fieldKey = field.key;
+    renderedFields.set(field.key, field);
 
     const label = document.createElement("label");
     label.className = "settings-label";
@@ -1061,7 +1456,7 @@
       input.type = "checkbox";
       input.checked = Boolean(values[field.key]);
       input.addEventListener("change", () => {
-        values[field.key] = input.checked;
+        setFieldValue(field.key, input.checked);
       });
       row.appendChild(input);
       wrapper.appendChild(row);
@@ -1079,7 +1474,7 @@
       }
       select.value = String(values[field.key] ?? field.default);
       select.addEventListener("change", () => {
-        values[field.key] = select.value;
+        setFieldValue(field.key, select.value);
       });
       wrapper.appendChild(select);
       return wrapper;
@@ -1092,10 +1487,13 @@
       const current = values[field.key] ?? field.default;
       textarea.value = Array.isArray(current) ? current.join("\n") : String(current ?? "");
       textarea.addEventListener("input", () => {
-        values[field.key] = textarea.value
-          .split("\n")
-          .map((entry) => entry.trim())
-          .filter(Boolean);
+        setFieldValue(
+          field.key,
+          textarea.value
+            .split("\n")
+            .map((entry) => entry.trim())
+            .filter(Boolean)
+        );
       });
       wrapper.appendChild(textarea);
       return wrapper;
@@ -1110,7 +1508,7 @@
       input.type = "text";
       input.value = String(values[field.key] ?? field.default);
       input.addEventListener("input", () => {
-        values[field.key] = input.value;
+        setFieldValue(field.key, input.value);
         if (modelSelectEl) {
           modelSelectEl.value = fetchedModels.includes(input.value.trim()) ? input.value.trim() : "";
         }
@@ -1129,7 +1527,7 @@
         if (!select.value) {
           return;
         }
-        values[field.key] = select.value;
+        setFieldValue(field.key, select.value);
         input.value = select.value;
       });
 
@@ -1160,7 +1558,7 @@
     }
     input.value = String(values[field.key] ?? field.default);
     input.addEventListener("input", () => {
-      values[field.key] = field.type === "number" ? Number(input.value) : input.value;
+      setFieldValue(field.key, field.type === "number" ? Number(input.value) : input.value);
     });
     if (field.key === "llm.baseUrl") {
       input.addEventListener("blur", () => {
@@ -1203,6 +1601,13 @@
     const mcpHint = document.getElementById("mcp-hint");
     if (mcpHint) {
       mcpHint.textContent = uiStrings.mcpHint || "";
+    }
+    const pluginsHint = document.getElementById("plugins-hint");
+    if (pluginsHint) {
+      pluginsHint.textContent = uiStrings.pluginsHint || "";
+    }
+    if (runPluginHealthBtn) {
+      runPluginHealthBtn.textContent = uiStrings.pluginsButtonRun || "Run Self-Check";
     }
     if (configureMcpBtn) {
       configureMcpBtn.textContent = uiStrings.mcpButtonConfigure || "Configure Local MCP Server…";
@@ -1247,6 +1652,9 @@
     }
     if (linkReportIssueBtn) {
       linkReportIssueBtn.textContent = uiStrings.linkReportIssue || "Report Issue";
+    }
+    if (linkOpenVscodeSettingsBtn) {
+      linkOpenVscodeSettingsBtn.textContent = uiStrings.linkOpenVscodeSettings || "Open in VS Code Settings";
     }
   }
 

@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 const require = createRequire(import.meta.url);
 
 const { syncAgentSessions } = require("@agent-resume/core/extension");
+const { providerRegistry, resolvePluginSettings } = require("@agent-resume/core");
 const { ensureCatalogSchema } = require("../out/catalog/db.js");
 const {
   archiveProjectInCatalog,
@@ -34,9 +35,7 @@ async function writeJsonl(filePath, rows) {
 }
 
 function buildSyncOptions(root, dbPath, projectDir) {
-  return {
-    dbPath,
-    panelHome: join(root, "panel"),
+  const rawHomes = {
     codexHome: join(root, "codex"),
     claudeHome: join(root, "claude"),
     antigravityHome: join(root, "agy"),
@@ -47,17 +46,13 @@ function buildSyncOptions(root, dbPath, projectDir) {
     ompHome: join(root, "omp"),
     cursorHome: join(root, "cursor"),
     cursorIdeUserDataHome: join(root, "cursor-ide"),
-    almaHome: join(root, "alma"),
+    almaHome: join(root, "alma")
+  };
+  return {
+    dbPath,
+    panelHome: join(root, "panel"),
+    pluginSettings: resolvePluginSettings(providerRegistry, (key) => rawHomes[key]),
     stalePolicy: "off",
-    showArchivedCodex: false,
-    showArchivedOpenCode: false,
-    showSubagentCodex: false,
-    showSubagentGrok: false,
-    showArchivedCursorIde: false,
-    showSubagentCursorIde: false,
-    showIncognitoAlma: false,
-    showSubagentAlma: false,
-    showTempWorkspaceAlma: false,
     _projectDir: projectDir
   };
 }
@@ -73,8 +68,8 @@ try {
   await ensureCatalogSchema(dbPath);
   const opts = buildSyncOptions(tempRoot, dbPath, projectA);
 
-  const oldFile = join(opts.piHome, "sessions", "2026-11-30_old.jsonl");
-  const otherFile = join(opts.piHome, "sessions", "2026-11-30_other.jsonl");
+  const oldFile = join(opts.pluginSettings.homes.pi, "sessions", "2026-11-30_old.jsonl");
+  const otherFile = join(opts.pluginSettings.homes.pi, "sessions", "2026-11-30_other.jsonl");
   await writeJsonl(oldFile, [
     { type: "session", id: "pi-old-1", timestamp: "2026-11-30T10:00:00.000Z", cwd: projectA },
     { type: "message", timestamp: "2026-11-30T10:01:00.000Z", message: { role: "user", content: "Old task" } }
@@ -123,7 +118,7 @@ try {
 
   // 3. Create a brand-new session in archived project A's directory -> sync auto-unarchives project A,
   //    shows new session in Recent Sessions, keeps old session archived, and keeps native files on disk.
-  const newFile = join(opts.piHome, "sessions", "2026-11-30_new.jsonl");
+  const newFile = join(opts.pluginSettings.homes.pi, "sessions", "2026-11-30_new.jsonl");
   await writeJsonl(newFile, [
     { type: "session", id: "pi-new-2", timestamp: "2026-11-30T11:00:00.000Z", cwd: projectA },
     { type: "message", timestamp: "2026-11-30T11:01:00.000Z", message: { role: "user", content: "New task" } }

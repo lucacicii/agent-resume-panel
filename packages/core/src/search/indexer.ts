@@ -1,5 +1,7 @@
 import * as path from "node:path";
 import { parseStringListJson } from "../notes/work";
+import { expandHome } from "../pathUtils";
+import { providerRegistry } from "../providers/registry";
 import { runSqliteJsonRaw } from "../sqlite";
 import {
   deleteSearchDocsByKeys,
@@ -9,7 +11,6 @@ import {
 } from "./db";
 import {
   DEFAULT_MAX_BODY_CHARS,
-  extractAgyTurns,
   extractAlmaTurnsMap,
   extractEarliestTurnTimestampMs,
   extractJsonlTurnArtifacts,
@@ -17,9 +18,7 @@ import {
   extractNoteBodyText,
   extractOpenCodeTurnsMap,
   extractUniqueCjkBigrams,
-  loadAgyHistoryFallbackMap,
   parseTranscriptRefsJson,
-  resolveAgySessionLogFiles,
   statSignature,
   turnsToBodyText,
   type SessionTurn
@@ -85,6 +84,8 @@ async function performSyncSearchIndex(
 ): Promise<SearchIndexSyncStats> {
   const startMs = Date.now();
   const maxBodyChars = options.maxBodyChars ?? DEFAULT_MAX_BODY_CHARS;
+  const homeFor = (provider: string): string | undefined =>
+    options.homes?.[provider] ? expandHome(options.homes[provider]) : undefined;
 
   await ensureSearchIndexSchema(options.indexDbPath);
 
@@ -119,7 +120,7 @@ async function performSyncSearchIndex(
       entries: Array<{ row: CatalogSessionSyncRow; docKey: string; sig: string }>;
     }
   >();
-  let agyHistoryFallback: Map<string, string> | undefined;
+  const searchHookCache = new Map<string, unknown>();
 
   // Process sessions & ACP chats with bounded concurrency
   await mapWithConcurrency(sessionRows, CONCURRENCY, async (row) => {
@@ -151,17 +152,23 @@ async function performSyncSearchIndex(
       row.updated_at_ms
     ]);
 
+    const plugin = providerRegistry.get(row.provider);
+    const searchHook = plugin?.hooks.search;
     let fileSig = "";
-    let agyLogs: string[] = [];
+    let hookFiles: string[] = [];
     let jsonlPaths: string[] = [];
 
-    if (row.provider === "agy") {
-      agyLogs = await resolveAgySessionLogFiles(options.antigravityHome, row.agent_session_id);
-      if (agyLogs.length > 0) {
-        fileSig = await statSignature(agyLogs);
-      } else {
-        fileSig = `agy-history:${row.updated_at_ms}`;
-      }
+    if (searchHook?.resolveFiles || searchHook?.fallbackBody) {
+      hookFiles = searchHook.resolveFiles
+        ? await searchHook.resolveFiles({
+            sessionId: row.agent_session_id,
+            homePath: homeFor(row.provider)
+          })
+        : [];
+      fileSig =
+        hookFiles.length > 0
+          ? await statSignature(hookFiles)
+          : `hook-fallback:${row.updated_at_ms}`;
     } else if (refs?.kind === "sqlite" && refs.dbPath) {
       fileSig = `sqlite:${refs.dbPath}:${row.updated_at_ms}:${row.message_count ?? ""}`;
     } else if (refs?.kind === "jsonl" && Array.isArray(refs.paths)) {
@@ -181,7 +188,7 @@ async function performSyncSearchIndex(
     }
 
     if (refs?.kind === "sqlite" && refs.dbPath) {
-      const dialect = refs.dialect === "alma" || row.provider === "alma" ? "alma" : "opencode";
+      const dialect = refs.dialect === "alma" ? "alma" : "opencode";
       const mapKey = `${dialect}\0${refs.dbPath}`;
       const bucket = dirtySqliteByDb.get(mapKey) ?? { dialect, dbPath: refs.dbPath, entries: [] };
       bucket.entries.push({ row, docKey, sig: fullSig });
@@ -194,23 +201,32 @@ async function performSyncSearchIndex(
     let turnCount = 0;
     let createdAtMs = 0;
 
-    if (row.provider === "agy") {
-      if (agyLogs.length > 0) {
-        const turns = await extractAgyTurns(agyLogs);
-        body = turnsToBodyText(turns, maxBodyChars);
-        lastAssistantSnippet = extractLastAssistantSnippet(turns);
-        turnCount = turns.length;
-        createdAtMs = extractEarliestTurnTimestampMs(turns);
-      } else {
-        if (!agyHistoryFallback) {
-          agyHistoryFallback = await loadAgyHistoryFallbackMap(options.antigravityHome);
-        }
-        body = (agyHistoryFallback.get(row.agent_session_id) ?? "").slice(0, maxBodyChars);
-      }
+    if (hookFiles.length > 0 && searchHook?.extractFromFiles) {
+      const extracted = await searchHook.extractFromFiles({
+        files: hookFiles,
+        maxBodyChars
+      });
+      body = extracted.body;
+      lastAssistantSnippet = extracted.lastAssistantSnippet;
+      turnCount = extracted.turnCount;
+      createdAtMs = extracted.createdAtMs;
+    } else if (hookFiles.length === 0 && searchHook?.fallbackBody) {
+      body = (
+        await searchHook.fallbackBody({
+          sessionId: row.agent_session_id,
+          homePath: homeFor(row.provider),
+          maxBodyChars,
+          cache: searchHookCache
+        })
+      ).slice(0, maxBodyChars);
     } else if (jsonlPaths.length > 0) {
       // Incremental extraction: appends since the previous sync are the common
       // case for active sessions; the cache resumes from the last byte offset.
-      const artifacts = await extractJsonlTurnArtifacts(jsonlPaths, row.provider, maxBodyChars);
+      const artifacts = await extractJsonlTurnArtifacts(
+        jsonlPaths,
+        plugin?.manifest.turnSchema,
+        maxBodyChars
+      );
       body = artifacts.body;
       lastAssistantSnippet = artifacts.lastAssistantSnippet;
       turnCount = artifacts.turnCount;

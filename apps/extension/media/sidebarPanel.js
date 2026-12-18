@@ -11,11 +11,19 @@
   const contextSubmenuEl = document.getElementById("context-submenu");
   const hoverTooltipEl = document.getElementById("hover-tooltip");
   const mcpPromoBannerEl = document.getElementById("mcp-promo-banner");
+  const whatsNewOverlayEl = document.getElementById("whats-new-overlay");
+  const whatsNewTitleEl = document.getElementById("whats-new-title");
+  const whatsNewVersionEl = document.getElementById("whats-new-version");
+  const whatsNewCloseEl = document.getElementById("whats-new-close");
+  const whatsNewBodyEl = document.getElementById("whats-new-body");
+  const whatsNewDismissEl = document.getElementById("whats-new-dismiss");
 
   /** @type {Record<string, string>} */
   let uiStrings = {};
   /** @type {Record<string, string | { light: string, dark: string }>} */
   let providerIcons = {};
+  /** @type {{ actionToProvider: Record<string, string>, acpProviders: string[], displayNames: Record<string, string> }} */
+  let providerMeta = { actionToProvider: {}, acpProviders: [], displayNames: {} };
   /** @type {any} */
   let appState = null;
 
@@ -32,6 +40,8 @@
   );
   let activeMenuAnchorEl = null;
   let openSubmenuParentId = null;
+  // Left edge of the open context menu before it was nudged left to make room
+  // for a submenu; null when the menu sits at its original position.
   let tooltipTimer = null;
   let lastTooltipHiddenAt = 0;
 
@@ -45,6 +55,18 @@
   let staticRevToken = 0;
   let lastStaticJson = "";
   let pendingHiddenRender = false;
+
+  // Inline Projects name filter. The input owns the live text; the host echoes
+  // the active query back in sessionsTab.projects.filterText.
+  let projectFilterQuery = "";
+  let projectFilterPosted = false;
+  let projectFilterExpanded = false;
+  let projectFilterFocusRequested = false;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let projectFilterTimer = null;
+  let projectFilterComposing = false;
+  let renderedWhatsNewId = null;
+  let dismissedWhatsNewId = null;
 
   function rowSig(...parts) {
     return `${staticRevToken}|${parts.join("\u0001")}`;
@@ -122,15 +144,16 @@
         desired.push(node);
       }
     }
+    const desiredSet = new Set(desired);
+    for (let i = treeRootEl.children.length - 1; i >= 0; i--) {
+      const child = treeRootEl.children.item(i);
+      if (child && !desiredSet.has(child)) {
+        child.remove();
+      }
+    }
     for (let i = 0; i < desired.length; i++) {
       if (treeRootEl.children.item(i) !== desired[i]) {
         treeRootEl.insertBefore(desired[i], treeRootEl.children.item(i) || null);
-      }
-    }
-    for (let i = treeRootEl.children.length - 1; i >= desired.length; i--) {
-      const extra = treeRootEl.children.item(i);
-      if (extra) {
-        extra.remove();
       }
     }
     treeRows = [];
@@ -257,11 +280,12 @@
     }
   }
 
-  function showTooltipFor(targetEl, text) {
+  function showTooltipFor(targetEl, text, kind) {
     if (!hoverTooltipEl || !text || !contextMenuEl.classList.contains("hidden")) {
       return;
     }
     hoverTooltipEl.textContent = text;
+    hoverTooltipEl.classList.toggle("help-tooltip", kind === "help");
     hoverTooltipEl.classList.remove("hidden");
     const anchor = targetEl.getBoundingClientRect();
     const tip = hoverTooltipEl.getBoundingClientRect();
@@ -275,7 +299,7 @@
     hoverTooltipEl.style.top = `${top}px`;
   }
 
-  function scheduleTooltipFor(targetEl, text) {
+  function scheduleTooltipFor(targetEl, text, kind) {
     if (!text) {
       return;
     }
@@ -286,7 +310,7 @@
     tooltipTimer = setTimeout(() => {
       tooltipTimer = null;
       if (targetEl.isConnected) {
-        showTooltipFor(targetEl, text);
+        showTooltipFor(targetEl, text, kind);
       }
     }, recentlyVisible ? 40 : 180);
   }
@@ -333,7 +357,9 @@
       sort: '<path d="M5 3v10M2.5 10.5L5 13l2.5-2.5M11 13V3M8.5 5.5L11 3l2.5 2.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
       check: '<path d="M3.5 8.2l3 3 6-6.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
       chat: '<path d="M3 3.5h10v7H6.5L3.5 13v-2.5H3z" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linejoin="round"/>',
-      archive: '<rect x="2" y="2.5" width="12" height="3" rx="0.8" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M3 5.5v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7M6 8.5h4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>'
+      report: '<rect x="2.5" y="3" width="11" height="10.5" rx="1.3" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M5.5 1.8v2.4M10.5 1.8v2.4M2.5 6.2h11M5.2 9h2.2M8.8 9h2M5.2 11.2h5.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>',
+      archive: '<rect x="2" y="2.5" width="12" height="3" rx="0.8" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M3 5.5v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7M6 8.5h4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>',
+      help: '<circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M6.3 6.4a1.8 1.8 0 1 1 2.5 1.8c-.5.2-.8.6-.8 1.1v.3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/><circle cx="8" cy="11.4" r=".75" fill="currentColor"/>'
     };
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 16 16");
@@ -380,53 +406,18 @@
   }
 
   function providerForProjectAction(action) {
-    const map = {
-      newCodexSession: "codex",
-      newClaudeSession: "claude",
-      newAgySession: "agy",
-      newGrokSession: "grok",
-      newOpenCodeSession: "opencode",
-      newPiSession: "pi",
-      newPrimeSession: "prime",
-      newOmpSession: "omp",
-      newAlmaSession: "alma",
-      newCodexAppSession: "codex"
-    };
-    return map[action] || null;
+    return (providerMeta.actionToProvider && providerMeta.actionToProvider[action]) || null;
   }
 
-  const ACP_SUPPORTED_PROJECT_PROVIDERS = new Set([
-    "codex",
-    "claude",
-    "agy",
-    "grok",
-    "opencode",
-    "pi",
-    "prime",
-    "omp"
-  ]);
-
-  const ACP_AGENT_DISPLAY_NAMES = {
-    codex: "Codex",
-    claude: "Claude",
-    agy: "Antigravity",
-    grok: "Grok Build",
-    opencode: "OpenCode",
-    pi: "Pi",
-    prime: "Prime Agent",
-    omp: "OMP"
-  };
-
   function acpProviderForProjectAction(action) {
-    if (action === "newCodexAppSession") {
-      return null;
-    }
     const provider = providerForProjectAction(action);
-    return provider && ACP_SUPPORTED_PROJECT_PROVIDERS.has(provider) ? provider : null;
+    const acpList = Array.isArray(providerMeta.acpProviders) ? providerMeta.acpProviders : [];
+    return provider && acpList.includes(provider) ? provider : null;
   }
 
   function formatNewAcpChatAgentLabel(acpProvider) {
-    const name = ACP_AGENT_DISPLAY_NAMES[acpProvider] || acpProvider;
+    const names = providerMeta.displayNames || {};
+    const name = names[acpProvider] || acpProvider;
     const tpl = uiStrings.newAcpChatWithAgent || "New ACP Chat ({0})";
     return tpl.replace("{0}", name);
   }
@@ -436,18 +427,10 @@
       favorite: "star",
       setProjectAlias: "edit",
       openFolder: "folderOpen",
+      openTerminal: "terminal",
       openProject: "folderOpen",
       openInGhostty: "terminal",
       newChatSession: "chat",
-      newCodexSession: "plus",
-      newClaudeSession: "plus",
-      newAgySession: "plus",
-      newGrokSession: "plus",
-      newOpenCodeSession: "plus",
-      newPiSession: "plus",
-      newPrimeSession: "plus",
-      newOmpSession: "plus",
-      newAlmaSession: "plus",
       newCodexAppSession: "plus",
       openProjectNote: "note",
       deleteProjectNote: "trash",
@@ -474,7 +457,7 @@
     return map[action] || "more";
   }
 
-  function createIconBtn(iconSpec, title, onClick, className = "icon-btn") {
+  function createIconBtn(iconSpec, title, onClick, className = "icon-btn", tooltipKind = "") {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = className;
@@ -486,9 +469,9 @@
     } else {
       btn.appendChild(svgIcon(iconSpec));
     }
-    btn.addEventListener("mouseenter", () => scheduleTooltipFor(btn, title));
+    btn.addEventListener("mouseenter", () => scheduleTooltipFor(btn, title, tooltipKind));
     btn.addEventListener("mouseleave", hideTooltip);
-    btn.addEventListener("focus", () => scheduleTooltipFor(btn, title));
+    btn.addEventListener("focus", () => scheduleTooltipFor(btn, title, tooltipKind));
     btn.addEventListener("blur", hideTooltip);
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -496,6 +479,16 @@
       onClick(e, btn);
     });
     return btn;
+  }
+
+  function createHelpBtn(helpText, className = "icon-btn row-help-btn") {
+    return createIconBtn(
+      "help",
+      helpText,
+      (_e, btn) => scheduleTooltipFor(btn, helpText, "help"),
+      className,
+      "help"
+    );
   }
 
   function closeMenus() {
@@ -513,6 +506,10 @@
 
   function positionMenu(menuEl, x, y) {
     menuEl.classList.remove("hidden");
+    // Measure from the viewport origin: a fixed panel's width is shrink-to-fit
+    // and would be capped by whatever left/top it held before.
+    menuEl.style.left = "0px";
+    menuEl.style.top = "0px";
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const rect = menuEl.getBoundingClientRect();
@@ -568,16 +565,39 @@
             btn.classList.add("active");
           }
           renderMenuItems(contextSubmenuEl, entry.children, true);
-          const itemRect = btn.getBoundingClientRect();
+          // Measure the submenu from the viewport origin with no width cap, so a
+          // leftover position or size cannot shrink its shrink-to-fit width.
+          contextSubmenuEl.style.left = "0px";
+          contextSubmenuEl.style.top = "0px";
+          contextSubmenuEl.style.minWidth = "";
+          contextSubmenuEl.style.maxWidth = "";
           contextSubmenuEl.classList.remove("hidden");
+          const vw = window.innerWidth;
+          const vh = window.innerHeight;
           const subRect = contextSubmenuEl.getBoundingClientRect();
+          const itemRect = btn.getBoundingClientRect();
           let subLeft = itemRect.right - 2;
-          if (subLeft + subRect.width > window.innerWidth - 4) {
-            subLeft = Math.max(4, itemRect.left - subRect.width + 2);
+          if (subLeft + subRect.width > vw - 4) {
+            const flippedLeft = itemRect.left - subRect.width - 2;
+            if (flippedLeft >= 4) {
+              // Open to the left of the parent menu, never over it.
+              subLeft = flippedLeft;
+            } else {
+              // Neither side fits: narrow the submenu to the roomier side instead
+              // of moving or covering the parent menu. Moving the anchor menu
+              // makes the pointer leave and re-enter it, which flickers both.
+              const rightRoom = vw - 4 - (itemRect.right - 2);
+              const leftRoom = itemRect.left - 6;
+              const useLeft = leftRoom >= rightRoom;
+              const width = Math.min(subRect.width, Math.max(useLeft ? leftRoom : rightRoom, 96));
+              contextSubmenuEl.style.minWidth = `${width}px`;
+              contextSubmenuEl.style.maxWidth = `${width}px`;
+              subLeft = useLeft ? Math.max(4, itemRect.left - width - 2) : itemRect.right - 2;
+            }
           }
           let subTop = itemRect.top;
-          if (subTop + subRect.height > window.innerHeight - 4) {
-            subTop = Math.max(4, window.innerHeight - subRect.height - 4);
+          if (subTop + subRect.height > vh - 4) {
+            subTop = Math.max(4, vh - subRect.height - 4);
           }
           contextSubmenuEl.style.left = `${subLeft}px`;
           contextSubmenuEl.style.top = `${subTop}px`;
@@ -731,6 +751,11 @@
         })
       );
       leftGroup.appendChild(
+        createIconBtn("report", uiStrings.openReport || "Reports", () => {
+          vscode.postMessage({ type: "toolbarAction", action: "openReport" });
+        })
+      );
+      leftGroup.appendChild(
         createIconBtn("database", uiStrings.sessionManager || "Session Manager", () => {
           vscode.postMessage({ type: "toolbarAction", action: "openSessionManager" });
         })
@@ -758,6 +783,9 @@
           vscode.postMessage({ type: "toolbarAction", action: "openSettings" });
         })
       );
+      if (uiStrings.helpGtd) {
+        rightGroup.appendChild(createHelpBtn(uiStrings.helpGtd, "icon-btn"));
+      }
     } else if (tab === "notes") {
       const notesFilterText = (appState.notesTab && appState.notesTab.filterText) || "";
       const fBtn = createIconBtn("filter", uiStrings.filterNotes || "Filter Notes", () => {
@@ -1066,28 +1094,31 @@
             vscode.postMessage({ type: "sessionAction", action: "openInHerdr", provider: session.provider, id: session.id })
         }
       ];
-      if (session.provider === "codex") {
+      const providerActions = new Set(
+        (providerMeta.sessionActionsByProvider || {})[session.provider] || []
+      );
+      if (providerActions.has("openInCodexApp")) {
         externalItems.push({
           id: "openInCodexApp",
-          providerIcon: "codex",
+          providerIcon: session.provider,
           label: uiStrings.resumeInCodexApp || "Resume in ChatGPT",
           onSelect: () =>
             vscode.postMessage({ type: "sessionAction", action: "openInCodexApp", provider: session.provider, id: session.id })
         });
-        if (caps.codexIdePanelEnabled) {
-          externalItems.push({
-            id: "openInCodexIdePanel",
-            providerIcon: "codex",
-            label: uiStrings.resumeInCodexIdePanel || "Resume in Codex IDE Panel",
-            onSelect: () =>
-              vscode.postMessage({ type: "sessionAction", action: "openInCodexIdePanel", provider: session.provider, id: session.id })
-          });
-        }
       }
-      if (session.provider === "claude") {
+      if (providerActions.has("openInCodexIdePanel")) {
+        externalItems.push({
+          id: "openInCodexIdePanel",
+          providerIcon: session.provider,
+          label: uiStrings.resumeInCodexIdePanel || "Resume in Codex IDE Panel",
+          onSelect: () =>
+            vscode.postMessage({ type: "sessionAction", action: "openInCodexIdePanel", provider: session.provider, id: session.id })
+        });
+      }
+      if (providerActions.has("openInClaudeCodePanel")) {
         externalItems.push({
           id: "openInClaudeCodePanel",
-          providerIcon: "claude",
+          providerIcon: session.provider,
           label: uiStrings.resumeInClaudeCodePanel || "Resume in Claude Code Panel",
           onSelect: () =>
             vscode.postMessage({ type: "sessionAction", action: "openInClaudeCodePanel", provider: session.provider, id: session.id })
@@ -1652,6 +1683,30 @@
     return row;
   }
 
+  function renderFilterHintRow(listed, total) {
+    const key = "hint:projectsFilter";
+    const sig = rowSig(listed, total);
+    const reused = reusableRow(key, sig);
+    if (reused) {
+      return reused;
+    }
+    const row = document.createElement("div");
+    row.className = "tree-row filter-hint-row";
+    row.dataset.key = key;
+    row.dataset.sig = sig;
+    row.style.paddingLeft = `${8 + 14}px`;
+    const label = document.createElement("span");
+    label.className = "row-label";
+    label.textContent = String(
+      uiStrings.filterProjectsTruncated ||
+        "Showing the first {0} of {1} matches. Type more to narrow the filter."
+    )
+      .replace("{0}", String(listed))
+      .replace("{1}", String(total));
+    row.appendChild(label);
+    return row;
+  }
+
   function renderShowMoreRow(level, remaining, onClick, rowKey = "") {
     const key = `more:${rowKey}`;
     const sig = rowSig(level, remaining);
@@ -1682,8 +1737,130 @@
     return row;
   }
 
-  function renderSectionHeader(id, label, iconName, countText, moveMeta) {
+  function postProjectFilter(query) {
+    clearTimeout(projectFilterTimer);
+    projectFilterTimer = null;
+    projectFilterPosted = true;
+    vscode.postMessage({ type: "filterProjects", query });
+  }
+
+  function scheduleProjectFilterPost() {
+    clearTimeout(projectFilterTimer);
+    projectFilterPosted = true;
+    projectFilterTimer = setTimeout(() => {
+      projectFilterTimer = null;
+      vscode.postMessage({ type: "filterProjects", query: projectFilterQuery });
+    }, 120);
+  }
+
+  function toggleProjectsFilterInput() {
+    closeMenus();
+    if (projectFilterExpanded && !projectFilterQuery) {
+      projectFilterExpanded = false;
+      postProjectFilter("");
+    } else {
+      projectFilterExpanded = true;
+      projectFilterFocusRequested = true;
+      collapsedSections["sessions:projects"] = false;
+      persistLocalState();
+    }
+    renderTree();
+  }
+
+  function renderProjectFilterRow() {
+    const key = "proj:filter";
+    const sig = rowSig("project-filter");
+    const reused = reusableRow(key, sig);
+    if (reused) {
+      pushTreeRow(reused);
+      return;
+    }
+    const row = document.createElement("div");
+    row.className = "tree-row project-filter-row";
+    row.dataset.key = key;
+    row.dataset.sig = sig;
+    row.setAttribute("role", "search");
+    row.style.paddingLeft = `${8 + 14}px`;
+
+    const icon = document.createElement("span");
+    icon.className = "row-codicon project-filter-icon";
+    icon.appendChild(svgIcon("search"));
+    row.appendChild(icon);
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "project-filter-input";
+    input.value = projectFilterQuery;
+    input.placeholder = uiStrings.filterProjectsPlaceholder || "Filter projects by name";
+    input.setAttribute("aria-label", uiStrings.filterProjects || "Filter Projects");
+    input.spellcheck = false;
+    row.appendChild(input);
+
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "project-filter-clear";
+    clearBtn.textContent = "×";
+    clearBtn.title = uiStrings.clearProjectFilter || "Clear Project Filter";
+    clearBtn.setAttribute("aria-label", clearBtn.title);
+    row.appendChild(clearBtn);
+
+    const syncClear = () => clearBtn.classList.toggle("hidden", input.value.length === 0);
+    syncClear();
+
+    input.addEventListener("input", () => {
+      projectFilterQuery = input.value;
+      syncClear();
+      if (!projectFilterComposing) {
+        scheduleProjectFilterPost();
+      }
+    });
+    input.addEventListener("compositionstart", () => {
+      projectFilterComposing = true;
+    });
+    input.addEventListener("compositionend", () => {
+      projectFilterComposing = false;
+      projectFilterQuery = input.value;
+      syncClear();
+      scheduleProjectFilterPost();
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (input.value) {
+          input.value = "";
+          projectFilterQuery = "";
+          syncClear();
+          postProjectFilter("");
+        } else {
+          projectFilterExpanded = false;
+          postProjectFilter("");
+          renderTree();
+        }
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        postProjectFilter(projectFilterQuery);
+      }
+    });
+    clearBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      input.value = "";
+      projectFilterQuery = "";
+      syncClear();
+      input.focus();
+      postProjectFilter("");
+    });
+    row.addEventListener("click", (e) => {
+      if (e.target !== input && e.target !== clearBtn) {
+        input.focus();
+      }
+    });
+    pushTreeRow(row);
+  }
+
+  function renderSectionHeader(id, label, iconName, countText, moveMeta, helpText, options = {}) {
     const expanded = !collapsedSections[id];
+    const filterActive = Boolean(options.filterActive);
     const key = `sec:${id}`;
     const sig = rowSig(
       expanded ? 1 : 0,
@@ -1692,7 +1869,9 @@
       countText || "",
       moveMeta ? moveMeta.kind : "",
       moveMeta && moveMeta.canUp ? 1 : 0,
-      moveMeta && moveMeta.canDown ? 1 : 0
+      moveMeta && moveMeta.canDown ? 1 : 0,
+      helpText || "",
+      filterActive ? 1 : 0
     );
     const reused = reusableRow(key, sig);
     if (reused) {
@@ -1716,6 +1895,19 @@
     labelEl.className = "row-label";
     labelEl.textContent = label;
     main.appendChild(labelEl);
+    if (helpText) {
+      main.appendChild(createHelpBtn(helpText));
+    }
+    if (options.onFilter) {
+      main.appendChild(
+        createIconBtn(
+          "filter",
+          uiStrings.filterProjects || "Filter Projects",
+          options.onFilter,
+          `icon-btn row-filter-btn${filterActive ? " active" : ""}`
+        )
+      );
+    }
     row.appendChild(main);
 
     if (countText) {
@@ -1812,8 +2004,8 @@
     renderWarnings(data.warnings);
     const currentProjects = data.currentProjects || [];
     const order = data.sectionOrder || [
-      "recentRoot",
       "currentProjectRoot",
+      "recentRoot",
       "favoritesRoot",
       "projectsRoot",
       "archivedRoot"
@@ -1824,6 +2016,7 @@
       currentProjects.length === 0 &&
       data.favorites.length === 0 &&
       data.projects.items.length === 0 &&
+      !data.projects.filterText &&
       archivedCount === 0 &&
       !data.recent.emptyMessage
     ) {
@@ -1874,7 +2067,8 @@
           uiStrings.sectionRecent || "Recent Sessions",
           "clock",
           data.recent.items.length ? String(data.recent.items.length) : "",
-          moveMeta
+          moveMeta,
+          uiStrings.helpSectionRecent
         );
         pushTreeRow(row);
         if (expanded) {
@@ -1907,42 +2101,52 @@
           uiStrings.sectionFavorites || "Favorite Projects",
           "star",
           data.favorites.length ? String(data.favorites.length) : "",
-          moveMeta
+          moveMeta,
+          uiStrings.helpSectionFavorites
         );
         pushTreeRow(row);
         if (expanded) {
           renderProjectList(data.favorites, 1, false, "fav");
         }
       } else if (sectionKind === "projectsRoot") {
+        const projectsFilterText = String(data.projects.filterText || "");
+        const projectCountText = projectsFilterText
+          ? String(data.projects.totalMatches ?? data.projects.items.length)
+          : data.projects.items.length
+            ? String(data.projects.items.length)
+            : "";
         const { row, expanded } = renderSectionHeader(
           "sessions:projects",
           uiStrings.sectionProjects || "Projects",
           "folder",
-          data.projects.items.length ? String(data.projects.items.length) : "",
-          moveMeta
+          projectCountText,
+          moveMeta,
+          uiStrings.helpSectionProjects,
+          {
+            filterActive: Boolean(projectsFilterText) || projectFilterExpanded,
+            onFilter: toggleProjectsFilterInput
+          }
         );
         pushTreeRow(row);
         if (expanded) {
-          for (const proj of data.projects.items) {
-            const childScope = `top:${proj.key}`;
-            pushTreeRow(renderProjectRow(proj, 1, { keyScope: "top" }));
-            if (proj.expanded) {
-              for (const s of proj.sessions) {
-                pushTreeRow(renderSessionRow(s, 2, childScope));
-              }
-              if (proj.remaining > 0) {
-                pushTreeRow(
-                  renderShowMoreRow(
-                    2,
-                    proj.remaining,
-                    () => vscode.postMessage({ type: "showMore", target: "projectSessions", projectKey: proj.key }),
-                    `top:${proj.key}`
-                  )
-                );
-              }
+          if (projectFilterExpanded || projectsFilterText) {
+            renderProjectFilterRow();
+          }
+          if (projectsFilterText) {
+            const totalMatches = Number(data.projects.totalMatches ?? data.projects.items.length);
+            if (data.projects.items.length < totalMatches) {
+              pushTreeRow(renderFilterHintRow(data.projects.items.length, totalMatches));
             }
           }
-          if (data.projects.remaining > 0) {
+          if (projectsFilterText && data.projects.items.length === 0) {
+            renderEmptyState(
+              uiStrings.filterProjectsEmpty || "No projects match the filter",
+              undefined,
+              "projectsFilter"
+            );
+          }
+          renderProjectList(data.projects.items, 1, false, "top");
+          if (!projectsFilterText && data.projects.remaining > 0) {
             pushTreeRow(
               renderShowMoreRow(
                 1,
@@ -1960,7 +2164,8 @@
           uiStrings.sectionArchived || "Archived",
           "archive",
           archived.totalCount ? String(archived.totalCount) : "",
-          moveMeta
+          moveMeta,
+          uiStrings.helpSectionArchived
         );
         pushTreeRow(row);
         if (expanded) {
@@ -2184,7 +2389,7 @@
       {
         id: "sendNoteToHerdr",
         icon: "terminal",
-        label: uiStrings.sendNoteToHerdr || "Send Note (@path) to Herdr",
+        label: uiStrings.sendNoteToHerdr || "Insert Note Reference (@path) into Session",
         onSelect: () => vscode.postMessage({ type: "noteAction", action: "sendNoteToHerdr", noteId: note.noteId })
       },
       {
@@ -2696,6 +2901,9 @@
       label.className = "row-label";
       label.textContent = uiStrings.notesLibrary || "Library";
       main.appendChild(label);
+      if (uiStrings.helpNotesLibrary) {
+        main.appendChild(createHelpBtn(uiStrings.helpNotesLibrary));
+      }
       libRow.appendChild(main);
 
       const badges = document.createElement("span");
@@ -2779,7 +2987,9 @@
       "notes:projects",
       uiStrings.notesProjects || "Projects",
       "folder",
-      data.projectGroups.length ? String(data.projectGroups.length) : ""
+      data.projectGroups.length ? String(data.projectGroups.length) : "",
+      undefined,
+      uiStrings.helpNotesProjects
     );
     pushTreeRow(projSection.row);
     if (projSection.expanded) {
@@ -2802,7 +3012,9 @@
       "notes:sessions",
       uiStrings.notesSessions || "Sessions",
       "chat",
-      data.sessionGroups.length ? String(data.sessionGroups.length) : ""
+      data.sessionGroups.length ? String(data.sessionGroups.length) : "",
+      undefined,
+      uiStrings.helpNotesSessions
     );
     pushTreeRow(sessSection.row);
     if (sessSection.expanded) {
@@ -2833,7 +3045,9 @@
         "notes:archived",
         uiStrings.sectionArchived || "Archived",
         "archive",
-        String(archived.totalCount)
+        String(archived.totalCount),
+        undefined,
+        uiStrings.helpNotesArchived
       );
       pushTreeRow(archSection.row);
       if (archSection.expanded) {
@@ -2881,6 +3095,15 @@
 
   function renderTree() {
     refreshStaticRev();
+    const focusedFilterInput =
+      document.activeElement &&
+      document.activeElement.classList &&
+      document.activeElement.classList.contains("project-filter-input")
+        ? document.activeElement
+        : null;
+    const filterCaret = focusedFilterInput
+      ? [focusedFilterInput.selectionStart, focusedFilterInput.selectionEnd]
+      : null;
     treeRows = [];
     existingRowByKey = new Map();
     for (const child of treeRootEl.children) {
@@ -2906,6 +3129,21 @@
       }
     }
     commitTreeRows();
+    if (projectFilterFocusRequested) {
+      const filterInput = treeRootEl.querySelector(".project-filter-input");
+      if (filterInput) {
+        projectFilterFocusRequested = false;
+        filterInput.focus();
+      }
+    } else if (focusedFilterInput) {
+      const filterInput = treeRootEl.querySelector(".project-filter-input");
+      if (filterInput && document.activeElement !== filterInput) {
+        filterInput.focus({ preventScroll: true });
+        if (filterCaret && typeof filterInput.setSelectionRange === "function") {
+          filterInput.setSelectionRange(filterCaret[0], filterCaret[1]);
+        }
+      }
+    }
   }
 
   function renderMcpPromoBanner() {
@@ -3000,6 +3238,108 @@
     ])}`;
   }
 
+  let whatsNewSanitizeHookRegistered = false;
+
+  function ensureWhatsNewSanitizeHook() {
+    if (whatsNewSanitizeHookRegistered || typeof DOMPurify === "undefined" || typeof DOMPurify.addHook !== "function") {
+      return;
+    }
+    whatsNewSanitizeHookRegistered = true;
+    DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+      if (node.tagName === "A" && node.hasAttribute("href")) {
+        node.setAttribute("target", "_blank");
+        node.setAttribute("rel", "noopener noreferrer");
+      }
+    });
+  }
+
+  function renderWhatsNewMarkdown(markdown) {
+    if (typeof marked === "undefined" || typeof DOMPurify === "undefined") {
+      return null;
+    }
+    try {
+      ensureWhatsNewSanitizeHook();
+      const html = marked.parse(markdown || "", { gfm: true, breaks: false });
+      return DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
+    } catch {
+      return null;
+    }
+  }
+
+  function hideWhatsNewOverlay() {
+    if (!whatsNewOverlayEl) {
+      return;
+    }
+    whatsNewOverlayEl.classList.add("hidden");
+  }
+
+  function renderWhatsNewOverlay() {
+    if (!whatsNewOverlayEl) {
+      return;
+    }
+    const notice = appState && appState.whatsNew;
+    if (
+      !notice ||
+      !Array.isArray(notice.releases) ||
+      notice.releases.length === 0 ||
+      notice.id === dismissedWhatsNewId
+    ) {
+      hideWhatsNewOverlay();
+      return;
+    }
+    if (renderedWhatsNewId !== notice.id) {
+      renderedWhatsNewId = notice.id;
+      if (whatsNewTitleEl) {
+        whatsNewTitleEl.textContent = uiStrings.whatsNewTitle || "What's New";
+      }
+      if (whatsNewVersionEl) {
+        whatsNewVersionEl.textContent = "v" + (notice.version || "");
+      }
+      if (whatsNewDismissEl) {
+        whatsNewDismissEl.textContent = uiStrings.whatsNewDismiss || "Got it";
+      }
+      if (whatsNewCloseEl) {
+        whatsNewCloseEl.setAttribute("aria-label", uiStrings.whatsNewDismiss || "Got it");
+      }
+      if (whatsNewBodyEl) {
+        whatsNewBodyEl.innerHTML = "";
+        for (const release of notice.releases) {
+          const section = document.createElement("section");
+          section.className = "whats-new-release";
+          if (notice.releases.length > 1) {
+            const title = document.createElement("h3");
+            title.className = "whats-new-release-title";
+            title.textContent = "v" + release.version;
+            section.appendChild(title);
+          }
+          const body = document.createElement("div");
+          body.className = "whats-new-release-body";
+          const markdown = typeof release.markdown === "string" ? release.markdown : "";
+          const html = renderWhatsNewMarkdown(markdown);
+          if (html !== null) {
+            body.innerHTML = html;
+            body.classList.add("markdown-body");
+          } else {
+            body.textContent = release.body || "";
+          }
+          section.appendChild(body);
+          whatsNewBodyEl.appendChild(section);
+        }
+        whatsNewBodyEl.scrollTop = 0;
+      }
+    }
+    whatsNewOverlayEl.classList.remove("hidden");
+  }
+
+  function dismissWhatsNew() {
+    const id = appState && appState.whatsNew ? appState.whatsNew.id : null;
+    if (id !== null && id !== undefined) {
+      dismissedWhatsNewId = id;
+    }
+    hideWhatsNewOverlay();
+    vscode.postMessage({ type: "dismissWhatsNew" });
+  }
+
   function renderAll() {
     if (!appState) {
       return;
@@ -3021,6 +3361,7 @@
       renderMcpPromoBanner();
     }
     renderTree();
+    renderWhatsNewOverlay();
   }
 
   document.addEventListener("visibilitychange", () => {
@@ -3136,6 +3477,9 @@
     if (msg.providerIcons !== undefined) {
       providerIcons = msg.providerIcons || {};
     }
+    if (msg.providerMeta !== undefined && msg.providerMeta) {
+      providerMeta = msg.providerMeta;
+    }
     if (msg.collapseAll) {
       Object.keys(expandedNoteGroups).forEach((k) => {
         if (k !== "notes:library" && k !== "notes:projects" && k !== "notes:sessions") {
@@ -3152,9 +3496,22 @@
       providerIcons,
       menuConfig: msg.menuConfig !== undefined ? msg.menuConfig : lastMenuConfig
     });
+    const hostProjectFilter = msg.sessionsTab && msg.sessionsTab.projects
+      ? msg.sessionsTab.projects.filterText
+      : "";
+    if (!projectFilterPosted && hostProjectFilter) {
+      projectFilterQuery = String(hostProjectFilter);
+      projectFilterExpanded = true;
+    }
     renderAll();
   });
 
+  if (whatsNewCloseEl) {
+    whatsNewCloseEl.addEventListener("click", dismissWhatsNew);
+  }
+  if (whatsNewDismissEl) {
+    whatsNewDismissEl.addEventListener("click", dismissWhatsNew);
+  }
   document.addEventListener("click", (e) => {
     if (!contextMenuEl.contains(e.target) && !contextSubmenuEl.contains(e.target)) {
       closeMenus();
@@ -3162,6 +3519,10 @@
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if (whatsNewOverlayEl && !whatsNewOverlayEl.classList.contains("hidden")) {
+        dismissWhatsNew();
+        return;
+      }
       hideTooltip();
       closeMenus();
     }

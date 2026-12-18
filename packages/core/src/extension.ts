@@ -1,3 +1,4 @@
+export type { BuiltinAgentProvider } from "./catalog/types";
 export { resolvePanelHome, catalogDbPath, searchIndexDbPath } from "./panelHome";
 export {
   UI_LANGUAGE_SETTING,
@@ -193,7 +194,6 @@ export {
   listBackgroundAutoRenameCandidates,
   claimSessionAutoRename,
   markSessionAutoRenameDone,
-  markSessionAutoRenameSkipped,
   markSessionAutoRenameFailed,
   setUserTitleIfUnsetInCatalog
 } from "./catalog/autoRenameState";
@@ -223,3 +223,100 @@ export type {
   SyncSearchIndexOptions,
   SearchIndexSyncStats
 } from "./search";
+export type { ReportEntry, ReportLevel } from "./report/schema";
+export {
+  reportLevelForPeriod,
+  entryIdForPeriod,
+  dayKeyFromDate,
+  dayKeyFromMs,
+  isoWeekLabelFromDate,
+  viewMonthKey,
+  parseDayRange,
+  parseWeekRange,
+  parseMonthRange,
+  rangeForPeriod,
+  paddedMonthRange,
+  calendarCells,
+  periodKeyFromEntry,
+  digestIndex,
+  isFuturePeriod
+} from "./report/calendar";
+export type {
+  ReportPeriodType,
+  CalendarPeriodRange,
+  CalendarCell
+} from "./report/calendar";
+export {
+  legacyDesktopDbPath,
+  upsertReportEntry,
+  getReportEntry,
+  listReportEntriesInRange,
+  listReportEntryIdsInRange,
+  listSessionsInRange,
+  listSessionDayKeysInRange
+} from "./report/store";
+export {
+  ProviderRegistry,
+  providerRegistry,
+  BUILTIN_AGENT_PLUGINS,
+  BUNDLED_AGENT_PLUGINS,
+  registerBuiltinAgentPlugins,
+  RESERVED_PLUGIN_SETTING_KEYS,
+  getPluginHomeSettingKey,
+  getPluginPhysicalSettingKeys,
+  getPluginSettingPhysicalKey,
+  normalizePluginSettingValue,
+  resolvePluginSettings,
+  PluginManager,
+  generateExternalPluginArtifacts,
+  pluginDirs,
+  readPluginStoreState,
+  validateAgentPluginManifest,
+  writeGeneratedExternalPlugin,
+  writePluginStoreState,
+  checkAgentPlugin,
+  checkAgentPlugins,
+  firstCommandToken,
+  resolveExecutablePath,
+  type PluginHealthCheck,
+  type PluginHealthReport,
+  type PluginHealthStatus,
+  type PluginSelfCheckOptions,
+  shellQuote,
+  shellQuotePathForAtRef
+} from "./providers";
+export type {
+  AgentAcpLaunchContext,
+  AgentAcpSpec,
+  AgentAliasRule,
+  AgentCapabilities,
+  AgentCliHandoffContext,
+  AgentCliSpec,
+  AgentHomeSpec,
+  AgentIconKind,
+  AgentIconSpec,
+  AgentMcpConfigFormat,
+  AgentMcpEnv,
+  AgentMcpSpec,
+  AgentPlugin,
+  AgentPluginManifest,
+  AgentPluginHooks,
+  AgentPluginGenerationInput,
+  AgentSettingDef,
+  AgentSettingType,
+  AgentSettingValue,
+  ResolvePluginSettingsOptions,
+  ResolvedPluginSettingValue,
+  ResolvedPluginSettings,
+  PluginLoadInfo,
+  PluginLoadReport,
+  PluginManagerEntry,
+  PluginManagerOptions,
+  AgentPluginSelfCheckContext,
+  AgentPluginSelfCheckItem,
+  AgentPluginSelfCheckResult,
+  PluginStoreState,
+  ProviderSyncContext,
+  ProviderSyncResult,
+  ProviderSyncSession
+} from "./providers";

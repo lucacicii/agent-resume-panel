@@ -2,22 +2,19 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { acpThreadPath } from "../acp/store";
 import { isGtdStatus, type GtdStatus } from "../gtd/types";
-import { normalizeProjectPath, toPortableKey, expandHome } from "../pathUtils";
+import { normalizeProjectPath, toPortableKey } from "../pathUtils";
+import { providerRegistry } from "../providers/registry";
 import {
-  extractAgyTurns,
   extractAlmaTurnsMap,
   extractJsonlFilesTurns,
   extractJsonlTurnWindow,
   getCachedJsonlTurnCount,
   extractOpenCodeTurnsMap,
-  loadAgyHistoryFallbackMap,
   parseTranscriptRefsJson,
-  resolveAgySessionLogFiles,
   turnsToBodyText,
   type SessionTurn
 } from "../search/extract";
 import { escapeSqlLiteral, runSqliteReadOnlyJson } from "../sqlite";
-import { DEFAULT_AGENT_HOMES } from "../transcript/homes";
 import {
   type AgentProvider,
   type AgentSession,
@@ -145,18 +142,23 @@ function evictTurnsCache(): void {
   }
 }
 
+function turnSchemaFor(provider: string) {
+  return providerRegistry.get(provider)?.manifest.turnSchema ?? "generic";
+}
+
 async function loadJsonlTurnsCached(
   filePaths: string[],
   provider: string
 ): Promise<SessionTurn[]> {
-  const key = `${provider}\0${filePaths.join("|")}`;
+  const schema = turnSchemaFor(provider);
+  const key = `${JSON.stringify(schema)}\0${filePaths.join("|")}`;
   const sig = await transcriptSig(filePaths);
   const cached = turnsCache.get(key);
   if (cached && cached.sig === sig) {
     touchTurnsCache(key, cached);
     return cached.turns;
   }
-  const turns = await extractJsonlFilesTurns(filePaths, provider);
+  const turns = await extractJsonlFilesTurns(filePaths, schema);
   const existing = turnsCache.get(key);
   if (existing) {
     turnsCacheChars -= existing.chars;
@@ -381,40 +383,21 @@ async function loadSessionTurns(options: {
   }
 
   if (refs?.kind === "sqlite" && refs.dbPath) {
-    const isAlma = refs.dialect === "alma" || options.provider === "alma";
+    const isAlma = refs.dialect === "alma";
     const map = isAlma
       ? await extractAlmaTurnsMap(refs.dbPath, [options.sessionId])
       : await extractOpenCodeTurnsMap(refs.dbPath, [options.sessionId]);
     return map.get(options.sessionId) ?? [];
   }
 
-  if (options.provider === "agy") {
-    const agyHome = options.antigravityHome ?? expandHome(DEFAULT_AGENT_HOMES.antigravityHome);
-    const resolvedLogs = await resolveAgySessionLogFiles(agyHome, options.sessionId);
-    const logFiles =
-      resolvedLogs.length > 0
-        ? resolvedLogs
-        : (refs?.paths ?? []).filter((p) => path.basename(p) !== "history.jsonl");
-    if (logFiles.length > 0) {
-      const turns = await extractAgyTurns(logFiles);
-      if (turns.length > 0) {
-        return turns;
-      }
-    }
-    const fallbackMap = await loadAgyHistoryFallbackMap(agyHome);
-    const rawFallback = fallbackMap.get(options.sessionId) ?? "";
-    if (!rawFallback) {
-      return [];
-    }
-    return rawFallback
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((text, idx) => ({
-        index: idx + 1,
-        role: "user" as const,
-        text
-      }));
+  const loadTurns = providerRegistry.get(options.provider)?.hooks.search?.loadTurns;
+  if (loadTurns) {
+    return await loadTurns({
+      sessionId: options.sessionId,
+      panelHome: options.panelHome,
+      homePath: options.antigravityHome ?? providerRegistry.resolveHome(options.provider),
+      refs
+    });
   }
 
   if (refs?.paths && refs.paths.length > 0) {
@@ -466,10 +449,11 @@ async function loadSessionTurnsForSlice(
 
   const refs = parseTranscriptRefsJson(options.transcriptRefsRaw);
   const provider = options.provider === "chat" ? "chat" : options.provider;
+  const hasCustomTurns = Boolean(providerRegistry.get(options.provider)?.hooks.search?.loadTurns);
   const singleFile =
     options.provider === "chat"
       ? (refs?.threadPath as string | undefined) ?? acpThreadPath(options.panelHome, options.sessionId)
-      : options.provider !== "agy" &&
+      : !hasCustomTurns &&
           refs?.kind === "jsonl" &&
           Array.isArray(refs.paths) &&
           refs.paths.length === 1
@@ -479,7 +463,8 @@ async function loadSessionTurnsForSlice(
     return full();
   }
 
-  const total = await getCachedJsonlTurnCount(singleFile, provider);
+  const turnSchema = turnSchemaFor(provider);
+  const total = await getCachedJsonlTurnCount(singleFile, turnSchema);
   if (total === undefined) {
     return full();
   }
@@ -488,7 +473,7 @@ async function loadSessionTurnsForSlice(
     const turns =
       total === 0
         ? []
-        : await extractJsonlTurnWindow(singleFile, provider, { head: maxTurns });
+        : await extractJsonlTurnWindow(singleFile, turnSchema, { head: maxTurns });
     return { turns, totalTurns: total, windowed: true, rangeStart: 1, rangeEnd: turns.length };
   }
 
@@ -496,7 +481,7 @@ async function loadSessionTurnsForSlice(
     const turns =
       total === 0
         ? []
-        : await extractJsonlTurnWindow(singleFile, provider, { tail: maxTurns, totalTurns: total });
+        : await extractJsonlTurnWindow(singleFile, turnSchema, { tail: maxTurns, totalTurns: total });
     return {
       turns,
       totalTurns: total,
@@ -516,7 +501,7 @@ async function loadSessionTurnsForSlice(
   const turns =
     cappedEnd < startTurn
       ? []
-      : await extractJsonlTurnWindow(singleFile, provider, {
+      : await extractJsonlTurnWindow(singleFile, turnSchema, {
           rangeFrom: startTurn,
           rangeTo: cappedEnd
         });

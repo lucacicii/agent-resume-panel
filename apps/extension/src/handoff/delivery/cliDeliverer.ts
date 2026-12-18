@@ -1,9 +1,11 @@
 import * as vscode from "vscode";
 import { AgentProvider } from "../../history";
 import { ensureHerdrForHandoff, launchCommandInHerdr } from "../../terminal/herdrTerminal";
+import { terminalLocation } from "../../terminal/terminalLocation";
 import { HandoffDeliverer } from "./types";
 import { writeHandoffFile } from "./handoffFileWriter";
 import { buildHandoffCliLaunchCommand } from "./cliLaunch";
+import { getHandoffTargetLabel } from "../targets";
 
 export const cliHandoffDeliverer: HandoffDeliverer = {
   channel: "cli",
@@ -30,7 +32,7 @@ export const cliHandoffDeliverer: HandoffDeliverer = {
       filePath
     );
 
-    const terminalName = `Handoff → ${providerLabel(provider)}`;
+    const terminalName = `Handoff → ${getHandoffTargetLabel(provider)}`;
     if (await ensureHerdrForHandoff()) {
       const launched = await launchCommandInHerdr({
         cwd: input.projectPath,
@@ -38,7 +40,7 @@ export const cliHandoffDeliverer: HandoffDeliverer = {
         name: terminalName,
         labels: input.projectPath ? { workspace: input.projectPath } : undefined
       });
-      if (launched) {
+      if (launched.launched) {
         return {
           channel: "cli",
           detail: filePath
@@ -61,35 +63,3 @@ export const cliHandoffDeliverer: HandoffDeliverer = {
     };
   }
 };
-
-function terminalLocation(): vscode.TerminalOptions["location"] {
-  const config = vscode.workspace.getConfiguration("agentResume");
-  const configured = config.get<string>("terminalLocation", "editorBeside");
-  if (configured === "panel") {
-    return vscode.TerminalLocation.Panel;
-  }
-  return { viewColumn: vscode.ViewColumn.Beside };
-}
-
-function providerLabel(provider: AgentProvider): string {
-  switch (provider) {
-    case "codex":
-      return "Codex";
-    case "claude":
-      return "Claude";
-    case "agy":
-      return "Antigravity";
-    case "grok":
-      return "Grok Build";
-    case "opencode":
-      return "OpenCode";
-    case "pi":
-      return "Pi";
-    case "prime":
-      return "Prime Agent";
-    case "omp":
-      return "OMP";
-    default:
-      return provider;
-  }
-}

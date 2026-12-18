@@ -18,6 +18,7 @@ import { runAutoRename, runSummarize } from "./sessionAssistActions";
 import { openSettingsPanelToLlm } from "../settings/settingsPanel";
 import { LLM_API_KEY_SECRET } from "../settings/settingsSchema";
 import { t } from "../i18n";
+import { resumeTerminalSetting } from "../terminal/terminalLocation";
 import { getExtensionRoot } from "../util/extensionRoot";
 import { getSessionPreviewUiStrings } from "../webview/uiStrings";
 import { SessionTreeProvider } from "../tree/sessionTree";
@@ -230,7 +231,7 @@ async function handleResume(): Promise<void> {
     }
   }
 
-  await resumeSession(session, "vscode", activeContext);
+  await resumeSession(session, resumeTerminalSetting(), activeContext);
 }
 
 async function handleResumeWith(): Promise<void> {

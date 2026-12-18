@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import { providerRegistry } from "@agent-resume/core";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   type AgentProvider,
@@ -58,6 +59,7 @@ import {
   resetSearchIndexSchemaCache,
   resolveIndexedProjectId,
   setNotesGtdStatus,
+  writeGeneratedExternalPlugin,
   setProjectAliasById,
   setProjectPinnedInCatalog,
   setSessionSummaryInCatalog,
@@ -78,26 +80,19 @@ import type { McpResolvedPaths } from "./config.js";
 export const MCP_SERVER_NAME = "agent-resume";
 export const MCP_SERVER_VERSION = "0.1.0";
 
-const PROVIDER_VALUES = [
-  "codex",
-  "claude",
-  "agy",
-  "grok",
-  "opencode",
-  "pi",
-  "prime",
-  "omp",
-  "cursor",
-  "cursor-ide",
-  "alma",
-  "chat"
-] as const satisfies readonly AgentProvider[];
-
 const GTD_FILTER_VALUES = [...GTD_STATUSES, "untagged", "any-tagged"] as const;
 const ARCHIVE_SCOPE_VALUES = ["active", "archived", "all"] as const satisfies readonly CatalogArchiveScope[];
 
+const ProviderIdSchema = z
+  .string()
+  .min(1)
+  .transform((value) => value as AgentProvider)
+  .describe(
+    `Agent provider id (built-in or approved plugin; e.g. ${providerRegistry.ids().slice(0, 4).join(", ")}, chat, or an external plugin id).`
+  );
+
 const SessionTargetSchema = z.object({
-  provider: z.enum(PROVIDER_VALUES).describe("Agent provider."),
+  provider: ProviderIdSchema,
   sessionId: z.string().min(1).describe("Agent session ID.")
 });
 
@@ -163,9 +158,7 @@ async function syncSearchIndexIfPresent(paths: McpResolvedPaths): Promise<void> 
     catalogDbPath: paths.catalogDbPath,
     indexDbPath: paths.searchIndexDbPath,
     panelHome: paths.panelHome,
-    antigravityHome: paths.antigravityHome,
-    opencodeHome: paths.opencodeHome,
-    almaHome: paths.almaHome
+    homes: paths.pluginSettings.homes
   });
 }
 
@@ -736,9 +729,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
             catalogDbPath: paths.catalogDbPath,
             indexDbPath: paths.searchIndexDbPath,
             panelHome: paths.panelHome,
-            antigravityHome: paths.antigravityHome,
-            opencodeHome: paths.opencodeHome,
-            almaHome: paths.almaHome
+            homes: paths.pluginSettings.homes
           });
           lastSearchSyncMs = Date.now();
           lastSyncedAtIso = new Date(lastSearchSyncMs).toISOString();
@@ -858,7 +849,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .optional()
           .describe("Document columns to search. Defaults to all: ['session', 'acp', 'note']."),
         providers: z
-          .array(z.enum(PROVIDER_VALUES))
+          .array(ProviderIdSchema)
           .optional()
           .describe("Optional agent provider filter (e.g. ['claude', 'codex', 'agy'])."),
         projectPath: z
@@ -1054,10 +1045,9 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .string()
           .optional()
           .describe("Project path (required when scope='project' unless projectId is provided; optional filter otherwise)."),
-        provider: z
-          .enum(PROVIDER_VALUES)
-          .optional()
-          .describe("Session provider when querying session-scoped notes."),
+        provider: ProviderIdSchema.optional().describe(
+          "Session provider when querying session-scoped notes."
+        ),
         sessionId: z
           .string()
           .optional()
@@ -1301,7 +1291,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       description:
         "List indexed coding agent sessions (Codex, Claude Code, Antigravity, Cursor, OpenCode, Grok, Pi, Prime, OMP, ACP Chat) with filtering.",
       inputSchema: {
-        provider: z.enum(PROVIDER_VALUES).optional().describe("Filter by agent provider."),
+        provider: ProviderIdSchema.optional().describe("Filter by agent provider."),
         projectPath: z.string().optional().describe("Filter by project path."),
         gtdStatus: z.enum(GTD_FILTER_VALUES).optional().describe("Filter by session GTD status."),
         search: z
@@ -1353,7 +1343,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       description:
         "Read a specific coding-agent session's metadata, linked notes, and timestamped role-labeled conversation turns. Defaults to view='head' (5500 chars to stay inline under 8KB; pass larger maxChars if needed). Use view='tail' to check final outcome/completion status, view='around' with aroundQuery to jump straight to where a topic was discussed, or view='range' with fromTurn/toTurn to paginate. Set includeTurns=true only if you also need the structured turns array alongside formatted transcript text.",
       inputSchema: {
-        provider: z.enum(PROVIDER_VALUES).describe("Agent provider (e.g. codex, claude, agy, chat)."),
+        provider: ProviderIdSchema.describe("Agent provider (e.g. codex, claude, agy, chat)."),
         sessionId: z.string().min(1).describe("Session ID."),
         includeTranscript: z
           .boolean()
@@ -1441,20 +1431,20 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       const slice =
         includeTranscript === false
           ? undefined
-          : await readSessionTranscriptSlice({
-              panelHome: paths.panelHome,
-              antigravityHome: paths.antigravityHome,
-              provider,
-              sessionId,
-              transcriptRefsRaw: detail.transcriptRefsRaw,
-              view,
-              maxTurns,
-              fromTurn,
-              toTurn,
-              aroundQuery,
-              contextTurns,
-              maxChars: maxChars ?? MCP_GET_SESSION_DEFAULT_MAX_CHARS
-            });
+            : await readSessionTranscriptSlice({
+                panelHome: paths.panelHome,
+                antigravityHome: paths.pluginSettings.homes.agy ?? "",
+                provider,
+                sessionId,
+                transcriptRefsRaw: detail.transcriptRefsRaw,
+                view,
+                maxTurns,
+                fromTurn,
+                toTurn,
+                aroundQuery,
+                contextTurns,
+                maxChars: maxChars ?? MCP_GET_SESSION_DEFAULT_MAX_CHARS
+              });
 
       return jsonToolResult({
         session: detail.session,
@@ -1622,7 +1612,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       description:
         "Hide one or more indexed sessions from recent session lists in Agent Resume Panel without deleting native agent transcripts or files.",
       inputSchema: {
-        provider: z.enum(PROVIDER_VALUES).optional().describe("Provider for single-session archive."),
+        provider: ProviderIdSchema.optional().describe("Provider for single-session archive."),
         sessionId: z.string().optional().describe("Session ID for single-session archive."),
         sessions: z
           .array(SessionTargetSchema)
@@ -1647,7 +1637,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       description:
         "Restore one or more archived sessions back to active session lists (also restores their parent project if archived).",
       inputSchema: {
-        provider: z.enum(PROVIDER_VALUES).optional().describe("Provider for single-session restore."),
+        provider: ProviderIdSchema.optional().describe("Provider for single-session restore."),
         sessionId: z.string().optional().describe("Session ID for single-session restore."),
         sessions: z
           .array(SessionTargetSchema)
@@ -1779,7 +1769,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .optional()
           .describe("Filter to directories at or under a relative directory path under notes/."),
         projectPath: z.string().optional().describe("Filter by project path."),
-        provider: z.enum(PROVIDER_VALUES).optional().describe("Filter by session provider."),
+        provider: ProviderIdSchema.optional().describe("Filter by session provider."),
         sessionId: z.string().optional().describe("Filter by session ID."),
         archiveScope: z
           .enum(ARCHIVE_SCOPE_VALUES)
@@ -1859,7 +1849,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .optional()
           .describe("Logical project ID (from list_projects) resolved to projectPath (defaults scope='project')."),
         projectPath: z.string().optional().describe("Project path when scope='project'."),
-        provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
+        provider: ProviderIdSchema.optional().describe("Session provider when scope='session'."),
         sessionId: z.string().optional().describe("Session ID when scope='session'."),
         subPath: z.string().optional().describe("Optional nested subpath under the owner directory.")
       },
@@ -1992,7 +1982,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         relDir: z.string().optional().describe("Relative directory under notes/ (e.g. 'library/specs')."),
         scope: z.enum(["library", "project", "session"]).optional().describe("Owner scope when relDir is omitted."),
         projectPath: z.string().optional().describe("Project path when scope='project'."),
-        provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
+        provider: ProviderIdSchema.optional().describe("Session provider when scope='session'."),
         sessionId: z.string().optional().describe("Session ID when scope='session'."),
         subPath: z.string().optional().describe("Optional nested subpath under the owner directory.")
       },
@@ -2039,7 +2029,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         relDir: z.string().optional().describe("Relative directory under notes/ (e.g. 'library/specs')."),
         scope: z.enum(["library", "project", "session"]).optional().describe("Owner scope when relDir is omitted."),
         projectPath: z.string().optional().describe("Project path when scope='project'."),
-        provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
+        provider: ProviderIdSchema.optional().describe("Session provider when scope='session'."),
         sessionId: z.string().optional().describe("Session ID when scope='session'."),
         subPath: z.string().optional().describe("Optional nested subpath under the owner directory.")
       },
@@ -2083,7 +2073,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         "Assign a GTD status (inbox, next, waiting, someday, reference, done) to one or more CLI agent sessions without modifying native session transcripts. ACP chat sessions ('chat') are not supported.",
       inputSchema: {
         status: z.enum(GTD_STATUSES).describe("Target GTD status."),
-        provider: z.enum(PROVIDER_VALUES).optional().describe("Provider for single-session update."),
+        provider: ProviderIdSchema.optional().describe("Provider for single-session update."),
         sessionId: z.string().optional().describe("Session ID for single-session update."),
         sessions: z
           .array(SessionTargetSchema)
@@ -2145,7 +2135,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .string()
           .optional()
           .describe("Optional project directory filter when clearing by status."),
-        provider: z.enum(PROVIDER_VALUES).optional().describe("Provider for single-session clear."),
+        provider: ProviderIdSchema.optional().describe("Provider for single-session clear."),
         sessionId: z.string().optional().describe("Session ID for single-session clear."),
         sessions: z
           .array(SessionTargetSchema)
@@ -2362,7 +2352,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .optional()
           .describe("Logical project ID (from list_projects) resolved to projectPath (defaults scope='project')."),
         projectPath: z.string().optional().describe("Project path when scope='project' (optional for scope='session')."),
-        provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
+        provider: ProviderIdSchema.optional().describe("Session provider when scope='session'."),
         sessionId: z.string().optional().describe("Session ID when scope='session'."),
         subPath: z.string().optional().describe("Optional nested subpath under the owner directory."),
         title: z
@@ -2877,7 +2867,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .optional()
           .describe("Target logical project ID (from list_projects); automatically resolves localPath and creates the project note directory if needed."),
         projectPath: z.string().optional().describe("Project path when scope='project'."),
-        provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
+        provider: ProviderIdSchema.optional().describe("Session provider when scope='session'."),
         sessionId: z.string().optional().describe("Session ID when scope='session'."),
         subPath: z.string().optional().describe("Optional nested subpath under the target owner directory (auto-created if missing).")
       },
@@ -2995,7 +2985,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           .optional()
           .describe("Logical project ID (from list_projects) resolved to projectPath (defaults scope='project')."),
         projectPath: z.string().optional().describe("Project path when scope='project'."),
-        provider: z.enum(PROVIDER_VALUES).optional().describe("Session provider when scope='session'."),
+        provider: ProviderIdSchema.optional().describe("Session provider when scope='session'."),
         sessionId: z.string().optional().describe("Session ID when scope='session'."),
         subPath: z.string().optional().describe("Optional nested subpath under the target owner directory."),
         gtdStatus: z
@@ -3093,7 +3083,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       description:
         "Update a session's custom display title (userTitle) and/or summary in Agent Resume Panel's catalog without modifying native agent transcripts.",
       inputSchema: {
-        provider: z.enum(PROVIDER_VALUES).describe("Agent provider."),
+        provider: ProviderIdSchema.describe("Agent provider."),
         sessionId: z.string().min(1).describe("Agent session ID."),
         userTitle: z.string().min(1).optional().describe("Custom user-facing session title."),
         summary: z.string().min(1).optional().describe("Session summary text."),
@@ -3195,6 +3185,112 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         await syncSearchIndexAfterWrite();
         const project = await getProjectById(paths.catalogDbPath, resolvedProjectId);
         return jsonToolResult({ project });
+      } catch (error) {
+        return errorToolResult(error instanceof Error ? error.message : String(error));
+      }
+    }
+  );
+
+  server.registerTool(
+    "create_agent_plugin",
+    {
+      title: "Create Agent Resume Panel Plugin",
+      description:
+        "Generate an Agent Resume Panel plugin (manifest.json, deterministic SVG icon, and plugin.cjs hook scaffold) for a new coding agent. Writes to <panelHome>/plugins/<id>/<version>/ and marks it pending approval: it is NOT loaded or executed until the user trusts it in VS Code (or enables agentResume.plugins.autoApproveGenerated). Provide at least one capability (sync, cli, acp, mcp, settings, capabilities) and a home spec when sync is enabled. Code plugins must keep the generated first-line marker and export { manifest, hooks }. Declarative capabilities: home {settingKey, defaultPath, envVar}, sync {kind:'jsonl', sessionsSubdir, cwdField, titleField}, cli {resumeTemplate, newSessionTemplate, handoffTemplate} using {id},{cwd},{prompt},{handoffFile}, acp {command,args,description,supportsHandoff,clientCapabilitiesMeta}, mcp {clientId,label,format,configPath,detectPaths}, settings, capabilities; set newSessionActionId to the command id consumed by project/editor new-session UI.",
+      inputSchema: {
+        id: z.string().optional().describe("Lowercase plugin id; derived from name when omitted."),
+        name: z.string().min(1).describe("Display/name source for id derivation."),
+        label: z.string().min(1).describe("Display label shown in UI."),
+        newSessionActionId: z.string().optional().describe("Optional command id used by project/editor new-session UI; defaults to newExternalSession.<id>."),
+        description: z.string().optional(),
+        version: z.string().optional().describe("Semver, default 1.0.0."),
+        aliases: z.array(
+          z.object({
+            match: z.enum(["includes", "word"]),
+            token: z.string().min(1)
+          })
+        ).optional(),
+        home: z.object({
+          settingKey: z.string().min(1),
+          defaultPath: z.string().min(1),
+          envVar: z.string().optional()
+        }).optional(),
+        sync: z.object({
+          kind: z.literal("jsonl"),
+          sessionsSubdir: z.string().optional(),
+          cwdField: z.string().optional(),
+          titleField: z.string().optional()
+        }).optional(),
+        cli: z.object({
+          resumeTemplate: z.string().optional(),
+          newSessionTemplate: z.string().optional(),
+          handoffTemplate: z.string().optional(),
+          resumeUnsupportedMessage: z.string().optional()
+        }).optional(),
+        acp: z.object({
+          command: z.string().min(1),
+          args: z.array(z.string()).optional(),
+          description: z.string().optional(),
+          supportsHandoff: z.boolean().optional(),
+          clientCapabilitiesMeta: z.record(z.string(), z.unknown()).optional(),
+          labelKey: z.string().optional(),
+          descriptionKey: z.string().optional(),
+          settingsTitleKey: z.string().optional(),
+          settingsDescriptionKey: z.string().optional(),
+          settingsCommandDescriptionKey: z.string().optional(),
+          settingsArgsDescriptionKey: z.string().optional()
+        }).optional(),
+        mcp: z.object({
+          clientId: z.string().optional(),
+          label: z.string().optional(),
+          format: z.enum(["json-mcpServers", "json-vscode-servers", "json-opencode", "toml-mcp_servers"]).optional(),
+          configPath: z.string().optional(),
+          detectPaths: z.array(z.string()).optional()
+        }).optional(),
+        settings: z.array(
+          z.object({
+            key: z.string().min(1),
+            settingKey: z.string().optional(),
+            kind: z.enum(["showArchived", "showSubagent", "custom"]),
+            defaultValue: z.union([z.boolean(), z.string()]),
+            label: z.string().optional(),
+            description: z.string().optional()
+          })
+        ).optional(),
+        capabilities: z.object({
+          sync: z.boolean().optional(),
+          resume: z.boolean().optional(),
+          newSession: z.boolean().optional(),
+          preview: z.boolean().optional(),
+          rename: z.boolean().optional(),
+          handoffCli: z.boolean().optional(),
+          handoffAcp: z.boolean().optional(),
+          handoffCustomChannel: z.string().optional()
+        }).optional()
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async (input) => {
+      try {
+        const written = await writeGeneratedExternalPlugin(paths.panelHome, input);
+        return jsonToolResult({
+          status: "pending-approval",
+          manifest: {
+            id: written.manifest.id,
+            version: written.manifest.version,
+            label: written.manifest.label,
+            capabilities: written.manifest.capabilities
+          },
+          dir: written.dir,
+          files: written.files,
+          nextStep:
+            "Trust the plugin in Agent Resume Panel (VS Code: Plugins/approval prompt or agentResume.plugins.autoApproveGenerated=true), then reload the window so it can be loaded."
+        });
       } catch (error) {
         return errorToolResult(error instanceof Error ? error.message : String(error));
       }

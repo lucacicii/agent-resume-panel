@@ -5,6 +5,18 @@ import { AcpSessionRecord } from "./types";
 
 let activeAcpChatManager: AcpChatManager | undefined;
 
+export interface AcpNoteTarget {
+  id: string;
+  label: string;
+  provider: string;
+  projectPath: string;
+  insertText(text: string): Promise<boolean>;
+}
+
+export function listOpenAcpChatNoteTargets(): AcpNoteTarget[] {
+  return activeAcpChatManager ? activeAcpChatManager.listNoteTargets() : [];
+}
+
 export class AcpChatManager {
   private readonly panels = new Map<string, AcpChatPanel>();
 
@@ -55,6 +67,24 @@ export class AcpChatManager {
 
   hasPanel(id: string): boolean {
     return this.panels.has(id);
+  }
+
+  insertDraft(id: string, text: string): Promise<boolean> {
+    const panel = this.panels.get(id);
+    return panel ? panel.insertNoteReference(text) : Promise.resolve(false);
+  }
+
+  listNoteTargets(): AcpNoteTarget[] {
+    return [...this.panels.values()].map((panel) => {
+      const info = panel.noteDeliveryInfo;
+      return {
+        id: `acp:${info.id}`,
+        label: info.title,
+        provider: info.provider,
+        projectPath: info.projectPath,
+        insertText: (text: string) => panel.insertNoteReference(text)
+      };
+    });
   }
 
   revealPanel(id: string): boolean {

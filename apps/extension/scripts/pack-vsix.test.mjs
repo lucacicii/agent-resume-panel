@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { EXTENSION_BUNDLE_MARKER } from "./bundle-marker.mjs";
 import { packageVsix } from "./vsix-output.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -31,7 +32,10 @@ try {
   assert.deepEqual(stagedOut, ["arp-acp.cjs", "extension.js", "mcp-server.cjs"], "out/ must ship exactly the three bundles");
 
   const bundledEntry = fs.readFileSync(path.join(extRoot, "out", "extension.js"), "utf8");
-  assert.equal(/require\("\.\//.test(bundledEntry), false, "out/extension.js must be the esbuild bundle, not raw tsc output");
+  assert.ok(
+    bundledEntry.startsWith(EXTENSION_BUNDLE_MARKER),
+    "out/extension.js must be the esbuild bundle (bundler marker missing)"
+  );
 
   for (const inlined of ["@agent-resume", "@agentclientprotocol/sdk", "zod"]) {
     assert.ok(
@@ -44,6 +48,24 @@ try {
     const dependencyPath = path.join(extRoot, "node_modules", ...dependency.split("/"));
     assert.ok(fs.existsSync(dependencyPath), `VSIX must contain runtime dependency ${dependency}`);
   }
+
+  for (const vendorFile of [
+    "mermaid.min.js",
+    "chart.umd.min.js",
+    "panzoom.min.js",
+    "katex.min.js",
+    "katex.min.css",
+    "highlight.min.js",
+    "restty.esm.js"
+  ]) {
+    const vendorPath = path.join(extRoot, "vendor", vendorFile);
+    assert.ok(fs.existsSync(vendorPath), `VSIX must contain vendor/${vendorFile}`);
+    assert.ok(fs.statSync(vendorPath).size > 0, `VSIX vendor/${vendorFile} must not be empty`);
+  }
+  const vendorFontsDir = path.join(extRoot, "vendor", "fonts");
+  assert.ok(fs.existsSync(vendorFontsDir), "VSIX must contain vendor/fonts/");
+  const woff2Files = fs.readdirSync(vendorFontsDir).filter((f) => f.endsWith(".woff2"));
+  assert.ok(woff2Files.length > 0, "VSIX vendor/fonts/ must contain .woff2 font files");
 
   for (const metadata of ["pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpm-workspace-state-v1.json", ".npmrc"]) {
     assert.equal(fs.existsSync(path.join(extRoot, metadata)), false, `VSIX must exclude ${metadata}`);

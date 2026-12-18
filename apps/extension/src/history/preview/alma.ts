@@ -24,7 +24,7 @@ export async function previewAlmaSession(
   session: AgentSession,
   homes: PreviewHomes
 ): Promise<SessionPreviewResult> {
-  const dbPath = path.join(homes.almaHome, "chat_threads.db");
+  const dbPath = path.join(homes.homes.alma ?? "", "chat_threads.db");
   const sql = `
     SELECT message, timestamp
     FROM chat_messages

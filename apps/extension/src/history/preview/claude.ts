@@ -48,7 +48,7 @@ export async function previewClaudeSession(
   session: AgentSession,
   homes: PreviewHomes
 ): Promise<SessionPreviewResult> {
-  const projectRoot = path.join(homes.claudeHome, "projects");
+  const projectRoot = path.join(homes.homes.claude ?? "", "projects");
 
   // Fast path: the transcript file is named `<sessionId>.jsonl`; locate it directly instead
   // of reading and parsing every transcript on disk.

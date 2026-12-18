@@ -1,4 +1,6 @@
-export type AgentProvider =
+import { providerRegistry } from "../providers";
+
+export type BuiltinAgentProvider =
   | "codex"
   | "claude"
   | "agy"
@@ -12,8 +14,10 @@ export type AgentProvider =
   | "alma"
   | "chat";
 
+export type AgentProvider = BuiltinAgentProvider | (string & {});
+
 /** Underlying ACP agent when provider is "chat". */
-type CatalogAcpProvider = "codex" | "claude" | "agy" | "grok" | "opencode" | "pi" | "prime" | "omp";
+type CatalogAcpProvider = "codex" | "claude" | "agy" | "grok" | "opencode" | "pi" | "prime" | "omp" | (string & {});
 
 export interface AgentSession {
   provider: AgentProvider;
@@ -72,7 +76,19 @@ export interface CatalogSessionRow {
   panel_archived_at_ms?: number | null;
 }
 
-export function toAgentSession(row: CatalogSessionRow): AgentSession {
+/** Columns every session projection carries; the other CatalogSessionRow columns are optional. */
+export type CatalogSessionKeyRow = Pick<
+  CatalogSessionRow,
+  "provider" | "agent_session_id" | "title" | "project_path" | "updated_at_ms"
+> &
+  Partial<
+    Omit<
+      CatalogSessionRow,
+      "provider" | "agent_session_id" | "title" | "project_path" | "updated_at_ms"
+    >
+  >;
+
+export function toAgentSession(row: CatalogSessionKeyRow): AgentSession {
   const title = (row.user_title?.trim() || row.title || row.agent_session_id).trim();
   const session: AgentSession = {
     provider: row.provider,
@@ -111,16 +127,7 @@ export function toAgentSession(row: CatalogSessionRow): AgentSession {
   }
   if (row.acp_provider && row.provider === "chat") {
     const acp = row.acp_provider.trim();
-    if (
-      acp === "codex" ||
-      acp === "claude" ||
-      acp === "agy" ||
-      acp === "grok" ||
-      acp === "opencode" ||
-      acp === "pi" ||
-      acp === "prime" ||
-      acp === "omp"
-    ) {
+    if (acp && providerRegistry.get(acp)?.manifest.acp) {
       session.acpProvider = acp;
     }
   }

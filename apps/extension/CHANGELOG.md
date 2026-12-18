@@ -8,11 +8,206 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## 简体中文
 
+### [Unreleased]
+
+### [2.43.1]
+
+#### 变更
+
+- **设置文本按 Herdr Core Bridge 风格整改**：设置页枚举标签由原始值（如 `pasteCommand`、`allowAll`）改为自明文案，多项说明补齐生效时机、默认值与取值范围；修正与实现不一致的表述（`catalog.stalePolicy` 的 purge 语义、后台自动重命名的时间窗、`handoff.maxBriefTokens` 默认值 2500→4000）；`uiLanguage` / `llm.outputLanguage` 枚举收敛为实际支持的 auto/en/zh-cn/ja；设置页页脚新增「在 VS Code 设置中打开」入口并注明设置保存位置；为通用、数据路径、会话筛选、恢复行为、终端分区补齐分区说明。
+
+### [2.43.0]
+
+#### 新增
+
+- **向 Herdr Core Bridge 开放内置终端宿主**：扩展 API 新增 `windowHost`，提供 `canHostHerdrTerminal`、`openHerdrTerminalBuiltIn`、`focusHerdrTerminal`、`hasHerdrTerminal`、`getActiveHerdrTerminal`、`getOpenHerdrTerminals`、`prefillHerdrTerminal`、`restoreHerdrTerminals`、`closeHerdrTerminal` 以及窗口状态/输入事件，让内置 GPU Webview（编辑器/底部面板）与原生终端统一承接 Herdr Core Bridge 的终端打开、聚焦、预填与恢复。
+
+#### 修复
+
+- **内置终端窗口状态与预填**：按真实聚焦上报 Webview/原生 active 状态；原生预填在 PTY 未附着时排队，避免抢占焦点；底部面板尚未创建时保留 `preserveFocus`；同一终端不会在多个内置宿主间重复打开。
+
+### [2.42.0]
+
+#### 新增
+
+- **GPU Webview 终端右键菜单与查找入口**：终端右键菜单提供复制、粘贴、查找；标签栏新增查找按钮（`Cmd/Ctrl+F` 同样可用），并支持本地化查找栏。终端应用开启鼠标上报时底部提示可用 `Shift` 拖拽选择文本、右键打开菜单，可关闭。
+
+### [2.41.1]
+
+#### 修复
+
+- **GPU Webview 终端在同步输出期间调整尺寸或滚轮滚动时显示错乱/冻结**：构建期修补 `restty`，在 DEC 2026 同步输出进行中仍允许调整尺寸或滚动后的渲染立即重绘，并忽略零尺寸画布测量，避免隐藏时把网格与 PTY 压成 1×1；Herdr 附着完成后重新应用最新终端尺寸，防止附着期间尺寸变更丢失。
+
+### [2.41.0]
+
+#### 新增
+
+- **高性能多标签 GPU Webview 终端（支持 Kitty 图像，Herdr 与非 Herdr 全打通）**：基于 `restty`（`libghostty-vt` WASM + WebGPU / WebGL2）内置多标签 GPU 终端，支持 Kitty Graphics 协议图片渲染（含本地文件传图实时重写与安全路径校验）、中文字体自动匹配与离线加载、编程连字、VS Code 主题实时同步、`Cmd/Ctrl+F` 终端搜索以及 `Cmd/Ctrl + = / - / 0` 快捷缩放。
+- **Native 与高性能 Webview 共存可配**：`agentResume.resumeTerminal` 与 `agentResume.herdrResumeDisplay` 均新增 `webview` 选项（默认值保持不变）；支持一键「切到原生」与初始化失败自动回退原生终端。不使用 Herdr 时自动复用宿主内置 `node-pty`（POSIX 环境兜底轻量 `python3` PTY），零额外原生模块打包。
+- **编辑区旁开与底部面板统一多标签体验**：`terminalLocation` 为 `editorBeside` 时在编辑器侧打开单个多标签 `Agent Terminal` 面板（支持重载恢复全部 Herdr 标签及原列/焦点）；设为 `panel` 时自动挂载到底部 `Agent Terminal` 视图面板，后台标签自动暂停 GPU 帧并在超限时休眠保活。
+- **GPU Webview 终端专属配置分组**：设置页「终端」分区新增「高性能 GPU Webview 终端（restty）」卡片，支持配置字号（`0` 跟随 VS Code，采用 `em` 基准对齐原生尺寸）、字体族 / 本地字体路径、GPU 渲染后端（`auto` / `webgpu` / `webgl2`）、编程连字、字体微调（Hinting）以及最大回滚缓冲（MB），除缓冲外均支持即时热更新。
+
+### [2.40.11]
+
+#### 变更
+
+- **设置项按依赖关系动态显隐**：设置页会根据当前选项隐藏暂不生效的配置——Herdr 专属选项仅在启用 Herdr 时显示，Ghostty 自动粘贴延迟仅在启动模式为 `pasteCommand` 时显示，后台自动重命名空闲时间仅在开启后台重命名时显示。
+- **终端相关设置按功能分组**：「终端、Ghostty 与 Herdr」分区改为「终端与恢复」「Ghostty」「Herdr」三组卡片展示，相关配置集中在一起。
+
+### [2.40.10]
+
+#### 变更
+
+- **`install:local` 改为安装到 VSCodium**：本地安装脚本固定使用 `--editors=codium --require-all`，找不到 `codium` CLI 时直接报错，并支持从 `/Applications/VSCodium.app` 兜底查找；Antigravity IDE 仍可用 `install:local-antigravity`。
+- **恢复会话默认终端可选 Ghostty**：新增 `agentResume.resumeTerminal` 设置（默认 `vscode`，可选 `ghostty`）。点击会话、右键「恢复会话」、搜索/预览恢复按钮以及「打开文件夹并恢复」在进入终端路径时按该设置选择 VS Code 内置终端或 Ghostty；Claude/Codex 面板与 Herdr 自动恢复的优先级不变，「在 Ghostty 中打开」和「Resume with…」仍为显式选择。
+- **Herdr 终端支持在 Ghostty 中附着**：`agentResume.herdrResumeDisplay` 新增 `ghostty` 选项（通过 `hc attach` 附着到 herdr-core 终端）；设为 `auto` 时若 `resumeTerminal` 为 `ghostty` 也会走 Ghostty，覆盖 Herdr 恢复会话、默认 Herdr 新建会话和 Handoff 启动。
+- **设置页终端分区合并与 Ghostty 默认启动模式**：「Herdr 与 Ghostty」从「高级」移到「通用」并并入「终端」分区，标题改为「终端、Ghostty 与 Herdr」；Ghostty 启动模式默认值改为 `executeCommand`；修复选中高级分区时「高级」分组展开后无法折叠的问题。
+
+### [2.40.9]
+
+#### 新增
+
+- **插件自检与 Plugins 设置页**：设置面板新增「Plugins」分区，可查看内置与外部插件列表并运行自检（manifest、入口与内容哈希、hooks、数据目录、CLI / ACP 可执行文件、只读同步与对话预览，以及插件自定义检查），默认忽略未启用的外部插件；命令面板同时提供 `Agent Resume: Check Agent Plugins`，异常时可直接跳转到该设置页。
+
+#### 变更
+
+- **设置页分组与高级折叠**：设置左侧导航分为「通用 / 高级」两组，高级分组默认收起，仅保留常用设置；Herdr / Ghostty、ACP、MCP、Plugins、会话目录、数据路径、会话筛选与交接入口收进高级分组。通用分区内的技术性字段（如 LLM 上下文长度、自动重命名、Codex 面板恢复实现版本）收进默认折叠的「高级选项」；通过命令或深链打开高级分区时自动展开并选中。
+
+### [2.40.8]
+
+#### 新增
+
+- **更新后展示更新内容**：扩展升级后会在侧边栏弹出更新内容，完整展示 `CHANGELOG.md` 的全部版本历史，支持 Markdown 渲染与滚动浏览；也可随时通过命令 `Agent Resume: Show What's New` 手动打开。与扩展重载提示同时触发时会跳过本次，避免打断重载。
+- **收藏项目目录树**：收藏项目中的子项目会按目录层级嵌套显示；收藏的父目录还会扫描并监听直接子目录，没有会话的空子目录也会显示，隐藏目录与 `node_modules` 会被忽略。
+- **按目录嵌套项目设置**：新增 `agentResume.nestProjectsByDirectory`（默认开启）。关闭后 Favorites、当前项目与项目列表全部平铺显示，并停止收藏目录扫描与监听。
+
+### [2.40.7]
+
+#### 变更
+
+- **工作报告包含已归档会话**：报告的日历日期标记、周期会话列表与 LLM 报告生成现在都会纳入已归档会话及归档项目下的会话；列表中会为已归档项显示「已归档」徽标（支持搜索过滤），并支持直接点击打开预览。
+
+#### 修复
+
+- **ACP 对话 Markdown 段落与列表间距过大**：修复 `.turn-card .text`（`white-space: pre-wrap`）选择器优先级高于 `.markdown-body`（`white-space: normal`），导致 HTML 块级标签间的源码换行符被渲染成额外空行的问题。
+
+### [2.40.6]
+
+#### 新增
+
+- **项目右键「从终端打开」**：在项目上右键选择「从终端打开」，直接在该项目目录启动 VS Code 集成终端，位置遵循「终端打开位置」设置；也可在「自定义项目菜单」中调整位置或收进「显示更多」。
+- **「项目」按名称筛选**：项目分组标题右侧新增漏斗按钮，打开后可按名称或路径实时模糊筛选。匹配在分页之前对全部活跃项目执行（收藏项目也包含在内）；无结果提示、× / Esc 清空，以及超过 200 条时的截断提示均已处理。
+
+#### 变更
+
+- **项目菜单设置分组**：项目菜单配置拆成「新建 Agent」和「其他操作」两组，组内拖动排序。「新建 Agent」的勾选控制是否出现在项目行悬浮按钮；「其他操作」同时控制主菜单与悬浮按钮。
+- **「当前打开项目」默认置顶**：侧栏分组默认顺序改为「当前打开项目 → 最近会话 → 收藏 → 项目 → 归档」。未手动调整过分组顺序的用户升级后即生效；悬停分组标题仍可用 ↑ / ↓ 自定义顺序并记住。
+
+#### 修复
+
+- **「终端打开位置」设置对 Herdr 恢复生效**：`agentResume.terminalLocation`（`panel` / `editorBeside`）此前只决定 VS Code 原生终端与内置 Herdr PTY 的位置；走 Herdr Core Bridge（`herdrResumeDisplay` 为 `auto`）恢复或新建会话时，位置被桥接层吞掉，终端总开在编辑器侧。现在恢复与新建会话把位置透传给桥接扩展（需桥接支持位置能力；不支持的旧版桥接在请求 `panel` 时自动回退内置 Herdr PTY，在编辑器旁仍走旧桥接），桥接内部打开的终端也可用 `herdrBridge.terminalLocation` 单独设置。Webview 面板无法放进底部面板区，桥接层在请求 `panel` 时改用原生终端在底部面板打开。
+
+### [2.40.5]
+
+#### 修复
+
+- **二级菜单不再压住一级菜单**：侧边栏较窄时，弹出的二级菜单（如「更多」「新建会话」）原先会盖在一级菜单上。现在优先展开到一级菜单左侧；两侧都放不下时把二级菜单收窄到可用宽度（文字自动省略），一级菜单保持原位。
+
+### [2.40.4]
+
+#### 新增
+
+- **把选区投递到会话**：编辑器右键 `Agent Resume: Send Selection to Session...` 与终端右键 `Agent Resume: Send Terminal Selection to Session...`，优先选择当前项目中的 ACP 面板、VS Code 终端或 Herdr 终端。终端选区通过 VS Code 原生复制/粘贴命令读取和写入，多行文本按括号粘贴插入，不会逐行执行，也不会自动回车。
+- **把笔记引用发送到会话**：笔记右键「发送笔记 (@path) 到会话」不再只投递到 Herdr 活动终端，而是优先选择笔记所在项目的 ACP 面板、VS Code 终端或 Herdr 终端；多个候选时弹出选择列表，并按项目记住上次选择。文本只插入、不回车，项目外的笔记使用绝对路径。
+- **带选区新建智能体**：编辑器与终端菜单新增 `Agent Resume: New Agent with Selection...`；ACP 会话直接写入草稿，VS Code 终端等待启动后插入，Herdr 启动的 CLI 通过 herdr-bridge `prefillTerminal` 预填。
+
+#### 修复
+
+- **Herdr 新建智能体的选区投递**：启动后等待 1.2 秒再写入新终端，避免文本落到旧 shell；预填不可用时回退剪贴板并提示。
+
+### [2.40.3]
+
+#### 修复
+
+- **恢复「Claude Code 恢复方式」与「Codex 恢复方式」**：重新提供 `agentResume.claudeResumeMode`（`panel` 默认 / `terminal`）与 `agentResume.codexResumeMode`（`terminal` 默认 / `panel` / `app`），点击会话、搜索、管理器与「打开文件夹并恢复」重新按设置选择 Claude Code 扩展面板、Codex IDE 面板、Codex App 或终端；终端仍由 `agentResume.terminalLocation` 决定位置。
+- **Codex `panel` 模式不再触发 `codex://` 深链**：面板恢复只通过 `vscode://openai.chatgpt/local/{threadId}` 交给 Codex 扩展（首次会弹出一次 URI 授权确认）；`codex://threads/{id}` 与 `openai-codex://route/...` 属于桌面 App，未安装 Codex App 时不再弹出“没有对应的应用”。
+
+### [2.40.2]
+
+#### 变更
+
+- **恢复会话统一在终端打开**：移除「Claude Code 恢复方式」`agentResume.claudeResumeMode` 与「Codex 恢复方式」`agentResume.codexResumeMode`。任何 agent 的会话恢复都直接打开终端，不再按 agent 选择 ACP 面板或应用；终端打开位置统一由「终端打开位置」`agentResume.terminalLocation`（默认 `editorBeside`，可选 `panel`）决定。
+- 在 ACP 面板中打开 Claude Code / Codex 会话的独立命令保持不变。
+
+### [2.40.1]
+
+#### 变更
+
+- **`install:local` 改为只安装 VS Code**：本地安装脚本固定使用 `--editors=code --require-all`，找不到 `code` CLI 时直接报错；移除冗余的 `install:local-vscode`。Antigravity IDE 仍可用 `install:local-antigravity`。
+
+#### 修复
+
+- **恢复 Herdr Core Bridge 配套扩展集成**：还原 `2.40.0` 中误删的 `Herdr Core Bridge` 配套扩展探测、桥接 API 同步、推荐提示以及 `herdrResumeDisplay` 的 `auto` 选项（旧版侧边栏 TreeView 仍保持移除）。
+
+### [2.40.0]
+
+#### 移除与精简
+
+- **移除旧版 VS Code 侧边栏 TreeView 视图**：移除旧版 `Sessions`、`ACP Chats`、`GTD`、`Notes` 四个原生 TreeView、`sidebarViewMode` 设置以及仅用于 TreeView 的右键菜单声明，仅保留统一的 `Agent Resume` Webview 面板。
+- **移除 Herdr Bridge 配套扩展集成**：移除 `Herdr Core Bridge` 配套扩展探测、推荐提示与 API 桥接逻辑；保留本地 `herdr-core`（`hc`）、`Herdr.app` 与内置 VS Code PTY 支持，`herdrResumeDisplay` 默认值调整为 `vscode`。
+
+### [2.39.1]
+
+#### 修复
+
+- **帮助浮层文案**：明确说明任意已注册本地 MCP 服务的 Agent 均可管理对应区域，不限定特定客户端。
+
+### [2.39.0]
+
+#### 新增
+
+- **分区帮助浮层**：会话的 Recent/Favorites/Projects/Archived、笔记的 Library/Projects/Sessions/Archived，以及 GTD 工具栏均新增 `?` 图标；悬停显示该分区的 MCP 用法，例如用 `list_projects` / `list_sessions` / `update_project` 整理项目与会话、用 `list_notes` / `create_note` / `move_note` 管理笔记、用 `set_*_gtd_status` 流转 GTD 状态。
+
+### [2.38.0]
+
+#### 新增
+
+- **ACP Chat 完整 Markdown、表格/CSV Artifact、KaTeX 公式与代码高亮**：在 ACP 对话与 Artifact 中支持完整 GFM 与常用 HTML 扩展（标题 `h1`–`h6`、表格列对齐、任务列表、删除线、`<kbd>`、`<mark>`、`<details>`/`<summary>`、`<dl>`、图片等）、KaTeX 行内/块级数学公式与 Highlight.js 代码语法高亮；新增 `markdown`/`md` 文档 Artifact（支持卡片预览、右侧抽屉展开、Preview/Source 切换、导出 `.md` 及内部嵌套渲染 Mermaid/SVG/Chart/CSV）、`csv`/`tsv` 表格 Artifact，以及正文 Markdown 表格一键展开到右侧抽屉并导出 CSV/Markdown。
+
+### [2.37.0]
+
+#### 新增
+
+- **恢复报告查看器并支持扩展内 AI 生成报告**：在侧边栏恢复报告查看器（`agentResume.openReport`），支持按日/周/月历视图查看历史报告与对应会话列表，并在扩展内直接调用已配置的 LLM 生成工作报告。
+- **ACP Chat 内联与抽屉式图表/图形渲染**：支持在 ACP 对话中直接渲染 Mermaid 流程图、SVG 与 Chart.js 图表，并提供展开抽屉查看与交互缩放能力。
+
+#### 修复与改进
+
+- **报告查看器查询与列表载荷优化**：修复 `listSessionsInRange` 引用不存在的 `sessions.created_at_ms` 列导致的面板加载报错；修正旧版桌面端报告库路径（`.desktop/desktop.db`）；过滤已归档会话与隐藏项目；锁定生成触发时的目标周期并保留 LLM 错误提示；使用 UTC 日历日期计算 ISO 周标签；精简日历标记与会话列表查询载荷，并通过 `content-visibility: auto` 优化长列表渲染。
+
+### [2.36.0]
+
+#### 新增
+
+- **统一所有 Agent 的子代理（Subagent）可见性配置**：新增 `showSubagentOmp`、`showSubagentPi`、`showSubagentPrime`、`showSubagentClaude`、`showSubagentOpenCode` 设置项，所有 Agent 的子代理会话均默认隐藏（`false`）；当开关关闭时，即使 `stalePolicy` 为 `off`，同步也会自动清理目录中已存在的子代理记录。
+
+#### 修复与改进
+
+- **后台自动重命名**：不再因不可靠的 `message_count` 漏掉候选会话，并新增可配置的空闲等待时间设置。
+
 ### [2.35.1]
 
 #### 改进
 
 - **增强本地 MCP 笔记时间筛选与项目目录移动体验**：`list_notes` 新增 `createdSince`/`createdUntil`、`updatedSince`/`updatedUntil` 时间过滤与 `sortBy`（`createdAt` / `updatedAt`）排序，所有笔记返回补充可读的 `createdAtIso`/`updatedAtIso`；`move_note`、`create_note`、`create_note_directory`、`import_notes` 与 `list_notes` 支持直接传 `projectId` 自动解析本地路径，且 `move_note` 目标项目或嵌套子目录不存在时自动初始化并创建。
+
+#### 修复
+
+- **修复后台自动重命名漏掉大部分会话**：候选查询不再依赖目录中的 `message_count`（Codex、Claude Code、Antigravity 等为 NULL，OMP 单轮对话计为 1），改为直接按转录正文判断消息数；消息不足的会话不再被永久跳过，后续增长仍可重命名。
+
+#### 新增
+
+- **失活后自动重命名**：新增 `agentResume.llm.autoRenameIdleMinutes`（默认 10 分钟），会话失活达到该时长后才在后台自动重命名；到期自动同步目录并触发重命名，仅处理失活 24 小时以内的会话。
 
 ### [2.35.0]
 
@@ -866,11 +1061,206 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ## English
 
+### [Unreleased]
+
+### [2.43.1]
+
+#### Changed
+
+- **Settings copy aligned with Herdr Core Bridge style**: settings-page enum labels now describe themselves instead of showing raw values (e.g. `pasteCommand`, `allowAll`), and descriptions state when they take effect, their defaults, and ranges. Wording that disagreed with the implementation was corrected (`catalog.stalePolicy` purge semantics, the background auto-rename window, and the `handoff.maxBriefTokens` default 2500→4000); the `uiLanguage` / `llm.outputLanguage` enums now list only the supported auto/en/zh-cn/ja values; the settings footer gained an "Open in VS Code Settings" entry and states where settings are saved; and the General, Data Paths, Session Filters, Resume Behavior, and Terminal sections gained scope descriptions.
+
+### [2.43.0]
+
+#### Added
+
+- **Built-in terminal host API for Herdr Core Bridge**: the extension API now exposes `windowHost` with `canHostHerdrTerminal`, `openHerdrTerminalBuiltIn`, `focusHerdrTerminal`, `hasHerdrTerminal`, `getActiveHerdrTerminal`, `getOpenHerdrTerminals`, `prefillHerdrTerminal`, `restoreHerdrTerminals`, `closeHerdrTerminal`, plus window-state and terminal-input events, letting the built-in GPU Webview (editor/panel) and native terminals host Herdr Core Bridge terminal open, focus, prefill and restore flows.
+
+#### Fixed
+
+- **Built-in terminal window state and prefill**: Webview/native active state now follows real focus; native prefill queues until the PTY attaches instead of stealing focus; `preserveFocus` is honored while the bottom panel is not yet created; and the same terminal can no longer open in multiple built-in hosts.
+
+### [2.42.0]
+
+#### Added
+
+- **Context menu and find entry in the GPU Webview terminal**: right-click menu with Copy, Paste, and Find; tab bar Find button (also `Cmd/Ctrl+F`) with a localized find bar. When a terminal app enables mouse reporting, a dismissible hint explains Shift-drag text selection and the right-click menu.
+
+### [2.41.1]
+
+#### Fixed
+
+- **Squashed/frozen layout in the GPU Webview terminal during synchronized output on resize or wheel scroll**: patch `restty` at build time so resizes and wheel scrolls repaint during DEC 2026 synchronized output and zero-sized canvas measurements are ignored (preventing hidden views from collapsing the grid and PTY to 1×1); re-apply the latest dims after Herdr attach resolves so resizes during attach are not dropped.
+
+### [2.41.0]
+
+#### Added
+
+- **High-performance multi-tab GPU Webview terminal (Kitty graphics, with or without Herdr)**: Built-in multi-tab terminal powered by `restty` (`libghostty-vt` WASM + WebGPU with WebGL2 fallback), featuring Kitty Graphics Protocol image rendering (with safe local file-media rewriting), offline local monospace & CJK font discovery, programming ligatures, live VS Code theme sync, `Cmd/Ctrl+F` search, and `Cmd/Ctrl + = / - / 0` zoom.
+- **Configurable coexistence with Native terminals**: Added `webview` to both `agentResume.resumeTerminal` and `agentResume.herdrResumeDisplay` (existing defaults unchanged), with one-click "Switch to Native" and automatic fallback to native VS Code terminals on failure. Non-Herdr sessions reuse the host editor's bundled `node-pty` (with a lightweight POSIX `python3` PTY fallback) without shipping native addons.
+- **Unified multi-tab experience across `editorBeside` and `panel`**: `editorBeside` opens a single multi-tab `Agent Terminal` editor panel (restoring persisted Herdr tabs with original column/focus across reloads); `panel` mounts into a dedicated bottom `Agent Terminal` panel view with background GPU pausing and bounded-context tab hibernation.
+- **Dedicated GPU Webview Terminal settings group**: Added a "GPU Webview Terminal (restty)" card under Terminal settings for Font Size (`0` follows VS Code with `em` sizing), Font Family / local font file path, GPU Renderer (`auto` / `webgpu` / `webgl2`), Font Ligatures, Font Hinting, and Max Scrollback (MB) — with live hot-reload for font, size, renderer, ligatures, and hinting.
+
+### [2.40.11]
+
+#### Changed
+
+- **Settings fields now show or hide based on dependencies**: Herdr-only options appear only while Herdr is enabled, the Ghostty auto-paste delay appears only for `pasteCommand`, and background auto-rename idle minutes appear only when background auto-rename is enabled.
+- **Terminal settings grouped by feature**: Terminal, Ghostty & Herdr now uses separate Terminal & Resume, Ghostty, and Herdr cards so related options stay together.
+
+### [2.40.10]
+
+#### Changed
+
+- **`install:local` now installs into VSCodium**: the local install script always uses `--editors=codium --require-all`, fails when the `codium` CLI is missing, and falls back to `/Applications/VSCodium.app`; Antigravity IDE remains available via `install:local-antigravity`.
+- **Ghostty as the default resume terminal**: new `agentResume.resumeTerminal` setting (`vscode` by default, or `ghostty`). Clicking a session, Resume Session, resume buttons in search/preview, and Open Folder and Resume use it when they reach the terminal path; Claude/Codex panel and Herdr auto-resume precedence is unchanged, and Open in Ghostty / Resume with… remain explicit choices.
+- **Herdr terminals can attach in Ghostty**: `agentResume.herdrResumeDisplay` gains a `ghostty` option (attaches to herdr-core terminals via `hc attach`); with `auto`, setting `resumeTerminal` to `ghostty` also uses Ghostty for Herdr resume, default Herdr new sessions, and handoff launches.
+- **Terminal settings merge and Ghostty launch mode default**: Herdr & Ghostty moves from Advanced to General and merges into the Terminal section as Terminal, Ghostty & Herdr; the Ghostty Launch Mode default is now `executeCommand`; and the Advanced group can now collapse even when an Advanced section is selected.
+
+### [2.40.9]
+
+#### Added
+
+- **Plugin self-check and Plugins settings page**: A new Plugins section in Settings lists built-in and external plugins and runs self-checks (manifest, entry and content hash, hooks, data directory, CLI / ACP executables, read-only sync and conversation preview, plus plugin-defined checks), skipping disabled external plugins by default. The command palette also provides `Agent Resume: Check Agent Plugins`, which opens the Plugins settings page when issues are found.
+
+#### Changed
+
+- **Grouped settings with collapsed Advanced section**: The Settings sidebar now splits into General and Advanced groups, with Advanced collapsed by default so only common settings are shown. Herdr / Ghostty, ACP, MCP, Plugins, session catalog, data paths, session filters, and handoff move under Advanced. Technical fields within General sections (LLM context size, automatic renaming, Codex panel-resume implementation version) fold into a collapsed Advanced options block. Commands or deep links targeting an Advanced section expand the group and select the section automatically.
+
+### [2.40.8]
+
+#### Added
+
+- **What's New after updates**: after upgrading, the extension shows an update notice in the sidebar with the full release history from `CHANGELOG.md`, rendered as Markdown with scrolling. Run `Agent Resume: Show What's New` anytime to open it manually. If the extension reload prompt is shown, the update notice waits until the next activation.
+- **Nested favorite project directories**: child projects under favorites are nested by directory hierarchy. Favorite container directories are also scanned and watched so empty direct subdirectories without sessions are shown, skipping hidden directories and `node_modules`.
+- **Nest projects by directory setting**: added `agentResume.nestProjectsByDirectory` (enabled by default). Disable it to show Favorites, Current Projects, and Projects flat and stop favorite-directory scanning and watching.
+
+### [2.40.7]
+
+#### Changed
+
+- **Work Reports include archived sessions**: the report calendar markers, period session list, and LLM report generation now include archived sessions and sessions under archived projects. Archived entries show an **Archived** badge in the list (searchable via the filter box) and open normally in the preview panel.
+
+#### Fixed
+
+- **Excessive spacing between ACP chat Markdown paragraphs and lists**: raised the specificity of `.markdown-body` over `.turn-card .text` (`white-space: pre-wrap`) so `white-space: normal` applies to Markdown turns and raw HTML newlines between block elements no longer render as extra blank lines.
+
+### [2.40.6]
+
+#### Added
+
+- **Open project in terminal**: right-click a project and choose **Open in Terminal** to start a VS Code integrated terminal in that project directory. The terminal position follows the **Terminal Location** setting, and the action can be reordered or moved under **Show More** in **Customize Project Menu**.
+- **Filter Projects by name**: a funnel button next to the Projects section header opens a live name/path fuzzy filter. Matching runs over every active project before the page cut (favorites included); empty results, clearing with × / Esc, and a truncation hint beyond 200 matches are handled.
+
+#### Changed
+
+- **Grouped project menu settings**: the project menu editor now separates **New Agent** and **Other Actions**, with drag reordering scoped to each group. The New Agent checkbox controls hover icons on project rows; Other Actions controls both the main menu and hover icons.
+- **Current Project section now sits on top**: the default sidebar section order is now Current Project → Recent Sessions → Favorites → Projects → Archived. Users who never reordered sections see it after upgrading; the hover ↑/↓ buttons still reorder sections and persist the choice.
+
+#### Fixed
+
+- **`terminalLocation` now applies to Herdr resumes**: `agentResume.terminalLocation` (`panel` / `editorBeside`) previously only decided where VS Code native terminals and the built-in Herdr PTY open; resuming or starting a new session through Herdr Core Bridge (`herdrResumeDisplay` = `auto`) swallowed the setting and always opened beside the editor. Resume and new-session launches now pass the location to the bridge extension (older bridges without location support fall back to the built-in Herdr PTY when `panel` is requested, and stay on the bridge for `editorBeside`), and terminals the bridge itself opens can be placed with `herdrBridge.terminalLocation`. Webview panels cannot live in the bottom panel area, so the bridge opens a `panel` request with a native terminal in the bottom panel instead.
+
+### [2.40.5]
+
+#### Fixed
+
+- **Submenus no longer overlap their parent menu**: in a narrow sidebar, pop-up submenus (Show More, New Session) used to be drawn on top of the menu they came from. Submenus now open to the left of the parent menu when the right side is full; when neither side fits, the submenu narrows to the available width (labels ellipsize) and the parent menu stays put.
+
+### [2.40.4]
+
+#### Added
+
+- **Send selections to sessions**: the editor context menu's `Agent Resume: Send Selection to Session...` and the terminal context menu's `Agent Resume: Send Terminal Selection to Session...` target ACP panels, VS Code terminals, or Herdr terminals in the current project. Terminal selections are read and written through VS Code's native copy/paste commands, so multi-line text is inserted as a bracketed paste instead of being executed line by line, and nothing is submitted.
+- **Send note references to sessions**: the notes context menu's Send Note (@path) to Session action no longer targets only the active Herdr terminal. It prefers sessions in the note's project across ACP panels, VS Code terminals, and Herdr terminals, shows a picker when several match, and remembers the last target per project. Text is inserted without submitting; notes outside the project use an absolute path.
+- **New agent with the selection**: `Agent Resume: New Agent with Selection...` is available from the editor and terminal menus. ACP sessions receive the text as a draft, VS Code terminals are prefilled after launch, and Herdr-launched CLIs are prefilled through herdr-bridge's `prefillTerminal`.
+
+#### Fixed
+
+- **New Agent selection handoff in Herdr**: wait 1.2 s after launch before writing into the new terminal so text does not land in the previous shell; fall back to the clipboard with a notification when prefill is unavailable.
+
+### [2.40.3]
+
+#### Fixed
+
+- **Restored the Claude Code / Codex resume mode settings**: `agentResume.claudeResumeMode` (`panel` by default, or `terminal`) and `agentResume.codexResumeMode` (`terminal` by default, `panel`, or `app`) are available again. Clicking a session, search, the manager, and Open Folder and Resume honor them again to pick the Claude Code extension panel, the Codex IDE panel, the Codex app, or a terminal; the terminal position still comes from `agentResume.terminalLocation`.
+- **Codex `panel` mode no longer fires `codex://` deep links**: panel resume goes only through `vscode://openai.chatgpt/local/{threadId}` into the Codex extension (one URI-consent prompt on first use); `codex://threads/{id}` and `openai-codex://route/...` belong to the desktop app, so macOS no longer reports "no application set to open the URL" when the Codex app is absent.
+
+### [2.40.2]
+
+#### Changed
+
+- **Sessions always resume in a terminal**: Removed the per-agent resume mode settings `agentResume.claudeResumeMode` and `agentResume.codexResumeMode`. Resuming any session now opens a terminal instead of choosing between the ACP panel, the Codex app, or a terminal per agent; where the terminal opens is governed by `agentResume.terminalLocation` (`editorBeside` by default, or `panel`).
+- The separate commands that open Claude Code / Codex sessions in the ACP panel are unchanged.
+
+### [2.40.1]
+
+#### Changed
+
+- **`install:local` now installs into VS Code only**: The local install script always uses `--editors=code --require-all` and fails when the `code` CLI is missing; the redundant `install:local-vscode` was removed. Antigravity IDE remains available via `install:local-antigravity`.
+
+#### Fixed
+
+- **Restored Herdr Core Bridge companion integration**: Restored `Herdr Core Bridge` extension detection, bridge API sync, recommendation prompt, and the `auto` option for `herdrResumeDisplay` that were inadvertently removed in `2.40.0` (legacy sidebar TreeViews remain removed).
+
+### [2.40.0]
+
+#### Removed
+
+- **Legacy VS Code sidebar TreeViews**: Removed the legacy `Sessions`, `ACP Chats`, `GTD`, and `Notes` TreeViews, the `sidebarViewMode` setting, and TreeView-only context menu contributions, keeping only the unified `Agent Resume` Webview panel.
+- **Herdr Bridge companion extension integration**: Removed `Herdr Core Bridge` extension detection, recommendation prompts, and bridge API delegation; direct `herdr-core` (`hc`), `Herdr.app`, and built-in VS Code PTY support remain, with `herdrResumeDisplay` now defaulting to `vscode`.
+
+### [2.39.1]
+
+#### Fixed
+
+- **Help tooltips**: Clarified that any agent with the local MCP server registered can manage the section, regardless of client.
+
+### [2.39.0]
+
+#### Added
+
+- **Per-Section Help Tooltips**: The Sessions sections (Recent/Favorites/Projects/Archived), Notes sections (Library/Projects/Sessions/Archived), and the GTD toolbar now have `?` icons; hover to see the MCP usage for that section—for example, `list_projects` / `list_sessions` / `update_project` to organize projects and sessions, `list_notes` / `create_note` / `move_note` for notes, and `set_*_gtd_status` to move GTD statuses.
+
+### [2.38.0]
+
+#### Added
+
+- **Full Markdown, Table/CSV Artifacts, KaTeX Math, and Syntax Highlighting in ACP Chat**: Added full GFM and common HTML extension rendering (headings `h1`–`h6`, table column alignment, task lists, strikethrough, `<kbd>`, `<mark>`, `<details>`/`<summary>`, `<dl>`, images), inline/block LaTeX math via KaTeX, and Highlight.js syntax highlighting across ACP Chat and Artifacts; introduced `markdown`/`md` document Artifacts (with inline preview, drawer expand, Preview/Source toggle, `.md` export, and nested Mermaid/SVG/Chart/CSV rendering), `csv`/`tsv` table Artifacts, and one-click drawer expand with CSV/Markdown export for inline Markdown tables.
+
+### [2.37.0]
+
+#### Added
+
+- **Restored Report Viewer with In-Extension AI Report Generation**: Restored the Report Viewer (`agentResume.openReport`) with calendar-based daily/weekly/monthly navigation, period session lists, and in-extension AI report generation powered by the configured LLM.
+- **Inline & Drawer Artifact Rendering in ACP Chat**: Added rendering for Mermaid diagrams, SVG graphics, and Chart.js charts directly in ACP Chat messages with an expandable drawer view.
+
+#### Fixed & Improved
+
+- **Report Viewer Queries & List Payloads**: Removed the non-existent `sessions.created_at_ms` column from `listSessionsInRange` (fixing panel load failures), pointed `legacyDesktopDbPath` to `.desktop/desktop.db`, excluded archived sessions and hidden projects, captured the focused period before generation, preserved LLM error messages after `generating: false`, fixed ISO week labels on UTC dates, trimmed calendar marker and session list projections, and added `content-visibility: auto` for off-screen rows.
+
+### [2.36.0]
+
+#### Added
+
+- **Unified Subagent Visibility Settings Across All Agents**: Added `showSubagentOmp`, `showSubagentPi`, `showSubagentPrime`, `showSubagentClaude`, and `showSubagentOpenCode` settings, with all agent subagent sessions hidden by default (`false`). Disabling any subagent toggle now also cleans up previously synced subagent rows from `catalog.db` even when `stalePolicy` is `off`.
+
+#### Fixed & Improved
+
+- **Background Auto-Rename**: Included sessions with unreliable `message_count` as rename candidates and added a configurable idle window setting.
+
 ### [2.35.1]
 
 #### Improved
 
 - **Enhanced Local MCP Note Time Filtering & Project Move Ergonomics**: Added `createdSince`/`createdUntil`, `updatedSince`/`updatedUntil`, and `sortBy` (`createdAt` / `updatedAt`) to `list_notes`, with human-readable `createdAtIso`/`updatedAtIso` timestamps on all note responses; added direct `projectId` resolution to `move_note`, `create_note`, `create_note_directory`, `import_notes`, and `list_notes`, and ensured `move_note` automatically initializes missing target project directories and nested `subPath` folders.
+
+#### Fixed
+
+- **Background Auto-Rename Skipped Most Sessions**: Candidate lookup no longer depends on catalog `message_count` (NULL for Codex, Claude Code, Antigravity, and others; 1 for single-turn OMP sessions); the transcript is now the message gate, and too-short sessions are no longer permanently skipped as they grow.
+
+#### Added
+
+- **Auto Rename After Inactivity**: Added `agentResume.llm.autoRenameIdleMinutes` (default 10). Sessions are renamed in the background only after being inactive for that long; the catalog is re-synced automatically when the threshold is reached, and only sessions inactive for less than 24 hours are renamed.
 
 ### [2.35.0]
 

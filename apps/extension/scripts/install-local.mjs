@@ -17,9 +17,14 @@ const ANTIGRAVITY_FALLBACK_PATHS = [
   "/Applications/Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide",
   join(homedir(), "Applications", "Antigravity IDE.app", "Contents", "Resources", "app", "bin", "antigravity-ide")
 ];
+const CODIUM_FALLBACK_PATHS = [
+  "/Applications/VSCodium.app/Contents/Resources/app/bin/codium",
+  join(homedir(), "Applications", "VSCodium.app", "Contents", "Resources", "app", "bin", "codium")
+];
 const EDITOR_FALLBACK_PATHS = {
   "antigravity-ide": ANTIGRAVITY_FALLBACK_PATHS,
-  antigravity: ANTIGRAVITY_FALLBACK_PATHS
+  antigravity: ANTIGRAVITY_FALLBACK_PATHS,
+  codium: CODIUM_FALLBACK_PATHS
 };
 
 const options = parseArgs(process.argv.slice(2));

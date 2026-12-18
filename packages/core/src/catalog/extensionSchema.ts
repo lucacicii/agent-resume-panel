@@ -178,6 +178,16 @@ CREATE TABLE IF NOT EXISTS catalog_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS report_entries (
+  id TEXT PRIMARY KEY,
+  level TEXT NOT NULL,
+  period_start_ms INTEGER NOT NULL,
+  period_end_ms INTEGER NOT NULL,
+  title TEXT,
+  content TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_report_entries_level ON report_entries(level, period_start_ms DESC);
 `;
 
 export const EXTENSION_MIGRATION_SQL = `
@@ -277,4 +287,14 @@ CREATE TABLE IF NOT EXISTS catalog_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS report_entries (
+  id TEXT PRIMARY KEY,
+  level TEXT NOT NULL,
+  period_start_ms INTEGER NOT NULL,
+  period_end_ms INTEGER NOT NULL,
+  title TEXT,
+  content TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_report_entries_level ON report_entries(level, period_start_ms DESC);
 `;

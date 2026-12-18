@@ -58,10 +58,6 @@
   let historyLoadTimer = null;
   let historyGen = 0;
 
-  if (typeof marked !== "undefined") {
-    marked.setOptions({ breaks: true, gfm: true });
-  }
-
   function isLightTheme() {
     return (
       document.body.classList.contains("vscode-light") ||
@@ -320,18 +316,11 @@
       .join("\n");
   }
 
-  const SAFE_URI_REGEXP =
-    /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|file):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i;
-
   function renderMarkdown(text) {
-    if (typeof marked === "undefined" || typeof DOMPurify === "undefined") {
-      return null;
+    if (window.AcpMarkdown && typeof window.AcpMarkdown.renderMarkdown === "function") {
+      return window.AcpMarkdown.renderMarkdown(text);
     }
-    const html = marked.parse(text || "");
-    return DOMPurify.sanitize(html, {
-      USE_PROFILES: { html: true },
-      ALLOWED_URI_REGEXP: SAFE_URI_REGEXP
-    });
+    return null;
   }
 
   function copyWithFeedback(text, button) {
@@ -362,15 +351,36 @@
     }
   }
 
-  function enhanceCodeBlocks(container) {
+  function enhanceCodeBlocks(container, messageId) {
+    if (messageId) {
+      window.AcpArtifacts?.clearMessageArtifacts(messageId);
+    }
     const pres = container.querySelectorAll("pre");
     for (const pre of pres) {
-      if (pre.parentElement?.classList.contains("code-block-wrap")) {
+      if (
+        pre.parentElement?.classList.contains("code-block-wrap") ||
+        pre.parentElement?.classList.contains("artifact-card")
+      ) {
+        continue;
+      }
+      if (
+        window.AcpArtifacts &&
+        window.AcpArtifacts.tryEnhancePre(pre, {
+          messageId,
+          uiStrings,
+          copyWithFeedback,
+          postMessage: (msg) => vscode.postMessage(msg)
+        })
+      ) {
         continue;
       }
       const codeEl = pre.querySelector("code");
       const langClass = [...(codeEl?.classList ?? [])].find((c) => c.startsWith("language-"));
       const lang = langClass ? langClass.slice("language-".length) : "code";
+
+      if (codeEl && lang && lang !== "code") {
+        window.AcpMarkdown?.highlightCodeBlock?.(codeEl, lang);
+      }
 
       const wrap = document.createElement("div");
       wrap.className = "code-block-wrap";
@@ -394,6 +404,18 @@
       pre.parentNode?.insertBefore(wrap, pre);
       wrap.append(header, pre);
     }
+    if (window.AcpArtifacts && typeof window.AcpArtifacts.tryEnhanceTable === "function") {
+      const tables = [...container.querySelectorAll("table")];
+      for (const table of tables) {
+        window.AcpArtifacts.tryEnhanceTable(table, {
+          messageId,
+          uiStrings,
+          copyWithFeedback,
+          postMessage: (msg) => vscode.postMessage(msg)
+        });
+      }
+    }
+    window.AcpMarkdown?.renderMathInElement?.(container);
   }
 
   const FILE_LINE_SUFFIX_RE =
@@ -720,7 +742,7 @@
     if (html != null) {
       textEl.innerHTML = html;
       textEl.classList.add("markdown-body");
-      enhanceCodeBlocks(textEl);
+      enhanceCodeBlocks(textEl, message.id);
       enhanceFileReferences(textEl);
     } else {
       textEl.textContent = text;
@@ -1257,6 +1279,7 @@
     }
     if (createdMdDom || streamView.mdDirty) {
       mdBody.innerHTML = streamView.mdHtml;
+      window.AcpMarkdown?.renderMathInElement?.(mdBody);
       streamView.mdDirty = false;
     }
     textEl._mdTail.textContent = text.slice(streamView.mdUpTo);
@@ -1841,6 +1864,7 @@
       case "init":
         if (message.init?.uiStrings) {
           uiStrings = message.init.uiStrings;
+          window.AcpArtifacts?.setUiStrings(uiStrings);
         }
         if (Array.isArray(message.init?.commands)) {
           availableCommands = message.init.commands;
@@ -1862,6 +1886,7 @@
         }
         teardownHistoryLoader();
         resetStreamView();
+        window.AcpArtifacts?.resetSessionArtifacts();
         messagesInner.replaceChildren();
         rowById.clear();
         clearStreamingRow();
@@ -1930,6 +1955,26 @@
         updateComposerChrome(lastInit);
         renderEmptyState();
         break;
+      case "insertDraft": {
+        const text = typeof message.text === "string" ? message.text : "";
+        if (!text) {
+          break;
+        }
+        const start = input.selectionStart ?? input.value.length;
+        const end = input.selectionEnd ?? start;
+        const before = input.value.slice(0, start);
+        const after = input.value.slice(end);
+        const prefix = before && !/\s$/.test(before) ? " " : "";
+        const suffix = after && !/^\s/.test(after) ? " " : "";
+        input.value = `${before}${prefix}${text}${suffix}${after}`;
+        const caret = before.length + prefix.length + text.length;
+        input.focus();
+        input.setSelectionRange(caret, caret);
+        if (lastInit?.chatId) {
+          vscode.setState({ chatId: lastInit.chatId, draft: input.value });
+        }
+        break;
+      }
       case "usage":
         if (lastInit) {
           lastInit.usage = message.usage;

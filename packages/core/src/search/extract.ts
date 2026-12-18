@@ -2,12 +2,43 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { parseNoteDocument } from "../notes/frontmatter";
 import { escapeSqlLiteral, runSqliteReadOnlyJson } from "../sqlite";
+import type { AgentTurnFormat, AgentTurnSchema } from "../providers/types";
 import { candidateAgyRoots } from "../transcript/agyRoots";
 import {
   extractTextFromContent,
   isConversationPreviewText,
   isUserOrAssistantRole
 } from "../transcript/text";
+
+export type TurnSchemaInput = AgentTurnSchema | AgentTurnFormat | string | undefined;
+
+const TURN_FORMATS = new Set<AgentTurnFormat>(["generic", "chat", "codex", "claude", "pi", "grok", "cursor"]);
+
+function resolveTurnSchema(input: TurnSchemaInput): { schema: AgentTurnSchema; key: string } {
+  if (typeof input === "string") {
+    const format = TURN_FORMATS.has(input as AgentTurnFormat) ? (input as AgentTurnFormat) : "generic";
+    return { schema: { format }, key: format };
+  }
+  if (input && typeof input === "object") {
+    const format = input.format && TURN_FORMATS.has(input.format) ? input.format : "generic";
+    const schema: AgentTurnSchema = { ...input, format };
+    const custom =
+      Boolean(input.roleField || input.contentField || input.messageField || input.timestampField);
+    return {
+      schema,
+      key: custom
+        ? JSON.stringify([
+            format,
+            input.roleField ?? "",
+            input.contentField ?? "",
+            input.messageField ?? "",
+            input.timestampField ?? ""
+          ])
+        : format
+    };
+  }
+  return { schema: { format: "generic" }, key: "generic" };
+}
 
 export const DEFAULT_MAX_BODY_CHARS = 512_000;
 const MAX_SINGLE_TURN_CHARS = 64_000;
@@ -229,7 +260,7 @@ export interface TurnArtifacts {
  */
 export async function getCachedJsonlTurnCount(
   filePath: string,
-  provider: string,
+  schemaInput: TurnSchemaInput,
   maxBodyChars = DEFAULT_MAX_BODY_CHARS
 ): Promise<number | undefined> {
   let st: import("node:fs").Stats;
@@ -238,7 +269,8 @@ export async function getCachedJsonlTurnCount(
   } catch {
     return undefined;
   }
-  const cached = incrementalCache.get(`${provider}\0${filePath}`);
+  const key = `${resolveTurnSchema(schemaInput).key}\0${filePath}`;
+  const cached = incrementalCache.get(key);
   if (
     cached &&
     cached.maxBodyChars === maxBodyChars &&
@@ -246,7 +278,7 @@ export async function getCachedJsonlTurnCount(
     cached.size === st.size &&
     cached.offset <= st.size
   ) {
-    touchIncrementalEntry(`${provider}\0${filePath}`, cached);
+    touchIncrementalEntry(key, cached);
     return cached.turnCount;
   }
   return undefined;
@@ -275,15 +307,16 @@ const WINDOW_READ_CHUNK = 4 * 1024 * 1024;
  */
 export async function extractJsonlTurnWindow(
   filePath: string,
-  provider: string,
+  schemaInput: TurnSchemaInput,
   want: JsonlTurnWindow
 ): Promise<SessionTurn[]> {
+  const schema = resolveTurnSchema(schemaInput).schema;
   if (want.tail !== undefined) {
-    return extractTailTurnWindow(filePath, provider, Math.max(1, want.tail), want.totalTurns);
+    return extractTailTurnWindow(filePath, schema, Math.max(1, want.tail), want.totalTurns);
   }
   const from = Math.max(1, want.rangeFrom ?? 1);
   const to = Math.max(from, want.rangeTo ?? want.head ?? Number.MAX_SAFE_INTEGER);
-  return extractForwardTurnWindow(filePath, provider, from, to);
+  return extractForwardTurnWindow(filePath, schema, from, to);
 }
 
 async function readHeadChunk(filePath: string): Promise<{ buffer: Buffer; full: boolean }> {
@@ -328,23 +361,23 @@ async function readTailChunk(filePath: string): Promise<{ buffer: Buffer; full: 
 
 async function extractForwardTurnWindow(
   filePath: string,
-  provider: string,
+  schema: AgentTurnSchema,
   from: number,
   to: number
 ): Promise<SessionTurn[]> {
   const chunk = await readHeadChunk(filePath);
-  const scanned = scanForwardTurns(chunk.buffer, provider, from, to);
+  const scanned = scanForwardTurns(chunk.buffer, schema, from, to);
   if (scanned.ordinal < to && !chunk.full) {
     // The window extends past the prefetched chunk: redo against the full file.
     const full = await fs.readFile(filePath).catch(() => chunk.buffer);
-    return scanForwardTurns(full, provider, from, to).turns;
+    return scanForwardTurns(full, schema, from, to).turns;
   }
   return scanned.turns;
 }
 
 function scanForwardTurns(
   raw: Buffer,
-  provider: string,
+  schema: AgentTurnSchema,
   from: number,
   to: number
 ): { turns: SessionTurn[]; ordinal: number } {
@@ -365,7 +398,7 @@ function scanForwardTurns(
     } catch {
       continue;
     }
-    const extracted = extractJsonlRowTurn(row, provider);
+    const extracted = extractJsonlRowTurn(row, schema);
     if (!extracted) continue;
     const cleaned = cleanTurnText(extracted.text);
     if (!cleaned) continue;
@@ -384,16 +417,16 @@ function scanForwardTurns(
 
 async function extractTailTurnWindow(
   filePath: string,
-  provider: string,
+  schema: AgentTurnSchema,
   wantTail: number,
   totalTurns: number | undefined
 ): Promise<SessionTurn[]> {
   const chunk = await readTailChunk(filePath);
-  let collected = scanBackwardTurns(chunk.buffer, provider, wantTail);
+  let collected = scanBackwardTurns(chunk.buffer, schema, wantTail);
   if (collected.length < wantTail && !chunk.full) {
     // Fewer turns than requested inside the prefetched chunk: redo on the full file.
     const full = await fs.readFile(filePath).catch(() => chunk.buffer);
-    collected = scanBackwardTurns(full, provider, wantTail);
+    collected = scanBackwardTurns(full, schema, wantTail);
   }
   const total = totalTurns ?? collected.length;
   collected.reverse(); // scan collected newest-first; restore oldest-first order
@@ -403,7 +436,7 @@ async function extractTailTurnWindow(
   return collected;
 }
 
-function scanBackwardTurns(raw: Buffer, provider: string, wantTail: number): SessionTurn[] {
+function scanBackwardTurns(raw: Buffer, schema: AgentTurnSchema, wantTail: number): SessionTurn[] {
   const collected: SessionTurn[] = [];
   let end = raw.length; // exclusive end of the current line
   while (end > 0 && collected.length < wantTail) {
@@ -420,7 +453,7 @@ function scanBackwardTurns(raw: Buffer, provider: string, wantTail: number): Ses
     } catch {
       continue;
     }
-    const extracted = extractJsonlRowTurn(row, provider);
+    const extracted = extractJsonlRowTurn(row, schema);
     if (!extracted) continue;
     const cleaned = cleanTurnText(extracted.text);
     if (!cleaned) continue;
@@ -436,6 +469,7 @@ function scanBackwardTurns(raw: Buffer, provider: string, wantTail: number): Ses
 
 interface IncrementalEntry {
   provider: string;
+  schema: AgentTurnSchema;
   maxBodyChars: number;
   mtimeMs: number;
   size: number;
@@ -539,11 +573,14 @@ function evictIncrementalEntries(): void {
  */
 export async function extractJsonlTurnArtifacts(
   filePaths: string[],
-  provider: string,
+  schemaInput: TurnSchemaInput,
   maxBodyChars = DEFAULT_MAX_BODY_CHARS
 ): Promise<TurnArtifacts> {
+  const resolved = resolveTurnSchema(schemaInput);
+  const schema = resolved.schema;
+  const schemaKey = resolved.key;
   if (filePaths.length !== 1) {
-    return extractTurnArtifactsFull(filePaths, provider, maxBodyChars);
+    return extractTurnArtifactsFull(filePaths, schema, maxBodyChars);
   }
   const filePath = filePaths[0];
   let st: import("node:fs").Stats | undefined;
@@ -553,7 +590,7 @@ export async function extractJsonlTurnArtifacts(
     return { body: "", lastAssistantSnippet: "", turnCount: 0, createdAtMs: 0 };
   }
 
-  const key = `${provider}\0${filePath}`;
+  const key = `${schemaKey}\0${filePath}`;
   const cached = incrementalCache.get(key);
   if (
     cached &&
@@ -587,7 +624,7 @@ export async function extractJsonlTurnArtifacts(
         const prevLen = cached.body.length;
         applyTurnLines(
           cached,
-          provider,
+          schema,
           appended.lines
         );
         if (incrementalCache.get(key) === cached) {
@@ -612,7 +649,8 @@ export async function extractJsonlTurnArtifacts(
   }
 
   const fresh: IncrementalEntry = {
-    provider,
+    provider: resolved.key,
+    schema,
     maxBodyChars,
     mtimeMs: st.mtimeMs,
     size: st.size,
@@ -647,10 +685,10 @@ export async function extractJsonlTurnArtifacts(
 /** Compatibility helper: artifacts via the (uncached) full turn extraction path. */
 async function extractTurnArtifactsFull(
   filePaths: string[],
-  provider: string,
+  schema: AgentTurnSchema,
   maxBodyChars: number
 ): Promise<TurnArtifacts> {
-  const turns = await extractJsonlFilesTurns(filePaths, provider);
+  const turns = await extractJsonlFilesTurns(filePaths, schema);
   return {
     body: turnsToBodyText(turns, maxBodyChars),
     lastAssistantSnippet: extractLastAssistantSnippet(turns),
@@ -721,7 +759,7 @@ async function readAndApplyRange(
       ? Buffer.concat([entry.carry, readBuf])
       : readBuf;
     const result = finalizeChunk(entry.offset, chunk);
-    applyTurnLines(entry, entry.provider, result.lines);
+    applyTurnLines(entry, entry.schema, result.lines);
     const consumed = result.nextOffset - entry.offset;
     const actualSize = start + readBuf.length;
     return {
@@ -822,7 +860,7 @@ function applyTurnLines(
     turnCount: number;
     createdAtMs: number;
   },
-  provider: string,
+  schema: AgentTurnSchema,
   lines: string[]
 ): void {
   for (const line of lines) {
@@ -836,7 +874,7 @@ function applyTurnLines(
     } catch {
       continue;
     }
-    const extracted = extractJsonlRowTurn(row, provider);
+    const extracted = extractJsonlRowTurn(row, schema);
     if (!extracted) {
       continue;
     }
@@ -868,8 +906,9 @@ function applyTurnLines(
 
 export async function extractJsonlFilesTurns(
   filePaths: string[],
-  provider: string
+  schemaInput: TurnSchemaInput = "generic"
 ): Promise<SessionTurn[]> {
+  const schema = resolveTurnSchema(schemaInput).schema;
   const turns: SessionTurn[] = [];
 
   for (const filePath of filePaths) {
@@ -892,7 +931,7 @@ export async function extractJsonlFilesTurns(
         continue;
       }
 
-      const extracted = extractJsonlRowTurn(row, provider);
+      const extracted = extractJsonlRowTurn(row, schema);
       if (extracted) {
         pushCleanTurn(turns, extracted.role, extracted.text, extracted.timestampMs);
       }
@@ -904,18 +943,20 @@ export async function extractJsonlFilesTurns(
 
 export async function extractJsonlFilesConversationText(
   filePaths: string[],
-  provider: string,
+  schemaInput: TurnSchemaInput,
   maxChars = DEFAULT_MAX_BODY_CHARS
 ): Promise<string> {
-  const turns = await extractJsonlFilesTurns(filePaths, provider);
+  const turns = await extractJsonlFilesTurns(filePaths, schemaInput);
   return turnsToBodyText(turns, maxChars);
 }
 
 function extractJsonlRowTurn(
   row: Record<string, unknown>,
-  provider: string
+  schemaInput: TurnSchemaInput
 ): { role: "user" | "assistant"; text: string; timestampMs?: number } | null {
-  if (provider === "chat") {
+  const schema = resolveTurnSchema(schemaInput).schema;
+  const format = schema.format ?? "generic";
+  if (format === "chat") {
     const role = row.role;
     if (!isUserOrAssistantRole(role)) {
       return null;
@@ -930,7 +971,7 @@ function extractJsonlRowTurn(
     };
   }
 
-  if (provider === "codex") {
+  if (format === "codex") {
     if (row.type !== "response_item" || !row.payload || typeof row.payload !== "object") {
       return null;
     }
@@ -947,7 +988,7 @@ function extractJsonlRowTurn(
     };
   }
 
-  if (provider === "claude") {
+  if (format === "claude") {
     if (row.isMeta || (row.type !== "user" && row.type !== "assistant")) {
       return null;
     }
@@ -961,7 +1002,7 @@ function extractJsonlRowTurn(
     };
   }
 
-  if (provider === "pi" || provider === "prime" || provider === "omp") {
+  if (format === "pi") {
     if (row.type !== "message" || !row.message || typeof row.message !== "object") {
       return null;
     }
@@ -978,7 +1019,7 @@ function extractJsonlRowTurn(
     };
   }
 
-  if (provider === "grok") {
+  if (format === "grok") {
     const role = row.type ?? row.role;
     if (!isUserOrAssistantRole(role)) {
       return null;
@@ -992,7 +1033,7 @@ function extractJsonlRowTurn(
     };
   }
 
-  if (provider === "cursor") {
+  if (format === "cursor") {
     if (!isUserOrAssistantRole(row.role)) {
       return null;
     }
@@ -1006,19 +1047,28 @@ function extractJsonlRowTurn(
     };
   }
 
-  // Generic fallback for unknown JSONL formats
-  const role = row.role ?? row.type;
-  if (isUserOrAssistantRole(role)) {
-    const msg = row.message as Record<string, unknown> | undefined;
-    const text = extractTextFromContent(msg?.content ?? row.content ?? row.text);
-    if (!text) return null;
-    return {
-      role,
-      text,
-      timestampMs: parseTimestampMs(row.timestamp ?? msg?.timestamp ?? row.created_at)
-    };
+  // Generic (also external plugin) JSONL format with optional field-name overrides.
+  const roleField = schema.roleField ?? "role";
+  const contentField = schema.contentField ?? "content";
+  const messageField = schema.messageField ?? "message";
+  const role = row[roleField] ?? (schema.roleField ? undefined : row.type);
+  if (!isUserOrAssistantRole(role)) {
+    return null;
   }
-  return null;
+  const msg = row[messageField] as Record<string, unknown> | undefined;
+  const text = extractTextFromContent(msg?.[contentField] ?? row[contentField] ?? row.text);
+  if (!text) return null;
+  const timestampField = schema.timestampField;
+  return {
+    role,
+    text,
+    timestampMs: parseTimestampMs(
+      (timestampField ? row[timestampField] : undefined) ??
+        row.timestamp ??
+        msg?.timestamp ??
+        row.created_at
+    )
+  };
 }
 
 export async function resolveAgySessionLogFiles(

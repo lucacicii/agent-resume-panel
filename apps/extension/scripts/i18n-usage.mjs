@@ -6,7 +6,6 @@
  */
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { CONTEXT_MENU_COMMAND_SPECS, CONTEXT_SUBMENU_SPECS } from "./menu-i18n.mjs";
 
 const extensionRoot = join(import.meta.dirname, "..");
 
@@ -45,10 +44,6 @@ function collectExtensionReferencedKeys(files, catalogKeys) {
   const used = new Set();
   const blob = files.map((file) => readFileSync(file, "utf8")).join("\n");
 
-  for (const spec of [...CONTEXT_MENU_COMMAND_SPECS, ...CONTEXT_SUBMENU_SPECS]) {
-    used.add(spec.key);
-  }
-
   for (const key of catalogKeys) {
     if (blob.includes(key)) {
       used.add(key);
@@ -67,8 +62,12 @@ function collectExtensionReferencedKeys(files, catalogKeys) {
 }
 
 const extensionPatterns = [/\bt\(\s*["']([^"']+)["']/g];
+const coreProvidersDir = join(extensionRoot, "..", "..", "packages", "core", "src", "providers");
+const corePluginsDir = join(extensionRoot, "..", "..", "packages", "core", "src", "plugins");
 const extensionScanFiles = [
   ...walk(extensionSrcDir, (path) => path.endsWith(".ts")),
+  ...walk(coreProvidersDir, (path) => path.endsWith(".ts")),
+  ...walk(corePluginsDir, (path) => path.endsWith(".ts")),
   ...walk(join(extensionRoot, "scripts"), (path) => path.endsWith(".mjs")),
   ...walk(mediaDir, (path) => path.endsWith(".js"))
 ];

@@ -2,12 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import {
-  defaultAlmaHome,
-  defaultCursorIdeUserDataHome,
-  resolveGrokHome,
-  runSqliteReadOnlyJson
-} from "@agent-resume/core/extension";
+import { providerRegistry, resolvePluginSettings, runSqliteReadOnlyJson } from "@agent-resume/core/extension";
 import { AcpChatManager, refreshAcpChatPanels } from "./acp/acpChatManager";
 import { AcpChatTreeProvider } from "./acp/acpChatTree";
 import { createAcpChatSession, panelHomeFromConfig, pickAcpAgentProvider } from "./acp/newSession";
@@ -36,42 +31,71 @@ import {
 import { AgentProvider, AgentSession, HistoryLoadOptions } from "./history";
 import { renameSession } from "./history/rename";
 import { loadRenameHomes } from "./history/rename/homes";
-import { basenameOrPath, compactPath, expandHome } from "./history/pathUtils";
+import { basenameOrPath, compactPath } from "./history/pathUtils";
 import { t } from "./i18n";
-import { menuCommand } from "./i18n/menuCommands";
+import { deliverNoteToSession } from "./notes/noteDelivery";
+import {
+  buildTerminalSelectionText,
+  editorSelectionParts,
+  formatEditorSelection,
+  resolveEditorFromArg,
+  sendEditorSelectionToSession,
+  sendTerminalSelectionToSession,
+  terminalProjectPath
+} from "./session/selectionDelivery";
+import { readTerminalText } from "./terminal/terminalInput";
 import { registerLocalizedUiRefreshTargets, refreshAllLocalizedUi } from "./i18n/refresh";
-import { applyUiLocaleContext } from "./i18n/uiLocaleContext";
 import { truncateText } from "./util/dialogText";
 import { agentIconPath } from "./icons/agentIcons";
 import { openCodexAppProject } from "./terminal/codexApp";
 import { openInGhostty, openProjectInGhostty } from "./terminal/ghosttyTerminal";
+import {
+  editorWebviewTerminalHost,
+  TERMINAL_PANEL_VIEW_ID,
+  terminalPanelViewProvider
+} from "./terminal/terminalPanelView";
+import { resumeTerminalSetting, terminalLocation, terminalLocationSetting } from "./terminal/terminalLocation";
 import { HerdrSessionTracker } from "./herdr/herdrSessionTracker";
 import {
   installHerdrCoreInTerminal,
   maybeRecommendHerdrBridge,
   promptInstallHerdrCore
 } from "./herdr/herdrPrompts";
-import { createRunningSessionLookup, defaultRunningSessionHomes } from "./herdr/runningSession";
+import { createRunningSessionLookup } from "./herdr/runningSession";
 import { AcpStatusTracker, setActiveAcpStatusTracker } from "./status/acpStatusTracker";
 import { SessionStatusService } from "./status/sessionStatusService";
 import { StatusBarMonitor } from "./status/statusBarMonitor";
 import type { ActiveSessionEntry } from "./status/types";
 import {
+  canHostBuiltInHerdrTerminal,
+  closeBuiltInHerdrTerminal,
   disposeBuiltInHerdrTerminals,
+  focusBuiltInHerdrTerminal,
+  getActiveBuiltInHerdrTerminal,
   getHerdrSessionTracker,
+  getOpenBuiltInHerdrTerminals,
+  hasBuiltInHerdrTerminal,
+  HERDR_WEBVIEW_VIEW_TYPE,
   linkHerdrTerminal,
   linkSessionToTerminalByAddress,
+  openBuiltInHerdrTerminal,
   openHerdrResume,
+  prefillBuiltInHerdrTerminal,
   restoreBuiltInHerdrTerminals,
+  restoreBuiltInHerdrTerminalsForHost,
+  restoreHerdrWebviewTerminalPanel,
   revealHerdrTerminal,
   revealHerdrTerminalByAddress,
-  sendTextToActiveHerdrTerminal,
   setHerdrExtensionContext,
   setHerdrSessionTracker,
   setHerdrTerminalWorkspaceState,
   unlinkHerdrTerminal,
   unlinkSessionFromTerminalByAddress
 } from "./terminal/herdrTerminal";
+import {
+  onDidChangeHerdrWindowsEmitter,
+  onDidInputHerdrTerminalEmitter
+} from "./terminal/herdrWindowEvents";
 
 import type { HerdrLinkOutcome, HerdrUnlinkOutcome } from "./terminal/herdrTerminal";
 import { consumePendingResumeForWorkspace, storePendingResume } from "./terminal/pendingResume";
@@ -128,12 +152,6 @@ import { ensureCatalogSchema } from "./catalog/db";
 import { NotesStore } from "./notes/notesStore";
 import { NotesTreeProvider } from "./notes/notesTree";
 import { notesRoot } from "./notes/notesPaths";
-import { applyProjectMenuContext, loadItemOrder, loadMainActions } from "./menu/projectContextMenu";
-import {
-  applySessionMenuContext,
-  loadMainSessionActions,
-  loadSessionItemOrder
-} from "./menu/sessionContextMenu";
 import {
   getProjectSessionSortMode,
   ProjectSessionSortMode,
@@ -144,7 +162,8 @@ import { getLlmConfig, isOutputLanguageFollowingUi } from "./llm/config";
 import { BackgroundAutoRenameController } from "./llm/backgroundAutoRename";
 import { migrateSummariesFromGlobalState } from "./llm/summaryMigration";
 import { executeHandoffCommand } from "./handoff/handoffCommand";
-import { CLI_HANDOFF_TARGETS, handoffCommandId } from "./menu/handoffMenu";
+import { getCliHandoffTargets } from "./handoff/targets";
+import { handoffCommandId } from "./menu/handoffMenu";
 
 import { runAutoRename } from "./preview/sessionAssistActions";
 import {
@@ -157,6 +176,7 @@ import {
   refreshSessionPreviewPanel,
   restoreSessionPreviewPanel
 } from "./preview/sessionPreviewPanel";
+import { openReportPanel, refreshReportPanel, restoreReportPanel } from "./report/reportPanel";
 import {
   notifySearchPanelIndexUpdated,
   refreshSessionSearchPanel,
@@ -168,25 +188,37 @@ import {
   openSettingsPanel,
   openSettingsPanelToAcp,
   openSettingsPanelToMcp,
+  openSettingsPanelToPlugins,
   openSettingsPanelToProjectMenu,
   openSettingsPanelToSessionMenu,
   refreshSettingsPanel,
   restoreSettingsPanel
 } from "./settings/settingsPanel";
 import { loadSectionOrder } from "./tree/sectionOrder";
-import { SessionTreeDragDrop } from "./tree/sessionTreeDragDrop";
 import { projectUri, sessionQuickPickLabel, SessionTreeProvider } from "./tree/sessionTree";
 import { PANEL_DOC_ISSUES, PANEL_DOC_README } from "./constants/docLinks";
 import { configureMcpCommand, syncBundledMcpIfInstalled } from "./mcp/configureMcpCommand";
 import { SidebarWebviewProvider } from "./sidebar/sidebarWebviewProvider";
+import { ExtensionPluginHost } from "./plugins/pluginHost";
+import { checkPluginsCommand, setPluginHealthHost } from "./plugins/pluginHealth";
+import { syncPanelPluginSettings } from "./settings/panelSettingsFile";
 import { promptReloadIfContributionsStale } from "./upgrade/contributionSync";
+import { loadCurrentWhatsNewNotice, loadUpdateNotice, markWhatsNewShown } from "./upgrade/whatsNew";
 
 type NewSessionTarget = AgentProvider | "acp" | "codexApp" | "ghostty";
-type EditorCliProvider = Extract<
-  AgentProvider,
-  "codex" | "claude" | "agy" | "grok" | "opencode" | "pi" | "prime" | "omp" | "cursor" | "alma"
->;
-type EditorNewSessionProvider = EditorCliProvider | "acp" | `acp:${AcpAgentProvider}`;
+type EditorNewSessionProvider = AgentProvider | "acp" | `acp:${AcpAgentProvider}`;
+
+function resolveEditorNewSessionProvider(value: string | undefined): EditorNewSessionProvider {
+  const fallback = providerRegistry.defaultNewSessionProviderId() as EditorNewSessionProvider;
+  if (!value || value === "chat") {
+    return fallback;
+  }
+  if (isAcpEditorProvider(value as EditorNewSessionProvider)) {
+    return value as EditorNewSessionProvider;
+  }
+  const plugin = providerRegistry.get(value);
+  return plugin?.manifest.capabilities.newSession ? (value as EditorNewSessionProvider) : fallback;
+}
 
 function isAcpEditorProvider(
   provider: EditorNewSessionProvider
@@ -194,16 +226,9 @@ function isAcpEditorProvider(
   return provider === "acp" || provider.startsWith("acp:");
 }
 
-const VALID_ACP_PROVIDERS = new Set<AcpAgentProvider>([
-  "codex",
-  "claude",
-  "agy",
-  "grok",
-  "opencode",
-  "pi",
-  "prime",
-  "omp"
-]);
+function isValidAcpProvider(value: string): value is AcpAgentProvider {
+  return Boolean(providerRegistry.get(value)?.manifest.acp);
+}
 
 let extensionContext: vscode.ExtensionContext | undefined;
 let projectAliasStore: ProjectAliasStore | undefined;
@@ -211,7 +236,6 @@ let sessionGtdStore: SessionGtdStore | undefined;
 let notesStore: NotesStore | undefined;
 let gtdTree: GtdTreeProvider | undefined;
 let notesTree: NotesTreeProvider | undefined;
-let notesTreeView: vscode.TreeView<import("./notes/notesTree").NotesTreeNode> | undefined;
 let recentApiSessions: AgentSession[] = [];
 let onDidChangeSessionsEmitter: vscode.EventEmitter<void> | undefined;
 let backgroundAutoRename: BackgroundAutoRenameController | undefined;
@@ -262,9 +286,53 @@ export interface AgentResumeTerminalQuery {
   updatedNearMs?: number;
 }
 
+export interface AgentResumeHerdrWindowState {
+  open: string[];
+  active?: string;
+}
+
+export interface AgentResumeHerdrTerminalInput {
+  address: string;
+  data: string;
+}
+
+export interface AgentResumeBuiltInHerdrOpenOptions {
+  mode?: "native" | "webview";
+  location?: "panel" | "editorBeside";
+  title?: string;
+  preserveFocus?: boolean;
+}
+
+export type AgentResumeBuiltInHerdrOpenResult =
+  | { status: "opened"; hostKind: "native" | "webview" }
+  | { status: "focused"; hostKind: "native" | "webview" }
+  | { status: "unhandled"; reason: string };
+
+export interface AgentResumeBuiltInWindowHostApi {
+  readonly version: 1;
+  readonly onDidChangeWindows: vscode.Event<AgentResumeHerdrWindowState>;
+  readonly onDidInputTerminal: vscode.Event<AgentResumeHerdrTerminalInput>;
+  canHostHerdrTerminal(address: string): boolean;
+  openHerdrTerminalBuiltIn(
+    address: string,
+    options?: AgentResumeBuiltInHerdrOpenOptions
+  ): Promise<AgentResumeBuiltInHerdrOpenResult>;
+  focusHerdrTerminal(address: string): boolean;
+  hasHerdrTerminal(address: string): boolean;
+  getActiveHerdrTerminal(): string | undefined;
+  getOpenHerdrTerminals(): string[];
+  prefillHerdrTerminal(address: string, text: string): Promise<boolean>;
+  restoreHerdrTerminals(
+    addresses: string[],
+    options?: { mode?: "native" | "webview"; location?: "panel" | "editorBeside" }
+  ): Promise<void>;
+  closeHerdrTerminal(address: string): boolean;
+}
+
 export interface AgentResumePanelApi {
   readonly version: 1;
   readonly onDidChangeSessions: vscode.Event<void>;
+  readonly windowHost: AgentResumeBuiltInWindowHostApi;
   listSessions(): AgentResumeSessionSummary[];
   findSessionForTerminal(query: AgentResumeTerminalQuery): AgentResumeSessionSummary | undefined;
   linkSessionToTerminal(
@@ -275,6 +343,7 @@ export interface AgentResumePanelApi {
     session: { provider: AgentProvider; id: string },
     address: string
   ): Promise<HerdrUnlinkOutcome>;
+  focusOpenHerdrTerminal(address: string): boolean;
 }
 
 function normalizePathForMatch(dir?: string): string {
@@ -292,9 +361,14 @@ function normalizePathForMatch(dir?: string): string {
   }
 }
 
-export function activate(context: vscode.ExtensionContext): AgentResumePanelApi {
+export async function activate(context: vscode.ExtensionContext): Promise<AgentResumePanelApi> {
   extensionContext = context;
-  void promptReloadIfContributionsStale(context);
+  const pluginHost = new ExtensionPluginHost(panelHomeFromConfig());
+  context.subscriptions.push(pluginHost);
+  await pluginHost.initialize();
+  setPluginHealthHost(pluginHost);
+  void syncPanelPluginSettings().catch(() => undefined);
+  const reloadPrompt = promptReloadIfContributionsStale(context);
   syncBundledMcpIfInstalled(context);
   const tree = new SessionTreeProvider(context.extensionUri);
   const acpTree = new AcpChatTreeProvider(context.extensionUri);
@@ -315,7 +389,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
   const acpChatManager = new AcpChatManager(context, refreshAfterAcpChange, acpStatusTracker);
   backgroundAutoRename = new BackgroundAutoRenameController({
     context,
-    onHerdrBecameIdle: () => {
+    refreshCatalog: () => {
       void refresh(tree, false);
     },
     onSessionRenamed: () => {
@@ -474,17 +548,69 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       void refreshAcpChats(acpTree, false);
     }, 250);
   };
-  tree.setFavoriteProjects(loadFavoriteProjects(context));
+  let favoriteDirWatcher: vscode.Disposable | undefined;
+  let favoriteDirWatcherPaths = "";
+  let favoriteDirRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleFavoriteDirRefresh = () => {
+    clearTimeout(favoriteDirRefreshTimer);
+    favoriteDirRefreshTimer = setTimeout(() => {
+      favoriteDirRefreshTimer = undefined;
+      tree.refresh();
+    }, 200);
+  };
+  const replaceFavoriteDirWatcher = (favorites: string[]) => {
+    const scanEnabled = vscode.workspace
+      .getConfiguration("agentResume")
+      .get<boolean>("nestProjectsByDirectory", true);
+    const watchedFavorites = scanEnabled ? favorites : [];
+    const nextPathsKey = [...watchedFavorites].map((favorite) => path.resolve(favorite)).sort().join("\n");
+    if (favoriteDirWatcher && favoriteDirWatcherPaths === nextPathsKey) {
+      return;
+    }
+    favoriteDirWatcher?.dispose();
+    const disposables: vscode.Disposable[] = [];
+    for (const favorite of watchedFavorites) {
+      const watcher = vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(vscode.Uri.file(path.resolve(favorite)), "*")
+      );
+      disposables.push(
+        watcher,
+        watcher.onDidCreate(scheduleFavoriteDirRefresh),
+        watcher.onDidChange(scheduleFavoriteDirRefresh),
+        watcher.onDidDelete(scheduleFavoriteDirRefresh)
+      );
+    }
+    favoriteDirWatcher = {
+      dispose: () => {
+        for (const disposable of disposables) {
+          disposable.dispose();
+        }
+      }
+    };
+    favoriteDirWatcherPaths = nextPathsKey;
+  };
+  const initialFavorites = loadFavoriteProjects(context);
+  tree.setFavoriteProjects(initialFavorites);
+  replaceFavoriteDirWatcher(initialFavorites);
   tree.setSectionOrder(loadSectionOrder(context));
   tree.setProjectSessionSortMode((projectPath) => getProjectSessionSortMode(context, projectPath));
   const initialConfig = vscode.workspace.getConfiguration("agentResume");
+  const initialPluginSettings = resolvePluginSettings(providerRegistry, (key) => initialConfig.get(key));
+  tree.setNestProjectsByDirectory(initialConfig.get<boolean>("nestProjectsByDirectory", true));
+  const runningSessionHomes: Record<string, string> = {};
+  const runningSessionSubdirs: Record<string, string> = {};
+  for (const plugin of providerRegistry.all()) {
+    const subdir = plugin.manifest.runningSessionSubdir;
+    const home = subdir ? initialPluginSettings.homes[plugin.manifest.id] : undefined;
+    if (subdir && home) {
+      runningSessionHomes[plugin.manifest.id] = home;
+      runningSessionSubdirs[plugin.manifest.id] = subdir;
+    }
+  }
   const herdrTracker = new HerdrSessionTracker(
     context,
     initialConfig.get<string>("herdrSocketPath", ""),
-    createRunningSessionLookup({
-      ...defaultRunningSessionHomes(),
-      omp: expandHome(initialConfig.get<string>("ompHome", "~/.omp/agent"))
-    }),
+    createRunningSessionLookup(runningSessionHomes, undefined, runningSessionSubdirs),
     initialConfig.get<boolean>("herdrAutoStartDaemon", true)
   );
   setHerdrSessionTracker(herdrTracker);
@@ -528,28 +654,51 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       return restoreBuiltInHerdrTerminals();
     });
   }
-  void applyProjectMenuContextFromConfig();
-  void applySessionMenuContextFromConfig();
-  void applyUiLocaleContext();
-  const treeView = vscode.window.createTreeView("agentResume.sessions", {
-    treeDataProvider: tree,
-    showCollapseAll: true,
-    dragAndDropController: new SessionTreeDragDrop(tree, context)
-  });
-  const acpTreeView = vscode.window.createTreeView("agentResume.acpChats", {
-    treeDataProvider: acpTree,
-    showCollapseAll: true
-  });
-  const gtdTreeView = vscode.window.createTreeView("agentResume.gtd", {
-    treeDataProvider: gtdTree,
-    showCollapseAll: true
-  });
-  notesTreeView = vscode.window.createTreeView("agentResume.notes", {
-    treeDataProvider: notesTree,
-    showCollapseAll: true
-  });
 
   const currentProjectFilter = new CurrentProjectFilterController(context);
+  const pluginActionCommands = new Map<string, vscode.Disposable>();
+  const syncPluginNewSessionCommands = (): void => {
+    const wanted = new Map<string, string>();
+    for (const plugin of providerRegistry.newSessionPlugins()) {
+      const action = plugin.manifest.newSessionActionId;
+      if (action) wanted.set(action, plugin.manifest.id);
+    }
+    for (const [action, disposable] of pluginActionCommands) {
+      if (!wanted.has(action)) {
+        disposable.dispose();
+        pluginActionCommands.delete(action);
+      }
+    }
+    for (const [action, providerId] of wanted) {
+      if (pluginActionCommands.has(action)) continue;
+      pluginActionCommands.set(
+        action,
+        vscode.commands.registerCommand(`agentResume.${action}`, (node?: unknown) =>
+          openNewSession(tree, node, providerId as AgentProvider, context)
+        )
+      );
+    }
+  };
+  context.subscriptions.push({
+    dispose() {
+      for (const disposable of pluginActionCommands.values()) disposable.dispose();
+      pluginActionCommands.clear();
+    }
+  });
+  syncPluginNewSessionCommands();
+  pluginHost.setReloadHandler(() => {
+    syncPluginNewSessionCommands();
+    void syncPanelPluginSettings().catch(() => undefined);
+    void refreshSettingsPanel();
+    tree.refresh();
+    gtdTree?.refresh();
+    sidebarProvider?.scheduleRefresh(50);
+  });
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
+    if (event.affectsConfiguration("agentResume")) {
+      void syncPanelPluginSettings().catch(() => undefined);
+    }
+  }));
   const sidebarProvider = new SidebarWebviewProvider({
     context,
     tree,
@@ -567,15 +716,27 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     onOpenSettingsToSessionMenu: () => openSettingsPanelToSessionMenu(context),
     onOpenSettingsToMcp: () => openSettingsPanelToMcp(context)
   });
+  void reloadPrompt
+    .then(async (reloadPrompted) => {
+      if (reloadPrompted) {
+        return;
+      }
+      const pending = await loadUpdateNotice(context);
+      if (!pending) {
+        return;
+      }
+      sidebarProvider.showWhatsNewNotice(pending.notice, {
+        onShown: () => {
+          void markWhatsNewShown(context, pending.version);
+        }
+      });
+    })
+    .catch((error) => {
+      console.error("[agent-resume] update notice check failed:", error);
+    });
   const applyCurrentProjectFilterDescriptions = () => {
     const desc = currentProjectFilter.getDescriptionLabel();
     sidebarProvider.setDescription(desc);
-    treeView.description = desc;
-    acpTreeView.description = desc;
-    gtdTreeView.description = desc;
-    if (notesTreeView) {
-      notesTreeView.description = desc;
-    }
   };
   const applyCurrentProjectFilter = () => {
     const scope = currentProjectFilter.getActiveScope();
@@ -612,10 +773,6 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       sidebarProvider.markTabsDirty(["notes"]);
       sidebarProvider.scheduleRefresh();
     }),
-    treeView,
-    acpTreeView,
-    gtdTreeView,
-    notesTreeView,
     currentProjectFilter,
     currentProjectFilter.onDidChange(() => applyCurrentProjectFilter()),
     herdrTracker,
@@ -625,16 +782,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     }),
     sessionStatusService,
     sessionStatusService.onDidChange(() => {
-      if (isWebviewOnlySidebar()) {
-        // Native trees are hidden in webview-only mode; a lightweight statusPatch keeps
-        // the webview current without rebuilding every provider from scratch.
-        sidebarProvider.scheduleStatusPatch();
-        return;
-      }
-      tree.refresh();
-      acpTree.refresh();
-      gtdTree?.refresh();
-      sidebarProvider.scheduleRefresh();
+      sidebarProvider.scheduleStatusPatch();
     }),
     statusBarMonitor,
     backgroundAutoRename,
@@ -670,6 +818,11 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
         await restoreSearchSessionsPanel(panel, context, tree, () => refresh(tree, false), acpChatManager);
       }
     }),
+    vscode.window.registerWebviewPanelSerializer("agentResume.reportViewer", {
+      async deserializeWebviewPanel(panel) {
+        await restoreReportPanel(panel, context, tree, () => refresh(tree, false), acpChatManager);
+      }
+    }),
     vscode.window.registerWebviewPanelSerializer("agentResume.sessionPreview", {
       async deserializeWebviewPanel(panel, state) {
         await restoreSessionPreviewPanel(panel, state, tree, () => refresh(tree, false), context, acpChatManager);
@@ -693,6 +846,14 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
         acpChatManager.restore(panel, record);
       }
     }),
+    vscode.window.registerWebviewPanelSerializer(HERDR_WEBVIEW_VIEW_TYPE, {
+      async deserializeWebviewPanel(panel, state) {
+        await restoreHerdrWebviewTerminalPanel(panel, state);
+      }
+    }),
+    vscode.window.registerWebviewViewProvider(TERMINAL_PANEL_VIEW_ID, terminalPanelViewProvider, {
+      webviewOptions: { retainContextWhenHidden: true }
+    }),
     {
       dispose: () => {
         if (acpStoreRefreshTimer) {
@@ -709,18 +870,20 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
         if (configRefreshTimer) {
           clearTimeout(configRefreshTimer);
         }
+        clearTimeout(favoriteDirRefreshTimer);
+        favoriteDirWatcher?.dispose();
       }
     },
     vscode.commands.registerCommand("agentResume.refresh", () => refresh(tree, true)),
     vscode.commands.registerCommand("agentResume.refreshGtd", () => refresh(tree, true)),
     vscode.commands.registerCommand("agentResume.refreshAcpChats", () => refreshAcpChats(acpTree, true)),
-    ...menuCommand("agentResume.enableCurrentProjectFilter", async () => {
+    vscode.commands.registerCommand("agentResume.enableCurrentProjectFilter", async () => {
       await currentProjectFilter.setEnabled(true);
       if (currentProjectFilter.getWorkspaceRoots().length === 0) {
         void vscode.window.showInformationMessage(t("notification.currentProjectFilterNoWorkspace"));
       }
     }),
-    ...menuCommand("agentResume.disableCurrentProjectFilter", async () => {
+    vscode.commands.registerCommand("agentResume.disableCurrentProjectFilter", async () => {
       await currentProjectFilter.setEnabled(false);
     }),
     vscode.commands.registerCommand("agentResume.toggleCurrentProjectFilter", async () => {
@@ -731,6 +894,9 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     }),
     vscode.commands.registerCommand("agentResume.search", () =>
       searchAndOpen(context, tree, () => refresh(tree, false), acpChatManager)
+    ),
+    vscode.commands.registerCommand("agentResume.openReport", () =>
+      openReportPanel(context, tree, () => refresh(tree, false), acpChatManager)
     ),
     vscode.commands.registerCommand("agentResume.showActiveSessions", () =>
       statusBarMonitor.showQuickPick()
@@ -744,20 +910,20 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
         acpChatManager
       )
     ),
-    ...menuCommand("agentResume.setSessionGtdStatus", (nodeOrSession?: unknown) =>
+    vscode.commands.registerCommand("agentResume.setSessionGtdStatus", (nodeOrSession?: unknown) =>
       setSessionGtdStatusCommand(tree, nodeOrSession)
     ),
-    ...menuCommand("agentResume.clearDoneGtdStatus", () => clearDoneGtdStatusCommand(tree)),
-    ...menuCommand("agentResume.renameSession", (nodeOrSession?: unknown) =>
+    vscode.commands.registerCommand("agentResume.clearDoneGtdStatus", () => clearDoneGtdStatusCommand(tree)),
+    vscode.commands.registerCommand("agentResume.renameSession", (nodeOrSession?: unknown) =>
       renameSessionCommand(tree, nodeOrSession, context, acpTree)
     ),
-    ...menuCommand("agentResume.archiveSession", (nodeOrSession?: unknown) =>
+    vscode.commands.registerCommand("agentResume.archiveSession", (nodeOrSession?: unknown) =>
       void archiveSessionCommand(tree, nodeOrSession)
     ),
-    ...menuCommand("agentResume.unarchiveSession", (nodeOrSession?: unknown) =>
+    vscode.commands.registerCommand("agentResume.unarchiveSession", (nodeOrSession?: unknown) =>
       void unarchiveSessionCommand(tree, nodeOrSession)
     ),
-    ...menuCommand("agentResume.previewSession", (nodeOrSession?: unknown) => {
+    vscode.commands.registerCommand("agentResume.previewSession", (nodeOrSession?: unknown) => {
       const session = resolveSession(tree, nodeOrSession);
       if (session && session.provider !== "chat") {
         void openSessionPreviewPanel(session, tree, () => refresh(tree, false), context, acpChatManager);
@@ -781,7 +947,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     vscode.commands.registerCommand("agentResume.newAcpChat", () =>
       openNewAcpChat(acpTree, acpChatManager, context.extensionUri, tree)
     ),
-    ...menuCommand("agentResume.openSession", (nodeOrSession?: unknown) => {
+    vscode.commands.registerCommand("agentResume.openSession", (nodeOrSession?: unknown) => {
       const session = resolveSession(tree, nodeOrSession);
       if (session) {
         void openResolvedSession(session, context, acpChatManager);
@@ -798,9 +964,9 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       }
       void openAcpChat(acpTree, nodeOrSession, acpChatManager);
     }),
-    ...menuCommand("agentResume.newChatSession", (node?: unknown, acpProvider?: unknown) => {
+    vscode.commands.registerCommand("agentResume.newChatSession", (node?: unknown, acpProvider?: unknown) => {
       const explicitProvider =
-        typeof acpProvider === "string" && VALID_ACP_PROVIDERS.has(acpProvider as AcpAgentProvider)
+        typeof acpProvider === "string" && isValidAcpProvider(acpProvider)
           ? (acpProvider as AcpAgentProvider)
           : undefined;
       void openNewChatSession(acpTree, tree, node, acpChatManager, context.extensionUri, explicitProvider);
@@ -808,7 +974,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     vscode.commands.registerCommand("agentResume.renameAcpChat", (nodeOrRecord?: unknown) =>
       renameAcpChatCommand(acpTree, nodeOrRecord, refreshAfterAcpChange)
     ),
-    ...menuCommand("agentResume.copyResumeCommand", async (nodeOrSession?: unknown) => {
+    vscode.commands.registerCommand("agentResume.copyResumeCommand", async (nodeOrSession?: unknown) => {
       const session = resolveSession(tree, nodeOrSession);
       if (!session) {
         return;
@@ -816,23 +982,26 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       await vscode.env.clipboard.writeText(buildResumeCommand(session));
       vscode.window.showInformationMessage(t("notification.resumeCommandCopied"));
     }),
-    ...menuCommand("agentResume.openFolder", (node?: unknown) => openFolder(tree, node)),
-    ...menuCommand("agentResume.openProject", (nodeOrSession?: unknown) =>
+    vscode.commands.registerCommand("agentResume.openFolder", (node?: unknown) => openFolder(tree, node)),
+    vscode.commands.registerCommand("agentResume.openProjectTerminal", (node?: unknown) =>
+      openProjectInTerminal(tree, node)
+    ),
+    vscode.commands.registerCommand("agentResume.openProject", (nodeOrSession?: unknown) =>
       openFolderAndResume(context, tree, nodeOrSession)
     ),
-    ...menuCommand("agentResume.openInGhostty", (nodeOrSession?: unknown) =>
+    vscode.commands.registerCommand("agentResume.openInGhostty", (nodeOrSession?: unknown) =>
       openSessionInGhostty(tree, nodeOrSession)
     ),
-    ...menuCommand("agentResume.openInHerdr", (nodeOrSession?: unknown) =>
+    vscode.commands.registerCommand("agentResume.openInHerdr", (nodeOrSession?: unknown) =>
       openSessionInHerdr(tree, nodeOrSession, context)
     ),
-    ...menuCommand("agentResume.linkHerdrTerminal", (nodeOrSession?: unknown) =>
+    vscode.commands.registerCommand("agentResume.linkHerdrTerminal", (nodeOrSession?: unknown) =>
       runHerdrSessionAction(tree, nodeOrSession, linkHerdrTerminal)
     ),
-    ...menuCommand("agentResume.unlinkHerdrTerminal", (nodeOrSession?: unknown) =>
+    vscode.commands.registerCommand("agentResume.unlinkHerdrTerminal", (nodeOrSession?: unknown) =>
       runHerdrSessionAction(tree, nodeOrSession, unlinkHerdrTerminal)
     ),
-    ...menuCommand("agentResume.revealInHerdrTerminal", (nodeOrSession?: unknown) =>
+    vscode.commands.registerCommand("agentResume.revealInHerdrTerminal", (nodeOrSession?: unknown) =>
       runHerdrSessionAction(tree, nodeOrSession, revealHerdrTerminal)
     ),
     vscode.commands.registerCommand("agentResume.startHerdrDaemon", async () => {
@@ -861,49 +1030,53 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     vscode.commands.registerCommand("agentResume.installHerdrCore", () => {
       installHerdrCoreInTerminal(herdrTracker);
     }),
-    ...menuCommand("agentResume.openInCodexApp", (nodeOrSession?: unknown) =>
+    vscode.commands.registerCommand("agentResume.openInCodexApp", (nodeOrSession?: unknown) =>
       openSessionInCodexApp(tree, nodeOrSession)
     ),
-    ...menuCommand("agentResume.openInClaudeCodePanel", (nodeOrSession?: unknown) =>
+    vscode.commands.registerCommand("agentResume.openInClaudeCodePanel", (nodeOrSession?: unknown) =>
       openSessionInClaudeCodePanel(context, tree, nodeOrSession)
     ),
-    ...menuCommand("agentResume.openInCodexIdePanel", (nodeOrSession?: unknown) =>
+    vscode.commands.registerCommand("agentResume.openInCodexIdePanel", (nodeOrSession?: unknown) =>
       openSessionInCodexIdePanel(context, tree, nodeOrSession)
     ),
-    ...menuCommand("agentResume.newCodexSession", (node?: unknown) => openNewSession(tree, node, "codex", context)),
-    ...menuCommand("agentResume.newClaudeSession", (node?: unknown) => openNewSession(tree, node, "claude", context)),
-    ...menuCommand("agentResume.newAgySession", (node?: unknown) => openNewSession(tree, node, "agy", context)),
-    ...menuCommand("agentResume.newGrokSession", (node?: unknown) => openNewSession(tree, node, "grok", context)),
-    ...menuCommand("agentResume.newOpenCodeSession", (node?: unknown) =>
-      openNewSession(tree, node, "opencode", context)
+    vscode.commands.registerCommand("agentResume.newCodexAppSession", (node?: unknown) => openNewCodexAppSession(tree, node)),
+    vscode.commands.registerCommand("agentResume.favoriteProject", (node?: unknown) =>
+      favoriteProject(context, tree, node, replaceFavoriteDirWatcher)
     ),
-    ...menuCommand("agentResume.newPiSession", (node?: unknown) => openNewSession(tree, node, "pi", context)),
-    ...menuCommand("agentResume.newPrimeSession", (node?: unknown) => openNewSession(tree, node, "prime", context)),
-    ...menuCommand("agentResume.newOmpSession", (node?: unknown) => openNewSession(tree, node, "omp", context)),
-    ...menuCommand("agentResume.newAlmaSession", (node?: unknown) => openNewSession(tree, node, "alma", context)),
-    ...menuCommand("agentResume.newCodexAppSession", (node?: unknown) => openNewCodexAppSession(tree, node)),
-    ...menuCommand("agentResume.favoriteProject", (node?: unknown) => favoriteProject(context, tree, node)),
-    ...menuCommand("agentResume.unfavoriteProject", (node?: unknown) => unfavoriteProject(context, tree, node)),
-    ...menuCommand("agentResume.archiveProject", (node?: unknown) => void archiveProjectCommand(tree, node)),
-    ...menuCommand("agentResume.unarchiveProject", (node?: unknown) => void unarchiveProjectCommand(tree, node)),
-    ...menuCommand("agentResume.setProjectAlias", (node?: unknown) =>
+    vscode.commands.registerCommand("agentResume.unfavoriteProject", (node?: unknown) =>
+      unfavoriteProject(context, tree, node, replaceFavoriteDirWatcher)
+    ),
+    vscode.commands.registerCommand("agentResume.archiveProject", (node?: unknown) => void archiveProjectCommand(tree, node)),
+    vscode.commands.registerCommand("agentResume.unarchiveProject", (node?: unknown) => void unarchiveProjectCommand(tree, node)),
+    vscode.commands.registerCommand("agentResume.setProjectAlias", (node?: unknown) =>
       setProjectAliasCommand(tree, acpTree, node)
     ),
-    ...menuCommand("agentResume.configureProjectMenu", () => openSettingsPanelToProjectMenu(context)),
-    ...menuCommand("agentResume.configureSessionMenu", () => openSettingsPanelToSessionMenu(context)),
-    ...menuCommand("agentResume.sortProjectSessionsUpdatedDesc", (node?: unknown) =>
+    vscode.commands.registerCommand("agentResume.configureProjectMenu", () => openSettingsPanelToProjectMenu(context)),
+    vscode.commands.registerCommand("agentResume.configureSessionMenu", () => openSettingsPanelToSessionMenu(context)),
+    vscode.commands.registerCommand("agentResume.sortProjectSessionsUpdatedDesc", (node?: unknown) =>
       setProjectSortMode(context, tree, node, "updatedDesc")
     ),
-    ...menuCommand("agentResume.sortProjectSessionsUpdatedAsc", (node?: unknown) =>
+    vscode.commands.registerCommand("agentResume.sortProjectSessionsUpdatedAsc", (node?: unknown) =>
       setProjectSortMode(context, tree, node, "updatedAsc")
     ),
-    ...menuCommand("agentResume.sortProjectSessionsTitleAsc", (node?: unknown) =>
+    vscode.commands.registerCommand("agentResume.sortProjectSessionsTitleAsc", (node?: unknown) =>
       setProjectSortMode(context, tree, node, "titleAsc")
     ),
-    ...menuCommand("agentResume.sortProjectSessionsTitleDesc", (node?: unknown) =>
+    vscode.commands.registerCommand("agentResume.sortProjectSessionsTitleDesc", (node?: unknown) =>
       setProjectSortMode(context, tree, node, "titleDesc")
     ),
     vscode.commands.registerCommand("agentResume.openSettings", () => openSettingsPanel(context)),
+    vscode.commands.registerCommand("agentResume.checkPlugins", () =>
+      checkPluginsCommand(() => openSettingsPanelToPlugins(context))
+    ),
+    vscode.commands.registerCommand("agentResume.showWhatsNew", async () => {
+      const notice = await loadCurrentWhatsNewNotice(context);
+      if (!notice) {
+        void vscode.window.showInformationMessage(t("whatsNew.unavailable"));
+        return;
+      }
+      sidebarProvider.showWhatsNewNotice(notice, { reveal: true });
+    }),
     vscode.commands.registerCommand("agentResume.openAcpSettings", () => openSettingsPanelToAcp(context)),
     vscode.commands.registerCommand("agentResume.configureMcp", async () => {
       await configureMcpCommand(context);
@@ -915,10 +1088,10 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     vscode.commands.registerCommand("agentResume.reportIssue", () =>
       vscode.env.openExternal(vscode.Uri.parse(PANEL_DOC_ISSUES))
     ),
-    ...menuCommand("agentResume.autoRenameSession", (nodeOrSession?: unknown) =>
+    vscode.commands.registerCommand("agentResume.autoRenameSession", (nodeOrSession?: unknown) =>
       autoRenameSessionCommand(tree, nodeOrSession, context, () => refresh(tree, false), acpTree, acpChatManager)
     ),
-    ...menuCommand("agentResume.openSessionNote", (nodeOrSession?: unknown) => {
+    vscode.commands.registerCommand("agentResume.openSessionNote", (nodeOrSession?: unknown) => {
       if (!notesStore) {
         return;
       }
@@ -926,7 +1099,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
         refreshNotesUi(tree)
       );
     }),
-    ...menuCommand("agentResume.deleteSessionNote", (nodeOrSession?: unknown) => {
+    vscode.commands.registerCommand("agentResume.deleteSessionNote", (nodeOrSession?: unknown) => {
       if (!notesStore) {
         return;
       }
@@ -934,19 +1107,19 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
         refreshNotesUi(tree)
       );
     }),
-    ...menuCommand("agentResume.openProjectNote", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.openProjectNote", (node?: unknown) => {
       if (!notesStore) {
         return;
       }
       void openProjectNoteCommand(notesStore, tree, acpTree, node, () => refreshNotesUi(tree));
     }),
-    ...menuCommand("agentResume.deleteProjectNote", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.deleteProjectNote", (node?: unknown) => {
       if (!notesStore) {
         return;
       }
       void deleteProjectNoteCommand(notesStore, tree, acpTree, node, () => refreshNotesUi(tree));
     }),
-    ...menuCommand("agentResume.newSessionNote", (nodeOrSession?: unknown) => {
+    vscode.commands.registerCommand("agentResume.newSessionNote", (nodeOrSession?: unknown) => {
       if (!notesStore) {
         return;
       }
@@ -954,136 +1127,136 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
         refreshNotesUi(tree)
       );
     }),
-    ...menuCommand("agentResume.newProjectNote", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.newProjectNote", (node?: unknown) => {
       if (!notesStore) {
         return;
       }
       void newProjectNoteCommand(notesStore, tree, acpTree, node, () => refreshNotesUi(tree));
     }),
-    ...menuCommand("agentResume.openNote", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.openNote", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void openNoteCommand(notesStore, notesTree, node);
     }),
-    ...menuCommand("agentResume.setNoteGtdStatus", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.setNoteGtdStatus", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void setNoteGtdStatusCommand(notesStore, notesTree, node, () => refreshNotesUi(tree, true));
     }),
-    ...menuCommand("agentResume.deleteNote", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.deleteNote", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void deleteNoteCommand(notesStore, notesTree, node, () => refreshNotesUi(tree));
     }),
-    ...menuCommand("agentResume.renameNote", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.renameNote", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void renameNoteCommand(notesStore, notesTree, node, () => refreshNotesUi(tree));
     }),
-    ...menuCommand("agentResume.newNote", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.newNote", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void newNoteFromNotesViewCommand(notesStore, tree, notesTree, node, () => refreshNotesUi(tree));
     }),
-    ...menuCommand("agentResume.moveNote", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.moveNote", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void moveNoteCommand(notesStore, tree, notesTree, node, () => refreshNotesUi(tree));
     }),
-    ...menuCommand("agentResume.archiveNote", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.archiveNote", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void archiveNoteCommand(notesStore, notesTree, node, () => refreshNotesUi(tree));
     }),
-    ...menuCommand("agentResume.unarchiveNote", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.unarchiveNote", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void unarchiveNoteCommand(notesStore, notesTree, node, () => refreshNotesUi(tree));
     }),
-    ...menuCommand("agentResume.archiveNoteFolder", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.archiveNoteFolder", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void archiveNoteFolderCommand(notesStore, notesTree, node, () => refreshNotesUi(tree));
     }),
-    ...menuCommand("agentResume.unarchiveNoteFolder", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.unarchiveNoteFolder", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void unarchiveNoteFolderCommand(notesStore, notesTree, node, () => refreshNotesUi(tree));
     }),
-    ...menuCommand("agentResume.newNoteFolder", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.newNoteFolder", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void newNoteFolderCommand(notesStore, tree, notesTree, node, () => refreshNotesUi(tree));
     }),
-    ...menuCommand("agentResume.renameNoteFolder", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.renameNoteFolder", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void renameNoteFolderCommand(notesStore, notesTree, node, () => refreshNotesUi(tree));
     }),
-    ...menuCommand("agentResume.deleteNoteFolder", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.deleteNoteFolder", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void deleteNoteFolderCommand(notesStore, notesTree, node, () => refreshNotesUi(tree));
     }),
-    ...menuCommand("agentResume.importNotes", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.importNotes", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void importNotesCommand(notesStore, tree, notesTree, node, () => refreshNotesUi(tree));
     }),
-    ...menuCommand("agentResume.filterNotes", () => {
+    vscode.commands.registerCommand("agentResume.filterNotes", () => {
       if (!notesTree) {
         return;
       }
-      void filterNotesCommand(notesTree, notesTreeView);
+      void filterNotesCommand(notesTree);
     }),
-    ...menuCommand("agentResume.clearNotesFilter", () => {
+    vscode.commands.registerCommand("agentResume.clearNotesFilter", () => {
       if (!notesTree) {
         return;
       }
-      void clearNotesFilterCommand(notesTree, notesTreeView);
+      void clearNotesFilterCommand(notesTree);
     }),
-    ...menuCommand("agentResume.refreshNotes", () => {
+    vscode.commands.registerCommand("agentResume.refreshNotes", () => {
       void refreshNotesUi(tree, true);
     }),
-    ...menuCommand("agentResume.revealNoteInOS", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.revealNoteInOS", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void revealNoteInOsCommand(notesStore, notesTree, node);
     }),
-    ...menuCommand("agentResume.openNotesFolder", () => {
+    vscode.commands.registerCommand("agentResume.openNotesFolder", () => {
       if (!notesStore) {
         return;
       }
       void openNotesFolderCommand(notesStore);
     }),
-    ...menuCommand("agentResume.copyNotePath", (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.copyNotePath", (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
       void copyNotePathCommand(notesStore, notesTree, node);
     }),
-    ...menuCommand("agentResume.insertNoteImage", () => {
+    vscode.commands.registerCommand("agentResume.insertNoteImage", () => {
       if (!notesStore) {
         return;
       }
       void insertNoteImageCommand(notesStore);
     }),
-    ...menuCommand("agentResume.sendNoteToHerdr", async (node?: unknown) => {
+    vscode.commands.registerCommand("agentResume.sendNoteToHerdr", async (node?: unknown) => {
       if (!notesStore || !notesTree) {
         return;
       }
@@ -1091,16 +1264,19 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       if (!record) {
         return;
       }
-      const absPath = notesStore.absolutePath(record);
-      const workspaceFolder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(absPath));
-      const formatted = workspaceFolder
-        ? path.relative(workspaceFolder.uri.fsPath, absPath)
-        : absPath;
-      const sent = await sendTextToActiveHerdrTerminal(`@${formatted} `);
-      if (sent) {
-        vscode.window.showInformationMessage(t("notification.noteSentToHerdr", record.filename));
-      }
+      await deliverNoteToSession(record, notesStore.absolutePath(record), context);
     }),
+    vscode.commands.registerCommand("agentResume.sendSelectionToSession", (arg?: unknown) =>
+      sendEditorSelectionToSession(context, arg)
+    ),
+    vscode.commands.registerCommand(
+      "agentResume.sendTerminalSelectionToSession",
+      (terminalArg?: unknown) =>
+        sendTerminalSelectionToSession(context, asTerminal(terminalArg))
+    ),
+    vscode.commands.registerCommand("agentResume.newAgentHere", (arg?: unknown) =>
+      newAgentHere(context, tree, acpTree, acpChatManager, arg)
+    ),
     vscode.workspace.onDidSaveTextDocument((document) => {
       if (document.uri.scheme !== "file" || !notesStore) {
         return;
@@ -1112,7 +1288,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
         scheduleNotesFsReload();
       }
     }),
-    ...CLI_HANDOFF_TARGETS.map((target) =>
+    ...getCliHandoffTargets().map((target) =>
       vscode.commands.registerCommand(handoffCommandId(target), (nodeOrSource?: unknown) => {
         void executeHandoffCommand(nodeOrSource, { target }, {
           context,
@@ -1123,18 +1299,22 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
       })
     ),
     vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("agentResume.nestProjectsByDirectory")) {
+        tree.setNestProjectsByDirectory(
+          vscode.workspace.getConfiguration("agentResume").get<boolean>("nestProjectsByDirectory", true)
+        );
+        replaceFavoriteDirWatcher(tree.getFavoriteProjects());
+      }
       if (
         event.affectsConfiguration("agentResume.projectMenu.mainActions") ||
         event.affectsConfiguration("agentResume.projectMenu.itemOrder")
       ) {
-        void applyProjectMenuContextFromConfig();
         sidebarProvider.scheduleRefresh();
       }
       if (
         event.affectsConfiguration("agentResume.sessionMenu.mainActions") ||
         event.affectsConfiguration("agentResume.sessionMenu.itemOrder")
       ) {
-        void applySessionMenuContextFromConfig();
         sidebarProvider.scheduleRefresh();
       }
       if (event.affectsConfiguration("agentResume.codexIdePanelResume")) {
@@ -1167,19 +1347,6 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
         });
         if (isOutputLanguageFollowingUi()) {
           void refresh(tree, false);
-        }
-      }
-      if (event.affectsConfiguration("agentResume.sidebarViewMode")) {
-        // Menu contexts are skipped in webview-only mode; re-apply when the legacy trees
-        // become visible again.
-        void applyProjectMenuContextFromConfig();
-        void applySessionMenuContextFromConfig();
-        if (!isWebviewOnlySidebar()) {
-          // Legacy trees were not kept fresh while webview-only; bring them current.
-          tree.refresh();
-          acpTree.refresh();
-          gtdTree?.refresh();
-          notesTree?.refresh();
         }
       }
       if (event.affectsConfiguration("agentResume") && !event.affectsConfiguration("agentResume.uiLanguage")) {
@@ -1234,6 +1401,7 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
     refreshSessionSearch: refreshSessionSearchPanel,
     refreshSessionPreview: refreshSessionPreviewPanel,
     refreshSessionManager: refreshSessionManagerPanel,
+    refreshReportPanel,
     refreshAcpChatPanels,
     refreshSidebarPanel: () => sidebarProvider.refreshLocalizedUi()
   });
@@ -1268,6 +1436,23 @@ export function activate(context: vscode.ExtensionContext): AgentResumePanelApi 
   return {
     version: 1,
     onDidChangeSessions: onDidChangeSessionsEmitter.event,
+    windowHost: {
+      version: 1,
+      onDidChangeWindows: onDidChangeHerdrWindowsEmitter.event,
+      onDidInputTerminal: onDidInputHerdrTerminalEmitter.event,
+      canHostHerdrTerminal: canHostBuiltInHerdrTerminal,
+      openHerdrTerminalBuiltIn: openBuiltInHerdrTerminal,
+      focusHerdrTerminal: focusBuiltInHerdrTerminal,
+      hasHerdrTerminal: hasBuiltInHerdrTerminal,
+      getActiveHerdrTerminal: getActiveBuiltInHerdrTerminal,
+      getOpenHerdrTerminals: getOpenBuiltInHerdrTerminals,
+      prefillHerdrTerminal: prefillBuiltInHerdrTerminal,
+      restoreHerdrTerminals: restoreBuiltInHerdrTerminalsForHost,
+      closeHerdrTerminal: closeBuiltInHerdrTerminal
+    },
+    focusOpenHerdrTerminal(address: string): boolean {
+      return focusBuiltInHerdrTerminal(address);
+    },
     listSessions(): AgentResumeSessionSummary[] {
       return [...collectApiSessions()].sort((a, b) => b.updatedAt - a.updatedAt).map(toApiSessionSummary);
     },
@@ -1512,32 +1697,9 @@ async function refreshAcpChats(acpTree: AcpChatTreeProvider, showToast: boolean)
 function buildHistoryLoadOptions(
   config: vscode.WorkspaceConfiguration
 ): HistoryLoadOptions {
-  const configuredCursorIdeUserDataHome = config.get<string>("cursorIdeUserDataHome", "").trim();
-  const configuredAlmaHome = config.get<string>("almaHome", "").trim();
   return {
     panelHome: panelHomeFromConfig(),
-    codexHome: expandHome(config.get<string>("codexHome", "~/.codex")),
-    claudeHome: expandHome(config.get<string>("claudeHome", "~/.claude")),
-    antigravityHome: expandHome(config.get<string>("antigravityHome", "~/.gemini")),
-    grokHome: resolveGrokHome(config.get<string>("grokHome", "~/.grok")),
-    opencodeHome: expandHome(config.get<string>("opencodeHome", "~/.local/share/opencode")),
-    piHome: expandHome(config.get<string>("piHome", "~/.pi/agent")),
-    primeHome: expandHome(config.get<string>("primeHome", "~/.prime/agent")),
-    ompHome: expandHome(config.get<string>("ompHome", "~/.omp/agent")),
-    cursorHome: expandHome(config.get<string>("cursorHome", "~/.cursor")),
-    cursorIdeUserDataHome: configuredCursorIdeUserDataHome
-      ? expandHome(configuredCursorIdeUserDataHome)
-      : defaultCursorIdeUserDataHome(),
-    almaHome: configuredAlmaHome ? expandHome(configuredAlmaHome) : defaultAlmaHome(),
-    showArchivedCodex: config.get<boolean>("showArchivedCodex", false),
-    showArchivedOpenCode: config.get<boolean>("showArchivedOpenCode", false),
-    showSubagentCodex: config.get<boolean>("showSubagentCodex", false),
-    showSubagentGrok: config.get<boolean>("showSubagentGrok", false),
-    showArchivedCursorIde: config.get<boolean>("showArchivedCursorIde", false),
-    showSubagentCursorIde: config.get<boolean>("showSubagentCursorIde", false),
-    showIncognitoAlma: config.get<boolean>("showIncognitoAlma", false),
-    showSubagentAlma: config.get<boolean>("showSubagentAlma", false),
-    showTempWorkspaceAlma: config.get<boolean>("showTempWorkspaceAlma", false)
+    pluginSettings: resolvePluginSettings(providerRegistry, (key) => config.get(key))
   };
 }
 
@@ -1775,10 +1937,7 @@ async function newSessionFromEditor(
   acpChatManager: AcpChatManager
 ): Promise<void> {
   const config = vscode.workspace.getConfiguration("agentResume");
-  let provider = config.get<EditorNewSessionProvider>("editorNewSessionProvider", "codex");
-  if (provider === ("chat" as EditorNewSessionProvider)) {
-    provider = "codex";
-  }
+  const provider = resolveEditorNewSessionProvider(config.get<string>("editorNewSessionProvider"));
   const projectPath = await resolveProjectForNewSession();
   if (!projectPath) {
     return;
@@ -1787,7 +1946,7 @@ async function newSessionFromEditor(
   if (isAcpEditorProvider(provider)) {
     const requested = provider.startsWith("acp:") ? provider.slice(4) : undefined;
     const acpProvider =
-      requested && VALID_ACP_PROVIDERS.has(requested as AcpAgentProvider)
+      requested && isValidAcpProvider(requested)
         ? (requested as AcpAgentProvider)
         : await pickAcpAgentProvider(context.extensionUri);
     if (!acpProvider) {
@@ -1803,6 +1962,107 @@ async function newSessionFromEditor(
   }
 
   openNewSessionTerminal(provider, projectPath, context);
+}
+
+async function newAgentHere(
+  context: vscode.ExtensionContext,
+  tree: SessionTreeProvider | undefined,
+  acpTree: AcpChatTreeProvider,
+  acpChatManager: AcpChatManager,
+  arg?: unknown
+): Promise<void> {
+  const terminalArg = asTerminal(arg);
+  const editor = terminalArg ? undefined : resolveEditorFromArg(arg);
+  const terminal = terminalArg ?? (editor ? undefined : vscode.window.activeTerminal);
+  const editorParts = editor ? editorSelectionParts(editor) : undefined;
+  const terminalText =
+    !editorParts && terminal ? (await readTerminalText(terminal))?.trim() : undefined;
+
+  const target = await pickNewSessionTarget(context.extensionUri);
+  if (!target) {
+    return;
+  }
+
+  const projectPath = await resolveProjectForNewAgent(terminal);
+  if (!projectPath) {
+    return;
+  }
+
+  const initialText = editorParts
+    ? formatEditorSelection(editorParts, projectPath)
+    : terminalText && terminal
+      ? buildTerminalSelectionText(terminal.name, terminalText)
+      : undefined;
+
+  if (target === "acp") {
+    const provider = await pickAcpAgentProvider(context.extensionUri);
+    if (!provider) {
+      return;
+    }
+    const record = await createAcpChatSession(projectPath, provider);
+    acpChatManager.open(record);
+    if (initialText) {
+      await acpChatManager.insertDraft(record.id, initialText);
+    }
+    await refreshAcpChats(acpTree, false);
+    tree?.refresh();
+    gtdTree?.refresh();
+    return;
+  }
+
+  if (target === "codexApp") {
+    if (initialText) {
+      await vscode.env.clipboard.writeText(initialText);
+      vscode.window.showInformationMessage(t("notification.selectionCopiedForNewAgent"));
+    }
+    openCodexAppProject(projectPath);
+    return;
+  }
+
+  if (target === "ghostty") {
+    if (initialText) {
+      await vscode.env.clipboard.writeText(initialText);
+      vscode.window.showInformationMessage(t("notification.selectionCopiedForNewAgent"));
+    }
+    await openProjectInGhostty(projectPath);
+    return;
+  }
+
+  openNewSessionTerminal(target, projectPath, context, initialText);
+}
+
+function asTerminal(value: unknown): vscode.Terminal | undefined {
+  if (!value || typeof value !== "object") {
+    return undefined;
+  }
+  const candidate = value as Partial<vscode.Terminal>;
+  return typeof candidate.name === "string" && typeof candidate.sendText === "function"
+    ? (candidate as vscode.Terminal)
+    : undefined;
+}
+
+async function resolveProjectForNewAgent(
+  terminal?: vscode.Terminal
+): Promise<string | undefined> {
+  const cwd = terminal ? terminalProjectPath(terminal) : undefined;
+  if (cwd) {
+    return cwd;
+  }
+
+  const editor = vscode.window.activeTextEditor;
+  if (editor) {
+    const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
+    if (folder) {
+      return folder.uri.fsPath;
+    }
+  }
+
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (folder) {
+    return folder.uri.fsPath;
+  }
+
+  return pickWorkspaceProject();
 }
 
 async function resolveProjectForNewSession(): Promise<string | undefined> {
@@ -1864,6 +2124,20 @@ function stripCodiconPrefix(label: string): string {
 }
 
 async function pickNewSessionTarget(extensionUri?: vscode.Uri): Promise<NewSessionTarget | undefined> {
+  const pluginItems: Array<vscode.QuickPickItem & { provider: NewSessionTarget }> = providerRegistry
+    .newSessionPlugins()
+    .map((plugin) => {
+      const { manifest } = plugin;
+      const description = manifest.quickpickDescriptionKey
+        ? t(manifest.quickpickDescriptionKey)
+        : manifest.quickpickDescription;
+      return {
+        label: stripCodiconPrefix(manifest.quickpickLabelKey ? t(manifest.quickpickLabelKey) : manifest.label),
+        ...(description ? { description } : {}),
+        iconPath: agentIconPath(extensionUri, manifest.id as AgentProvider),
+        provider: manifest.id as NewSessionTarget
+      };
+    });
   const picked = await vscode.window.showQuickPick<vscode.QuickPickItem & { provider: NewSessionTarget }>(
     [
       {
@@ -1872,66 +2146,7 @@ async function pickNewSessionTarget(extensionUri?: vscode.Uri): Promise<NewSessi
         iconPath: new vscode.ThemeIcon("comment-discussion"),
         provider: "acp" as const
       },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionCodexLabel")),
-        description: t("quickpick.newSessionCodexDescription"),
-        iconPath: agentIconPath(extensionUri, "codex"),
-        provider: "codex" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionClaudeLabel")),
-        description: t("quickpick.newSessionClaudeDescription"),
-        iconPath: agentIconPath(extensionUri, "claude"),
-        provider: "claude" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionAgyLabel")),
-        description: t("quickpick.newSessionAgyDescription"),
-        iconPath: agentIconPath(extensionUri, "agy"),
-        provider: "agy" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionGrokLabel")),
-        description: t("quickpick.newSessionGrokDescription"),
-        iconPath: agentIconPath(extensionUri, "grok"),
-        provider: "grok" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionOpenCodeLabel")),
-        description: t("quickpick.newSessionOpenCodeDescription"),
-        iconPath: agentIconPath(extensionUri, "opencode"),
-        provider: "opencode" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionPiLabel")),
-        description: t("quickpick.newSessionPiDescription"),
-        iconPath: agentIconPath(extensionUri, "pi"),
-        provider: "pi" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionPrimeLabel")),
-        description: t("quickpick.newSessionPrimeDescription"),
-        iconPath: agentIconPath(extensionUri, "prime"),
-        provider: "prime" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionOmpLabel")),
-        description: t("quickpick.newSessionOmpDescription"),
-        iconPath: agentIconPath(extensionUri, "omp"),
-        provider: "omp" as const
-      },
-      {
-        label: "Cursor CLI",
-        description: "Start a Cursor agent session in the selected workspace",
-        iconPath: agentIconPath(extensionUri, "cursor"),
-        provider: "cursor" as const
-      },
-      {
-        label: stripCodiconPrefix(t("quickpick.newSessionAlmaLabel")),
-        description: t("quickpick.newSessionAlmaDescription"),
-        iconPath: agentIconPath(extensionUri, "alma"),
-        provider: "alma" as const
-      },
+      ...pluginItems,
       {
         label: stripCodiconPrefix(t("quickpick.newSessionCodexAppLabel")),
         description: t("quickpick.newSessionCodexAppDescription"),
@@ -2071,6 +2286,40 @@ async function openFolder(tree: SessionTreeProvider, node: unknown): Promise<voi
   }
 
   await vscode.commands.executeCommand("vscode.openFolder", projectUri(projectPath), true);
+}
+
+function openProjectInTerminal(tree: SessionTreeProvider, node: unknown): void {
+  const projectPath = tree.getProjectFromNode(node);
+  if (!projectPath) {
+    return;
+  }
+
+  const openNative = (): void => {
+    const terminal = vscode.window.createTerminal({
+      name: basenameOrPath(projectPath),
+      cwd: projectUri(projectPath),
+      location: terminalLocation()
+    });
+    terminal.show();
+  };
+
+  if (resumeTerminalSetting() === "webview") {
+    const options = {
+      key: `project:${projectPath}`,
+      title: basenameOrPath(projectPath),
+      cwd: projectPath,
+      projectPath,
+      onFallbackToNative: openNative
+    };
+    if (terminalLocationSetting() === "panel") {
+      terminalPanelViewProvider.openLocal(options);
+    } else {
+      editorWebviewTerminalHost.openLocal(options);
+    }
+    return;
+  }
+
+  openNative();
 }
 
 async function openFolderAndResume(
@@ -2298,17 +2547,8 @@ function isAgentSession(value: unknown): value is AgentSession {
     value &&
       typeof value === "object" &&
       "provider" in value &&
-      (value.provider === "codex" ||
-        value.provider === "claude" ||
-        value.provider === "agy" ||
-        value.provider === "grok" ||
-        value.provider === "opencode" ||
-        value.provider === "pi" ||
-        value.provider === "prime" ||
-        value.provider === "omp" ||
-        value.provider === "cursor" ||
-        value.provider === "cursor-ide" ||
-        value.provider === "chat") &&
+      typeof value.provider === "string" &&
+      providerRegistry.has(value.provider) &&
       "id" in value
   );
 }
@@ -2374,7 +2614,8 @@ function resolveProjectArchiveTarget(
 async function favoriteProject(
   context: vscode.ExtensionContext,
   tree: SessionTreeProvider,
-  node: unknown
+  node: unknown,
+  onFavoritesChanged?: (favorites: string[]) => void
 ): Promise<void> {
   const projectPath = tree.getProjectFromNode(node);
   if (!projectPath) {
@@ -2383,13 +2624,15 @@ async function favoriteProject(
 
   const favorites = await addFavoriteProject(context, projectPath);
   tree.setFavoriteProjects(favorites);
+  onFavoritesChanged?.(favorites);
   vscode.window.showInformationMessage(t("notification.projectAddedToFavorites"));
 }
 
 async function unfavoriteProject(
   context: vscode.ExtensionContext,
   tree: SessionTreeProvider,
-  node: unknown
+  node: unknown,
+  onFavoritesChanged?: (favorites: string[]) => void
 ): Promise<void> {
   const projectPath = tree.getProjectFromNode(node);
   if (!projectPath) {
@@ -2398,6 +2641,7 @@ async function unfavoriteProject(
 
   const favorites = await removeFavoriteProject(context, projectPath);
   tree.setFavoriteProjects(favorites);
+  onFavoritesChanged?.(favorites);
   vscode.window.showInformationMessage(t("notification.projectRemovedFromFavorites"));
 }
 
@@ -2492,23 +2736,6 @@ async function renameAcpChatCommand(
   } catch (error) {
     vscode.window.showErrorMessage(t("notification.renameFailed", formatError(error)));
   }
-}
-
-function isWebviewOnlySidebar(): boolean {
-  return (
-    vscode.workspace.getConfiguration("agentResume").get<string>("sidebarViewMode", "webview") ===
-    "webview"
-  );
-}
-
-function applyProjectMenuContextFromConfig(): void {
-  const config = vscode.workspace.getConfiguration("agentResume");
-  void applyProjectMenuContext(loadMainActions(config), loadItemOrder(config));
-}
-
-function applySessionMenuContextFromConfig(): void {
-  const config = vscode.workspace.getConfiguration("agentResume");
-  void applySessionMenuContext(loadMainSessionActions(config), loadSessionItemOrder(config));
 }
 
 async function setProjectSortMode(

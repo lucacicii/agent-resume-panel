@@ -10,7 +10,12 @@ import { SessionKindFilter } from "../catalog/query";
 import { resolveSessionById } from "../catalog/resolve";
 import { CurrentProjectFilterController } from "../filter/currentProjectFilter";
 import { GtdTreeNode, GtdTreeProvider, gtdStatusLabel } from "../gtd/gtdTree";
-import { ACP_HANDOFF_TARGETS, CLI_HANDOFF_TARGETS, getHandoffTargetLabel } from "../handoff/targets";
+import {
+  getAcpHandoffTargets,
+  getCliHandoffTargets,
+  getHandoffTargetLabel,
+  isHandoffSourceProvider
+} from "../handoff/targets";
 import { AgentSession, basenameOrPath } from "../history";
 import { SessionStatusService } from "../status/sessionStatusService";
 import {
@@ -22,6 +27,7 @@ import {
 } from "../status/types";
 import { t } from "../i18n";
 import { buildWebviewAgentIconMap } from "../icons/agentIcons";
+import { extensionAgentHooks } from "../providers/extensionHooks";
 import {
   getProjectMenuActionLabels,
   loadItemOrder,
@@ -37,6 +43,8 @@ import {
 import { getMcpStatusSummary } from "../mcp/configureMcpCommand";
 import { NotesStore } from "../notes/notesStore";
 import { NotesTreeNode, NotesTreeProvider } from "../notes/notesTree";
+import { filterProjectNames } from "../projects/projectNameFilter";
+import { providerRegistry } from "@agent-resume/core/extension";
 import { isCodexIdePanelResumeAvailable } from "../terminal/codexIdePanel";
 import { getHerdrSessionTracker } from "../terminal/herdrTerminal";
 import {
@@ -48,6 +56,7 @@ import { saveSectionOrder, SectionKind } from "../tree/sectionOrder";
 import { ProjectNode, SessionNode, SessionTreeProvider } from "../tree/sessionTree";
 import { relativeTime } from "../util/relativeTime";
 import { promptReloadWindow } from "../upgrade/contributionSync";
+import type { SidebarWhatsNewNotice } from "../upgrade/whatsNew";
 import { getSidebarPanelUiStrings } from "../webview/uiStrings";
 
 export type SidebarTabId = "sessions" | "gtd" | "notes";
@@ -55,22 +64,35 @@ export type SidebarTabId = "sessions" | "gtd" | "notes";
 const ACTIVE_TAB_STORAGE_KEY = "agentResume.sidebar.activeTab";
 const SESSION_KIND_FILTER_KEY = "agentResume.sidebar.sessionKindFilter";
 const EXPANDED_PROJECTS_KEY = "agentResume.sidebar.expandedProjects";
-const COLLAPSED_CURRENT_PARENTS_KEY = "agentResume.sidebar.collapsedCurrentParents";
+const COLLAPSED_PROJECT_PARENTS_KEY = "agentResume.sidebar.collapsedProjectParents";
 const EXPANDED_GTD_KEY = "agentResume.sidebar.expandedGtd";
 const MCP_PROMO_DISMISSED_KEY = "agentResume.sidebar.mcpPromoDismissed";
-const WEBVIEW_ASSET_VERSION = "18";
+/** Hard stop for the Projects name filter; keeps huge workspaces responsive. */
+const PROJECT_NAME_FILTER_LIMIT = 200;
+const WEBVIEW_ASSET_VERSION = "21";
 
-const HANDOFF_SOURCE_PROVIDERS = new Set([
-  "codex",
-  "claude",
-  "agy",
-  "grok",
-  "opencode",
-  "pi",
-  "prime",
-  "omp",
-  "alma"
-]);
+function buildWebviewProviderMeta() {
+  const actionToProvider: Record<string, string> = {};
+  const acpProviders: string[] = [];
+  const displayNames: Record<string, string> = {};
+  const sessionActionsByProvider: Record<string, string[]> = {};
+  const codexIdePanelEnabled = isCodexIdePanelResumeAvailable();
+  for (const plugin of providerRegistry.all()) {
+    const { id, label, newSessionActionId, acp } = plugin.manifest;
+    displayNames[id] = label;
+    if (newSessionActionId) {
+      actionToProvider[newSessionActionId] = id;
+    }
+    if (acp) {
+      acpProviders.push(id);
+    }
+    const sessionActions = extensionAgentHooks.get(id)?.sessionMenuActions?.({ codexIdePanelEnabled });
+    if (sessionActions?.length) {
+      sessionActionsByProvider[id] = sessionActions;
+    }
+  }
+  return { actionToProvider, acpProviders, displayNames, sessionActionsByProvider };
+}
 
 export interface SidebarDeps {
   context: vscode.ExtensionContext;
@@ -183,6 +205,7 @@ interface WebviewIncomingMessage {
   relDir?: string;
   ownerKind?: string;
   sessionId?: string;
+  query?: string;
 }
 
 export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
@@ -191,7 +214,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
   private view?: vscode.WebviewView;
   private activeTab: SidebarTabId;
   private expandedProjects: Set<string>;
-  private collapsedCurrentParents: Set<string>;
+  private collapsedProjectParents: Set<string>;
   private expandedGtdStatuses: Set<GtdStatus>;
   private pendingPostTimer: ReturnType<typeof setTimeout> | undefined;
   private descriptionText: string | undefined;
@@ -200,9 +223,14 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
   private readyReloadAttempts = 0;
   private reloadPromptShown = false;
   private viewDisposables: vscode.Disposable[] = [];
+  private pendingWhatsNew:
+    | { id: number; notice: SidebarWhatsNewNotice; onShown?: () => void; shown: boolean }
+    | undefined;
+  private nextWhatsNewId = 1;
 
   private sessionCache = new Map<string, AgentSession>();
   private projectCache = new Map<string, ProjectNode>();
+  private projectNameFilter = "";
   private noteCache = new Map<string, NoteRecord>();
   private noteFolderCache = new Map<string, NotesTreeNode>();
 
@@ -221,8 +249,8 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     this.expandedProjects = new Set(
       deps.context.workspaceState.get<string[]>(EXPANDED_PROJECTS_KEY, [])
     );
-    this.collapsedCurrentParents = new Set(
-      deps.context.workspaceState.get<string[]>(COLLAPSED_CURRENT_PARENTS_KEY, [])
+    this.collapsedProjectParents = new Set(
+      deps.context.workspaceState.get<string[]>(COLLAPSED_PROJECT_PARENTS_KEY, [])
     );
     const savedGtd = deps.context.workspaceState.get<string[]>(EXPANDED_GTD_KEY, []);
     this.expandedGtdStatuses = new Set(savedGtd.filter(isGtdStatus));
@@ -286,6 +314,29 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     if (this.view) {
       this.view.description = description;
     }
+  }
+
+  showWhatsNewNotice(notice: SidebarWhatsNewNotice, options?: { onShown?: () => void; reveal?: boolean }): void {
+    this.pendingWhatsNew = {
+      id: this.nextWhatsNewId,
+      notice,
+      onShown: options?.onShown,
+      shown: false
+    };
+    this.nextWhatsNewId += 1;
+    if (options?.reveal) {
+      void (async () => {
+        try {
+          await vscode.commands.executeCommand("workbench.view.extension.agentResume");
+          await vscode.commands.executeCommand(`${SidebarWebviewProvider.viewId}.focus`);
+        } catch {
+          // The view may already be visible; refresh below still posts the notice.
+        }
+        this.scheduleRefresh(20);
+      })();
+      return;
+    }
+    this.scheduleRefresh(10);
   }
 
   scheduleRefresh(delayMs = 50): void {
@@ -498,7 +549,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         tooltip: details.tooltip,
         gtdStatusLabel: details.gtdStatusLabel,
         hasNote: details.hasNote,
-        canHandoff: HANDOFF_SOURCE_PROVIDERS.has(session.provider) || session.provider === "chat",
+        canHandoff: isHandoffSourceProvider(session.provider) || session.provider === "chat",
         panelArchived: session.panelArchived ? true : undefined
       };
       // The webview merge keys sessions by provider:id and skips undefined fields, so:
@@ -768,13 +819,22 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     }
     const mcpPromoDismissed = this.deps.context.globalState.get<boolean>(MCP_PROMO_DISMISSED_KEY, false);
     const showMcpPromo = !mcpPromoDismissed && getMcpStatusSummary().registeredClients.length === 0;
+    const visibleWhatsNew =
+      this.view.visible && this.webviewReadyReceived && this.pendingWhatsNew
+        ? this.pendingWhatsNew
+        : undefined;
     const message = {
       type: "state",
       activeTab: this.activeTab,
       sessionKindFilter: this.deps.tree.getSessionKindFilter(),
       collapseAll: Boolean(extra?.collapseAll),
       ...(includeStatics
-        ? { uiStrings, menuConfig, ...(providerIcons ? { providerIcons } : {}) }
+        ? {
+            uiStrings,
+            menuConfig,
+            providerMeta: buildWebviewProviderMeta(),
+            ...(providerIcons ? { providerIcons } : {})
+          }
         : {}),
       activeStatus: activeSummary
         ? { summary: activeSummary }
@@ -790,6 +850,13 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       mcpPromo: {
         visible: showMcpPromo
       },
+      whatsNew: visibleWhatsNew
+        ? {
+            id: visibleWhatsNew.id,
+            version: visibleWhatsNew.notice.version,
+            releases: visibleWhatsNew.notice.releases
+          }
+        : null,
       sessionsTab,
       gtdTab,
       notesTab
@@ -798,6 +865,10 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     this.lastHerdrAvailable = herdrAvailable;
     this.initialStateSent = true;
     await this.view.webview.postMessage(message);
+    if (visibleWhatsNew && !visibleWhatsNew.shown) {
+      visibleWhatsNew.shown = true;
+      visibleWhatsNew.onShown?.();
+    }
     if (measure) {
       const elapsed = Date.now() - startedAt;
       const bytes = JSON.stringify(message).length;
@@ -905,7 +976,9 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       enableScripts: true,
       localResourceRoots: [
         vscode.Uri.joinPath(this.deps.context.extensionUri, "media"),
-        vscode.Uri.joinPath(this.deps.context.extensionUri, "resources", "agents")
+        vscode.Uri.joinPath(this.deps.context.extensionUri, "resources", "agents"),
+        vscode.Uri.joinPath(this.deps.context.extensionUri, "node_modules", "marked", "lib"),
+        vscode.Uri.joinPath(this.deps.context.extensionUri, "node_modules", "dompurify", "dist")
       ]
     };
 
@@ -959,6 +1032,12 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     const scriptUri = webview.asWebviewUri(
       vscode.Uri.joinPath(extensionUri, "media", `sidebarPanel.js`)
     );
+    const markedUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(extensionUri, "node_modules", "marked", "lib", "marked.umd.js")
+    );
+    const purifyUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(extensionUri, "node_modules", "dompurify", "dist", "purify.min.js")
+    );
     const nonce = createNonce();
     const versionQuery = `v=${WEBVIEW_ASSET_VERSION}${cacheBust ? `&r=${cacheBust}` : ""}`;
     return fs
@@ -966,6 +1045,8 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       .replaceAll("{{cspSource}}", webview.cspSource)
       .replaceAll("{{nonce}}", nonce)
       .replaceAll("{{styleUri}}", `${styleUri.toString()}?${versionQuery}`)
+      .replaceAll("{{markedUri}}", markedUri.toString())
+      .replaceAll("{{purifyUri}}", purifyUri.toString())
       .replaceAll("{{scriptUri}}", `${scriptUri.toString()}?${versionQuery}`);
   }
 
@@ -1002,22 +1083,33 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         }
         return;
 
+      case "filterProjects": {
+        const query = typeof message.query === "string" ? message.query : "";
+        if (query === this.projectNameFilter) {
+          return;
+        }
+        this.projectNameFilter = query;
+        this.markTabsDirty(["sessions"]);
+        await this.postState();
+        return;
+      }
+
       case "toggleProject": {
         const key = typeof message.projectKey === "string" ? message.projectKey : "";
         if (!key) {
           return;
         }
         const cached = this.projectCache.get(key);
-        const isCurrentParent = key.startsWith("current:") && Boolean(cached?.childProjects?.length);
-        if (isCurrentParent) {
+        const hasChildProjects = Boolean(cached?.childProjects?.length);
+        if (hasChildProjects) {
           if (message.expanded) {
-            this.collapsedCurrentParents.delete(key);
+            this.collapsedProjectParents.delete(key);
           } else {
-            this.collapsedCurrentParents.add(key);
+            this.collapsedProjectParents.add(key);
           }
           await this.deps.context.workspaceState.update(
-            COLLAPSED_CURRENT_PARENTS_KEY,
-            [...this.collapsedCurrentParents]
+            COLLAPSED_PROJECT_PARENTS_KEY,
+            [...this.collapsedProjectParents]
           );
         } else {
           if (message.expanded) {
@@ -1056,16 +1148,16 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       case "collapseAll":
         this.expandedProjects.clear();
         for (const [key, node] of this.projectCache.entries()) {
-          if (key.startsWith("current:") && Boolean(node.childProjects?.length)) {
-            this.collapsedCurrentParents.add(key);
+          if (Boolean(node.childProjects?.length)) {
+            this.collapsedProjectParents.add(key);
           }
         }
         this.expandedGtdStatuses.clear();
         await Promise.all([
           this.deps.context.workspaceState.update(EXPANDED_PROJECTS_KEY, []),
           this.deps.context.workspaceState.update(
-            COLLAPSED_CURRENT_PARENTS_KEY,
-            [...this.collapsedCurrentParents]
+            COLLAPSED_PROJECT_PARENTS_KEY,
+            [...this.collapsedProjectParents]
           ),
           this.deps.context.workspaceState.update(EXPANDED_GTD_KEY, [])
         ]);
@@ -1120,6 +1212,13 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         await this.postState();
         return;
 
+      case "dismissWhatsNew":
+        if (this.pendingWhatsNew) {
+          this.pendingWhatsNew = undefined;
+          await this.postState();
+        }
+        return;
+
       case "openActiveSessions": {
         const filterState = isActiveRuntimeStateFilter(message.status) ? message.status : undefined;
         await this.deps.onOpenActiveSwitcher?.(filterState);
@@ -1160,6 +1259,9 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         return;
       case "search":
         await vscode.commands.executeCommand("agentResume.search");
+        return;
+      case "openReport":
+        await vscode.commands.executeCommand("agentResume.openReport");
         return;
       case "openSessionManager":
         await vscode.commands.executeCommand("agentResume.openSessionManager");
@@ -1309,23 +1411,23 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       return;
     }
 
+    const pluginAction = providerRegistry
+      .newSessionPlugins()
+      .find((plugin) => plugin.manifest.newSessionActionId === action);
+    if (pluginAction) {
+      await vscode.commands.executeCommand(`agentResume.${action}`, projectNode);
+      return;
+    }
+
     const commandMap: Record<string, string> = {
       favorite: "agentResume.favoriteProject",
       unfavorite: "agentResume.unfavoriteProject",
       setProjectAlias: "agentResume.setProjectAlias",
       openFolder: "agentResume.openFolder",
+      openTerminal: "agentResume.openProjectTerminal",
       openProject: "agentResume.openProject",
       openInGhostty: "agentResume.openInGhostty",
       newChatSession: "agentResume.newChatSession",
-      newCodexSession: "agentResume.newCodexSession",
-      newClaudeSession: "agentResume.newClaudeSession",
-      newAgySession: "agentResume.newAgySession",
-      newGrokSession: "agentResume.newGrokSession",
-      newOpenCodeSession: "agentResume.newOpenCodeSession",
-      newPiSession: "agentResume.newPiSession",
-      newPrimeSession: "agentResume.newPrimeSession",
-      newOmpSession: "agentResume.newOmpSession",
-      newAlmaSession: "agentResume.newAlmaSession",
       newCodexAppSession: "agentResume.newCodexAppSession",
       openProjectNote: "agentResume.openProjectNote",
       newProjectNote: "agentResume.newProjectNote",
@@ -1501,7 +1603,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       gtdStatusLabel: details.gtdStatusLabel,
       hasNote: details.hasNote,
       runtimeStatus: serializeRuntimeStatus(details.runtimeStatus),
-      canHandoff: HANDOFF_SOURCE_PROVIDERS.has(session.provider) || session.provider === "chat",
+      canHandoff: isHandoffSourceProvider(session.provider) || session.provider === "chat",
       ...(session.panelArchived ? { panelArchived: true } : {})
     };
   }
@@ -1524,6 +1626,8 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       }
     }
 
+    const projectQuery = this.projectNameFilter.trim();
+
     const recentChildren = await this.deps.tree.getChildren({ kind: "recentRoot" });
     const recentItems: SidebarSessionDto[] = [];
     let recentRemaining = 0;
@@ -1542,10 +1646,9 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       const key = child.groupKey ?? projectTreeItemId(child.projectPath);
       this.projectCache.set(key, child);
       const hasChildProjects = Boolean(child.childProjects && child.childProjects.length > 0);
-      const expanded =
-        key.startsWith("current:") && hasChildProjects
-          ? !this.collapsedCurrentParents.has(key)
-          : this.expandedProjects.has(key);
+      const expanded = hasChildProjects
+        ? !this.collapsedProjectParents.has(key)
+        : this.expandedProjects.has(key);
       const sessions: SidebarSessionDto[] = [];
       let projectRemaining = 0;
       if (expanded) {
@@ -1598,6 +1701,19 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       }
       const items = await Promise.all(projectNodes.map((child) => serializeProjectNode(child)));
       return { items, remaining };
+    };
+
+    const buildFilteredProjects = async (query: string) => {
+      const pool = await this.deps.tree.getProjectSearchPool();
+      const matches = filterProjectNames(query, pool, (node) => ({
+        name: this.deps.tree.getProjectDisplayName(node.projectPath),
+        projectPath: node.projectPath,
+        sessionCount: node.sessionCount ?? node.sessions.length
+      }));
+      const items = await Promise.all(
+        matches.slice(0, PROJECT_NAME_FILTER_LIMIT).map((child) => serializeProjectNode(child))
+      );
+      return { items, remaining: 0, filterText: query, totalMatches: matches.length };
     };
 
     const buildArchived = async () => {
@@ -1665,7 +1781,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         ? buildProjects("currentProjectRoot")
         : Promise.resolve({ items: [] as SidebarProjectDto[], remaining: 0 }),
       buildProjects("favoritesRoot"),
-      buildProjects("projectsRoot"),
+      projectQuery ? buildFilteredProjects(projectQuery) : buildProjects("projectsRoot"),
       buildArchived()
     ]);
 
@@ -1910,11 +2026,11 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         itemOrder: loadSessionItemOrder(config),
         labels: getSessionMenuActionLabels()
       },
-      handoffCliTargets: CLI_HANDOFF_TARGETS.map((provider) => ({
+      handoffCliTargets: getCliHandoffTargets().map((provider) => ({
         provider,
         label: getHandoffTargetLabel(provider)
       })),
-      handoffAcpTargets: ACP_HANDOFF_TARGETS.map((provider) => ({
+      handoffAcpTargets: getAcpHandoffTargets().map((provider) => ({
         provider,
         label: getHandoffTargetLabel(provider)
       })),

@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import {
   listAllNotes,
+  providerRegistry,
   queryUnifiedSearch,
   searchIndexDbPath,
   syncSearchIndex,
@@ -83,9 +84,7 @@ export function syncUnifiedSearchIndexNow(): Promise<SearchIndexSyncStats> {
     catalogDbPath: catalog.dbPath,
     indexDbPath,
     panelHome: homes.panelHome,
-    antigravityHome: homes.antigravityHome,
-    opencodeHome: homes.opencodeHome,
-    almaHome: homes.almaHome,
+    homes: homes.homes,
     outputLanguage: getLlmOutputLanguage()
   }).finally(() => {
     activeSyncPromise = undefined;
@@ -225,19 +224,10 @@ async function queryMetadataFallback(
   const t0 = Date.now();
   const catalog = loadCatalogSettings();
   const outputLanguage = getLlmOutputLanguage();
-  const nonChatProviders = [
-    "codex",
-    "claude",
-    "agy",
-    "grok",
-    "opencode",
-    "pi",
-    "prime",
-    "omp",
-    "cursor",
-    "cursor-ide",
-    "alma"
-  ] as const;
+  const nonChatProviders = providerRegistry
+    .all()
+    .map((plugin) => plugin.manifest.id)
+    .filter((id) => id !== "chat");
 
   const [sessionsPage, acpPage, allNotes] = await Promise.all([
     queryFilteredSessionsPage(catalog.dbPath, {

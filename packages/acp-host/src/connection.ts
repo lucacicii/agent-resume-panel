@@ -9,7 +9,7 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse
 } from "@agentclientprotocol/sdk" with { "resolution-mode": "import" };
-import { DEFAULT_ACP_AGENT_LAUNCH } from "./agentRegistry.js";
+import { getDefaultAcpAgentLaunch } from "./agentRegistry.js";
 import {
   normalizeConfigOptionsArray,
   normalizeSessionConfigOptions
@@ -23,6 +23,7 @@ import {
   prepareProviderLaunch
 } from "./providerHooks.js";
 import { resolveSpawnCommand } from "./resolveCommand.js";
+import { resolveProviderExtraPathDirs } from "./providerHooks.js";
 import { getAcpSdk } from "./sdk.js";
 import type {
   AcpAgentCapabilitiesSummary,
@@ -93,8 +94,16 @@ export class AcpAgentConnection {
     }
 
     const acp = await getAcpSdk();
-    const launch = this.options.launchConfig ?? DEFAULT_ACP_AGENT_LAUNCH[this.options.provider];
-    const spawnSpec = resolveSpawnCommand(launch.command, process.env, launch.env);
+    const launch = this.options.launchConfig ?? getDefaultAcpAgentLaunch(this.options.provider);
+    if (!launch) {
+      throw new Error(`No ACP launch configuration found for provider "${this.options.provider}".`);
+    }
+    const spawnSpec = resolveSpawnCommand(
+      launch.command,
+      process.env,
+      launch.env,
+      resolveProviderExtraPathDirs(this.options.provider)
+    );
     const command = spawnSpec.command;
     const preparedLaunch = prepareProviderLaunch(
       this.options.provider,
@@ -221,7 +230,7 @@ export class AcpAgentConnection {
         })
       ]);
       this.agentCapabilities = initResponse.agentCapabilities;
-      this.capabilitiesSummary = extractCapabilitiesSummary(initResponse);
+      this.capabilitiesSummary = extractCapabilitiesSummary(initResponse, this.options.provider);
       handshakeComplete = true;
     } catch (error) {
       this.dispose();

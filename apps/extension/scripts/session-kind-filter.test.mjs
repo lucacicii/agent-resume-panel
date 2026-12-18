@@ -10,6 +10,7 @@ const require = createRequire(import.meta.url);
 
 const { upsertAcpSessionInCatalog } = require("@agent-resume/core");
 const { syncAgentSessions } = require("@agent-resume/core/extension");
+const { providerRegistry, resolvePluginSettings } = require("@agent-resume/core");
 const { ensureCatalogSchema } = require("../out/catalog/db.js");
 const { archiveProjectInCatalog } = require("../out/catalog/projects.js");
 const { archiveSessionsInCatalog } = require("../out/catalog/mutations.js");
@@ -28,9 +29,7 @@ async function writeJsonl(filePath, rows) {
 }
 
 function buildSyncOptions(root, dbPath) {
-  return {
-    dbPath,
-    panelHome: join(root, "panel"),
+  const rawHomes = {
     codexHome: join(root, "codex"),
     claudeHome: join(root, "claude"),
     antigravityHome: join(root, "agy"),
@@ -41,17 +40,13 @@ function buildSyncOptions(root, dbPath) {
     ompHome: join(root, "omp"),
     cursorHome: join(root, "cursor"),
     cursorIdeUserDataHome: join(root, "cursor-ide"),
-    almaHome: join(root, "alma"),
-    stalePolicy: "off",
-    showArchivedCodex: false,
-    showArchivedOpenCode: false,
-    showSubagentCodex: false,
-    showSubagentGrok: false,
-    showArchivedCursorIde: false,
-    showSubagentCursorIde: false,
-    showIncognitoAlma: false,
-    showSubagentAlma: false,
-    showTempWorkspaceAlma: false
+    almaHome: join(root, "alma")
+  };
+  return {
+    dbPath,
+    panelHome: join(root, "panel"),
+    pluginSettings: resolvePluginSettings(providerRegistry, (key) => rawHomes[key]),
+    stalePolicy: "off"
   };
 }
 
@@ -67,15 +62,15 @@ try {
   await ensureCatalogSchema(dbPath);
   const opts = buildSyncOptions(tempRoot, dbPath);
 
-  await writeJsonl(join(opts.piHome, "sessions", "2026-12-01_a.jsonl"), [
+  await writeJsonl(join(opts.pluginSettings.homes.pi, "sessions", "2026-12-01_a.jsonl"), [
     { type: "session", id: "pi-a-1", timestamp: "2026-12-01T10:00:00.000Z", cwd: projectA },
     { type: "message", message: { role: "user", content: [{ type: "text", text: "CLI Task A" }] } }
   ]);
-  await writeJsonl(join(opts.piHome, "sessions", "2026-12-01_b.jsonl"), [
+  await writeJsonl(join(opts.pluginSettings.homes.pi, "sessions", "2026-12-01_b.jsonl"), [
     { type: "session", id: "pi-b-1", timestamp: "2026-12-01T11:00:00.000Z", cwd: projectB },
     { type: "message", message: { role: "user", content: [{ type: "text", text: "CLI Task B" }] } }
   ]);
-  await writeJsonl(join(opts.piHome, "sessions", "2026-12-01_arch.jsonl"), [
+  await writeJsonl(join(opts.pluginSettings.homes.pi, "sessions", "2026-12-01_arch.jsonl"), [
     { type: "session", id: "pi-arch-1", timestamp: "2026-12-01T09:00:00.000Z", cwd: projectA },
     { type: "message", message: { role: "user", content: [{ type: "text", text: "CLI Archived" }] } }
   ]);

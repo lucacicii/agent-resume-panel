@@ -26,6 +26,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { EXTENSION_BUNDLE_MARKER } from "./bundle-marker.mjs";
+import { patchResttyBundle } from "./patch-restty.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const extRoot = path.resolve(scriptDir, "..");
@@ -76,6 +78,7 @@ const result = await esbuild.build({
   target: "node22",
   format: "cjs",
   external: ["vscode"],
+  banner: { js: EXTENSION_BUNDLE_MARKER },
   minify,
   sourcemap,
   logLevel: "silent",
@@ -95,6 +98,56 @@ if (path.resolve(outfile) === path.join(extRoot, "out", "extension.js")) {
   if (!sourcemap) {
     fs.rmSync(`${outfile}.map`, { force: true });
   }
+  const vendorDir = path.join(extRoot, "vendor");
+  fs.mkdirSync(vendorDir, { recursive: true });
+  const vendorBundles = [
+    ["mermaid/dist/mermaid.min.js", "mermaid.min.js"],
+    ["chart.js/dist/chart.umd.min.js", "chart.umd.min.js"],
+    ["@panzoom/panzoom/dist/panzoom.min.js", "panzoom.min.js"],
+    ["katex/dist/katex.min.js", "katex.min.js"],
+    ["katex/dist/katex.min.css", "katex.min.css"],
+    ["restty/dist/restty.esm.js", "restty.esm.js"]
+  ];
+  for (const [relSrc, destName] of vendorBundles) {
+    const src = path.join(extRoot, "node_modules", ...relSrc.split("/"));
+    if (!fs.existsSync(src)) {
+      throw new Error(`Missing webview vendor bundle: ${src}. Run pnpm install first.`);
+    }
+    const dest = path.join(vendorDir, destName);
+    if (destName === "restty.esm.js") {
+      fs.writeFileSync(dest, patchResttyBundle(fs.readFileSync(src, "utf8")), "utf8");
+    } else {
+      fs.copyFileSync(src, dest);
+    }
+  }
+  const katexFontsSrc = path.join(extRoot, "node_modules", "katex", "dist", "fonts");
+  const katexFontsDest = path.join(vendorDir, "fonts");
+  if (!fs.existsSync(katexFontsSrc)) {
+    throw new Error(`Missing KaTeX fonts directory: ${katexFontsSrc}. Run pnpm install first.`);
+  }
+  fs.mkdirSync(katexFontsDest, { recursive: true });
+  const woff2Fonts = fs.readdirSync(katexFontsSrc).filter((f) => f.endsWith(".woff2"));
+  if (woff2Fonts.length === 0) {
+    throw new Error(`No .woff2 font files found in ${katexFontsSrc}.`);
+  }
+  for (const fontFile of woff2Fonts) {
+    fs.copyFileSync(path.join(katexFontsSrc, fontFile), path.join(katexFontsDest, fontFile));
+  }
+  await esbuild.build({
+    stdin: {
+      contents: 'import hljs from "highlight.js/lib/common"; globalThis.hljs = hljs;',
+      resolveDir: extRoot,
+      loader: "js"
+    },
+    outfile: path.join(vendorDir, "highlight.min.js"),
+    bundle: true,
+    minify: true,
+    format: "iife",
+    platform: "browser",
+    target: "es2022",
+    logLevel: "silent",
+    legalComments: "none"
+  });
   console.log("note: out/mcp-server.cjs and out/arp-acp.cjs are separate bundles and are untouched");
 }
 

@@ -3,7 +3,7 @@
   "displayName": "Agent Resume Panel",
   "publisher": "wuzhengzhe",
   "description": "Local-first AI agent session history, ACP Chat, GTD, Markdown notes & Local MCP server for Claude Code, Codex, Antigravity, Cursor, OpenCode, OMP, Pi, Prime, Grok, Alma & Herdr in VS Code — search, preview, auto-rename, summarize, and resume sessions. Pairs with Herdr Core Bridge for live agent terminals.",
-  "version": "2.35.1",
+  "version": "2.43.1",
   "icon": "resources/icon.png",
   "private": true,
   "author": "lucacicii",
@@ -66,22 +66,23 @@
     "onWebviewPanel:agentResume.settings",
     "onWebviewPanel:agentResume.sessionManager",
     "onWebviewPanel:agentResume.searchSessions",
+    "onWebviewPanel:agentResume.reportViewer",
     "onWebviewPanel:agentResume.sessionPreview",
     "onWebviewPanel:agentResume.acpChatPanel",
+    "onWebviewPanel:agentResume.herdrTerminal",
     "onView:agentResume.panel",
-    "onView:agentResume.sessions",
-    "onView:agentResume.acpChats",
-    "onView:agentResume.gtd",
-    "onView:agentResume.notes",
+    "onView:agentResume.terminalPanelView",
     "onCommand:agentResume.refresh",
     "onCommand:agentResume.refreshGtd",
     "onCommand:agentResume.refreshNotes",
     "onCommand:agentResume.setSessionGtdStatus",
     "onCommand:agentResume.setNoteGtdStatus",
     "onCommand:agentResume.search",
+    "onCommand:agentResume.openReport",
     "onCommand:agentResume.openSessionManager",
     "onCommand:agentResume.newSession",
     "onCommand:agentResume.openFolder",
+    "onCommand:agentResume.openProjectTerminal",
     "onCommand:agentResume.openProject",
     "onCommand:agentResume.openInGhostty",
     "onCommand:agentResume.openInHerdr",
@@ -110,6 +111,8 @@
     "onCommand:agentResume.renameAcpChat",
     "onCommand:agentResume.openAcpSettings",
     "onCommand:agentResume.openSettings",
+    "onCommand:agentResume.checkPlugins",
+    "onCommand:agentResume.showWhatsNew",
     "onCommand:agentResume.configureMcp",
     "onCommand:agentResume.autoRenameSession",
     "onCommand:agentResume.handoffTo.codex",
@@ -129,25 +132,30 @@
     "compile": "node ../../scripts/run-tsc.mjs --cwd . -p ./ && node scripts/copy-mcp-bundle.mjs && node scripts/copy-acp-host-bundle.mjs && node scripts/build-extension.mjs --minify --sourcemap",
     "watch": "node ../../scripts/run-tsc.mjs --cwd . -p ./ -w",
     "package": "pnpm run compile && node scripts/package.mjs",
-    "install:local": "pnpm run package && node scripts/install-local.mjs",
-    "install:local-vscode": "pnpm run package && node scripts/install-local.mjs --editors=code --require-all",
+    "install:local": "pnpm run package && node scripts/install-local.mjs --editors=codium --require-all",
     "build:openvsx": "node scripts/build-openvsx.mjs",
     "build:all": "node scripts/build-all.mjs",
     "publish:openvsx": "pnpm run build:openvsx && node scripts/publish-openvsx.mjs",
-    "test:menus": "node scripts/generate-project-menu-contributions.test.mjs && node scripts/generate-session-menu-contributions.test.mjs && node scripts/generate-handoff-menu-contributions.test.mjs",
     "test:manifest": "node scripts/manifest-equivalence.test.mjs",
     "test:vsix": "node scripts/pack-vsix.test.mjs",
     "test:notes": "node scripts/note-uri.test.mjs",
+    "test:terminal": "node --test scripts/herdr-stream-utils.test.mjs scripts/restty-patch.test.mjs",
     "i18n:check": "node scripts/check-i18n.mjs",
     "i18n:check:translations": "node scripts/check-i18n-translations.mjs"
   },
   "devDependencies": {
+    "@panzoom/panzoom": "^4.6.2",
     "@types/node": "^24.13.1",
     "@types/vscode": "1.92.0",
     "@vscode/vsce": "^3.2.0",
+    "chart.js": "^4.6.3",
+    "esbuild": "^0.28.2",
+    "highlight.js": "^11.12.0",
+    "katex": "^0.19.1",
+    "mermaid": "^12.4.1",
     "ovsx": "1.0.2",
-    "typescript": "^5.9.3",
-    "esbuild": "^0.28.2"
+    "restty": "^0.3.2",
+    "typescript": "^5.9.3"
   },
   "dependencies": {
     "@agent-resume/acp-host": "workspace:*",
@@ -224,7 +232,7 @@
         "agentResume.catalog.dbPath": {
           "type": "string",
           "default": "",
-          "description": "SQLite catalog database path. Empty uses <panelHome>/catalog.db."
+          "description": "Path to the SQLite session catalog database. Empty uses catalog.db inside the ACP Data Directory (agentResume.panelHome, default ~/.agent-resume-panel/catalog.db)."
         },
         "agentResume.catalog.stalePolicy": {
           "type": "string",
@@ -232,24 +240,27 @@
             "off",
             "purge"
           ],
+          "enumDescriptions": [
+            "Keep all catalog rows.",
+            "Delete rows for sessions no longer present in agent storage during sync."
+          ],
           "default": "off",
           "description": "When a session disappears from agent storage during sync: off keeps all catalog rows; purge deletes rows no longer present in agent storage."
         },
-        "agentResume.sidebarViewMode": {
-          "type": "string",
-          "enum": [
-            "webview",
-            "tree",
-            "both"
-          ],
-          "default": "webview",
-          "description": "Sidebar presentation mode: webview (unified panel), tree (legacy tree views), or both."
+        "agentResume.plugins.autoApproveGenerated": {
+          "type": "boolean",
+          "default": false,
+          "description": "Auto-approve newly generated agent plugins without prompting. Plugin code will be loaded and executed; enable only if you trust everything written by the MCP generation tool."
         },
         "agentResume.acp.autoApprovePermissions": {
           "type": "string",
           "enum": [
             "ask",
             "allowAll"
+          ],
+          "enumDescriptions": [
+            "Show a quick pick before each tool call.",
+            "Auto-approve tool calls when possible."
           ],
           "default": "ask",
           "description": "How ACP Chat handles agent permission requests. ask shows a quick pick; allowAll auto-approves when possible."
@@ -259,6 +270,10 @@
           "enum": [
             "auto",
             "off"
+          ],
+          "enumDescriptions": [
+            "Auto (run ACP Chat in a persistent herdr-core terminal when Herdr is online)",
+            "Off (always run ACP in-process; still attaches if already started in Herdr)"
           ],
           "default": "auto",
           "description": "Run ACP Chat sessions inside a persistent herdr-core (hc) terminal when local Herdr is online so Herdr.app and VS Code share the same live session. Set to off to always run ACP in-process (still attaches if already started in Herdr)."
@@ -396,25 +411,27 @@
             "auto",
             "en",
             "zh-cn",
-            "ja",
-            "ko",
-            "es",
-            "fr",
-            "de",
-            "pt-br",
-            "it",
-            "ru"
+            "ja"
+          ],
+          "enumDescriptions": [
+            "Automatic (follow the VS Code display language)",
+            "English",
+            "Simplified Chinese",
+            "Japanese"
           ],
           "default": "auto",
-          "description": "Extension UI language. auto follows the VS Code display language; choose a language to override."
+          "description": "Extension UI language. Auto follows the VS Code display language. Only English, Simplified Chinese, and Japanese are available; unsupported values fall back to Auto."
         },
         "agentResume.terminalMode": {
           "type": "string",
           "enum": [
             "newPerSession"
           ],
+          "enumDescriptions": [
+            "New terminal per resumed session"
+          ],
           "default": "newPerSession",
-          "description": "Terminal launch behavior. The first version opens one terminal per resumed session."
+          "description": "Terminal allocation for resumed sessions. Only one option is available: a new terminal per resumed session."
         },
         "agentResume.terminalLocation": {
           "type": "string",
@@ -422,13 +439,81 @@
             "editorBeside",
             "panel"
           ],
+          "enumDescriptions": [
+            "Open beside the active editor.",
+            "Open in the bottom terminal panel."
+          ],
           "default": "editorBeside",
           "description": "Where VS Code integrated resume terminals should open."
+        },
+        "agentResume.resumeTerminal": {
+          "type": "string",
+          "enum": [
+            "vscode",
+            "webview",
+            "ghostty"
+          ],
+          "enumDescriptions": [
+            "VS Code integrated terminal",
+            "High-performance GPU Webview terminal (restty, Kitty graphics)",
+            "External Ghostty terminal"
+          ],
+          "default": "vscode",
+          "description": "Terminal used by default when clicking a session or choosing Resume Session. Webview uses a high-performance GPU/WASM terminal with Kitty graphics; Ghostty uses the Ghostty launch mode and executable settings; VS Code terminals follow terminalLocation."
+        },
+        "agentResume.nestProjectsByDirectory": {
+          "type": "boolean",
+          "default": true,
+          "description": "Nest child projects under ancestor directory nodes in the sidebar project tree. Disable to show all projects flat."
         },
         "agentResume.enableVsCodeTerminalImagesHint": {
           "type": "boolean",
           "default": true,
           "description": "Show a one-time hint about VS Code terminal image support and the Ghostty fallback."
+        },
+        "agentResume.webviewTerminal.fontSize": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 48,
+          "description": "Font size (in CSS px) for the high-performance GPU Webview terminal. Set to 0 to follow VS Code's terminal.integrated.fontSize / editor.fontSize."
+        },
+        "agentResume.webviewTerminal.fontFamily": {
+          "type": "string",
+          "default": "",
+          "description": "Font family name or absolute path to a .ttf/.otf/.ttc font file for the GPU Webview terminal. Leave empty to follow VS Code's terminal.integrated.fontFamily / editor.fontFamily."
+        },
+        "agentResume.webviewTerminal.renderer": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "webgpu",
+            "webgl2"
+          ],
+          "enumDescriptions": [
+            "Auto (WebGPU with WebGL2 fallback)",
+            "WebGPU (high-performance rendering)",
+            "WebGL2 (compatibility fallback)"
+          ],
+          "default": "auto",
+          "description": "GPU rendering backend for the Webview terminal (auto prefers WebGPU with WebGL2 fallback)."
+        },
+        "agentResume.webviewTerminal.ligatures": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable programming font ligatures in the GPU Webview terminal."
+        },
+        "agentResume.webviewTerminal.fontHinting": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable TrueType font hinting during glyph rasterization in the GPU Webview terminal."
+        },
+        "agentResume.webviewTerminal.maxScrollbackMB": {
+          "type": "number",
+          "default": 10,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Maximum scrollback buffer size per GPU Webview terminal in megabytes."
         },
         "agentResume.ghosttyExecutable": {
           "type": "string",
@@ -442,15 +527,20 @@
             "copyCommand",
             "executeCommand"
           ],
-          "default": "pasteCommand",
-          "description": "How Open in Ghostty starts a session. pasteCommand opens Ghostty, pastes the copied resume command, and presses Enter without using Ghostty's execute-command path."
+          "enumDescriptions": [
+            "Copy the resume command, open Ghostty, and auto-paste it (macOS only; elsewhere behaves like Copy Command).",
+            "Copy the resume command and open Ghostty for you to paste it yourself.",
+            "Run the resume command directly in Ghostty."
+          ],
+          "default": "executeCommand",
+          "description": "How Open in Ghostty starts a session. Execute Command runs the resume command directly in Ghostty; Copy Command copies it for you to paste yourself; Paste Command copies the command, opens Ghostty, and auto-pastes it (macOS only; elsewhere it behaves like Copy Command)."
         },
         "agentResume.ghosttyAutoPasteDelayMs": {
           "type": "number",
           "default": 900,
           "minimum": 100,
           "maximum": 5000,
-          "description": "Delay before auto-pasting the resume command into Ghostty when ghosttyLaunchMode is pasteCommand."
+          "description": "Delay before auto-pasting the resume command into Ghostty when Ghostty Launch Mode is Paste Command."
         },
         "agentResume.herdrEnabled": {
           "type": "boolean",
@@ -472,10 +562,19 @@
           "enum": [
             "auto",
             "vscode",
-            "herdrApp"
+            "webview",
+            "herdrApp",
+            "ghostty"
+          ],
+          "enumDescriptions": [
+            "Auto (Ghostty when Resume Terminal is Ghostty; else Herdr Bridge if installed, otherwise built-in PTY)",
+            "Built-in VS Code PTY (native terminal)",
+            "High-performance GPU Webview (restty / Kitty graphics)",
+            "Herdr Desktop App (open in Herdr app)",
+            "Ghostty (attach via herdr-core)"
           ],
           "default": "auto",
-          "description": "How Herdr-resumed terminals are displayed: auto (prefer Herdr Bridge extension, fallback to built-in VS Code PTY), vscode (built-in PTY), or herdrApp (activate Herdr desktop app)."
+          "description": "How Herdr-resumed terminals are displayed: auto (attach in Ghostty when Resume Terminal is ghostty; otherwise prefer Herdr Bridge extension, fallback to built-in VS Code PTY), vscode (built-in native PTY), webview (high-performance GPU/WASM Webview terminal with Kitty graphics), herdrApp (activate Herdr desktop app), or ghostty (attach via herdr-core in Ghostty)."
         },
         "agentResume.herdrSocketPath": {
           "type": "string",
@@ -494,6 +593,11 @@
             "always",
             "never"
           ],
+          "enumDescriptions": [
+            "Auto (start in Herdr when hc is installed or running; auto-create Space if needed)",
+            "Always start in Herdr",
+            "Never (always use VS Code terminal)"
+          ],
           "default": "auto",
           "description": "Whether New Session commands start inside Herdr: auto (start in Herdr when local herdr-core is installed or running, auto-creating a Space if needed), always, or never."
         },
@@ -507,15 +611,40 @@
           "default": false,
           "description": "Show Codex subagent threads in the panel (threads whose source field contains subagent)."
         },
+        "agentResume.showSubagentClaude": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show Claude Code subagent sessions (subagents/ or sidechain transcripts) in the panel."
+        },
         "agentResume.showArchivedOpenCode": {
           "type": "boolean",
           "default": false,
           "description": "Show archived OpenCode sessions."
         },
+        "agentResume.showSubagentOpenCode": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show OpenCode subagent sessions (sessions with a parent_id) in the panel."
+        },
         "agentResume.showSubagentGrok": {
           "type": "boolean",
           "default": false,
           "description": "Show Grok Build subagent sessions (session_kind: subagent) in the panel. Ephemeral subagent shells with no title and at most one message are always hidden."
+        },
+        "agentResume.showSubagentPi": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show Pi subagent sessions (sessions with a parentSession or nested under a parent session) in the panel."
+        },
+        "agentResume.showSubagentPrime": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show Prime Agent subagent sessions (sessions with a parentSession or nested under a parent session) in the panel."
+        },
+        "agentResume.showSubagentOmp": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show OMP subagent sessions (sessions with a parentSession or nested under a parent session) in the panel."
         },
         "agentResume.showArchivedCursorIde": {
           "type": "boolean",
@@ -544,35 +673,17 @@
         },
         "agentResume.editorNewSessionProvider": {
           "type": "string",
-          "enum": [
-            "codex",
-            "claude",
-            "agy",
-            "grok",
-            "opencode",
-            "pi",
-            "prime",
-            "omp",
-            "cursor",
-            "alma",
-            "acp",
-            "acp:codex",
-            "acp:claude",
-            "acp:agy",
-            "acp:grok",
-            "acp:opencode",
-            "acp:pi",
-            "acp:prime",
-            "acp:omp"
-          ],
-          "default": "codex",
-          "description": "Agent provider (CLI or ACP Chat) started by the editor title bar New Session button."
+          "description": "Agent provider id (CLI or ACP Chat, including approved plugin ids) started by the editor title bar New Session button. Unset or invalid values fall back to the default registered provider."
         },
         "agentResume.claudeResumeMode": {
           "type": "string",
           "enum": [
             "terminal",
             "panel"
+          ],
+          "enumDescriptions": [
+            "Resume with claude --resume in the integrated terminal.",
+            "Open the Claude Code VS Code extension panel."
           ],
           "default": "panel",
           "description": "How Claude sessions resume from a click or Open Folder and Resume. panel opens the Claude Code VS Code extension; terminal uses the integrated terminal CLI (claude --resume)."
@@ -584,8 +695,13 @@
             "panel",
             "app"
           ],
+          "enumDescriptions": [
+            "Resume with the Codex CLI in the integrated terminal.",
+            "Use the Codex VS Code extension (experimental).",
+            "Open the ChatGPT desktop app via a codex:// deep link."
+          ],
           "default": "terminal",
-          "description": "How Codex sessions resume from a click or Open Folder and Resume. terminal uses the integrated terminal CLI; panel uses the Codex VS Code extension (experimental); app opens the ChatGPT desktop app via codex:// deep link."
+          "description": "How Codex sessions resume from a click or Open Folder and Resume. Terminal uses the integrated terminal CLI; Panel uses the Codex VS Code extension (experimental); App opens the ChatGPT desktop app via codex:// deep link."
         },
         "agentResume.codexIdePanelResume.enabled": {
           "type": "boolean",
@@ -615,17 +731,16 @@
             "auto",
             "en",
             "zh-cn",
-            "ja",
-            "ko",
-            "es",
-            "fr",
-            "de",
-            "pt-br",
-            "it",
-            "ru"
+            "ja"
+          ],
+          "enumDescriptions": [
+            "Automatic (follow UI Language)",
+            "English",
+            "Simplified Chinese",
+            "Japanese"
           ],
           "default": "auto",
-          "description": "Language for Summarize, Auto Rename, and digests. auto follows UI Language."
+          "description": "Language for Summarize, Auto Rename, and digests. auto follows UI Language. Only English, Simplified Chinese, and Japanese are available; unsupported values fall back to Auto."
         },
         "agentResume.llm.maxContextChars": {
           "type": "number",
@@ -637,7 +752,14 @@
         "agentResume.llm.autoRenameBackground": {
           "type": "boolean",
           "default": false,
-          "description": "Automatically rename unnamed sessions from the last 10 minutes in the background after refresh or when a Herdr session becomes idle. Requires LLM configuration."
+          "description": "Automatically rename unnamed sessions in the background once they have been inactive for the configured minutes (agentResume.llm.autoRenameIdleMinutes, default 10; sessions older than 24 hours are never renamed), after refresh or when a Herdr session becomes idle. Requires LLM configuration."
+        },
+        "agentResume.llm.autoRenameIdleMinutes": {
+          "type": "number",
+          "default": 10,
+          "minimum": 0,
+          "maximum": 1440,
+          "description": "Minutes a session must stay inactive before background auto-rename generates its title. Only sessions inactive for less than 24 hours are renamed."
         },
         "agentResume.projectMenu.mainActions": {
           "type": "array",
@@ -645,6 +767,7 @@
             "type": "string",
             "enum": [
               "openFolder",
+              "openTerminal",
               "favorite",
               "setProjectAlias",
               "openProject",
@@ -667,6 +790,7 @@
           },
           "default": [
             "openFolder",
+            "openTerminal",
             "newCodexSession",
             "newClaudeSession"
           ],
@@ -678,6 +802,7 @@
             "type": "string",
             "enum": [
               "openFolder",
+              "openTerminal",
               "favorite",
               "setProjectAlias",
               "openProject",
@@ -699,6 +824,7 @@
           },
           "default": [
             "openFolder",
+            "openTerminal",
             "favorite",
             "setProjectAlias",
             "openProject",
@@ -787,7 +913,7 @@
         },
         "agentResume.handoff.maxBriefTokens": {
           "type": "number",
-          "default": 2500,
+          "default": 4000,
           "minimum": 500,
           "maximum": 8000,
           "description": "Maximum LLM output tokens for the generated handoff brief."
@@ -801,6 +927,13 @@
           "title": "Agent Resume",
           "icon": "resources/agent-resume.svg"
         }
+      ],
+      "panel": [
+        {
+          "id": "agentResumeTerminalPanel",
+          "title": "Agent Terminal",
+          "icon": "resources/agent-resume.svg"
+        }
       ]
     },
     "views": {
@@ -809,32 +942,15 @@
           "id": "agentResume.panel",
           "name": "Agent Resume",
           "type": "webview",
-          "icon": "$(layers)",
-          "when": "config.agentResume.sidebarViewMode != 'tree'"
-        },
+          "icon": "$(layers)"
+        }
+      ],
+      "agentResumeTerminalPanel": [
         {
-          "id": "agentResume.sessions",
-          "name": "Sessions",
-          "icon": "$(history)",
-          "when": "config.agentResume.sidebarViewMode != 'webview'"
-        },
-        {
-          "id": "agentResume.acpChats",
-          "name": "ACP Chats",
-          "icon": "$(comment-discussion)",
-          "when": "config.agentResume.sidebarViewMode != 'webview'"
-        },
-        {
-          "id": "agentResume.gtd",
-          "name": "GTD",
-          "icon": "$(tag)",
-          "when": "config.agentResume.sidebarViewMode != 'webview'"
-        },
-        {
-          "id": "agentResume.notes",
-          "name": "Notes",
-          "icon": "$(notebook)",
-          "when": "config.agentResume.sidebarViewMode != 'webview'"
+          "id": "agentResume.terminalPanelView",
+          "name": "Agent Terminal",
+          "type": "webview",
+          "icon": "$(terminal)"
         }
       ]
     },
@@ -850,6 +966,12 @@
         "title": "Search Sessions",
         "category": "Agent Resume",
         "icon": "$(search)"
+      },
+      {
+        "command": "agentResume.openReport",
+        "title": "Reports",
+        "category": "Agent Resume",
+        "icon": "$(calendar)"
       },
       {
         "command": "agentResume.openSessionManager",
@@ -934,16 +1056,6 @@
         "icon": "$(plug)"
       },
       {
-        "command": "agentResume.collapseParentProject",
-        "title": "Collapse Project",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.collapseProject",
-        "title": "Collapse Project",
-        "category": "Agent Resume"
-      },
-      {
         "command": "agentResume.handoffTo.codex",
         "title": "Hand Off to Codex",
         "category": "Agent Resume"
@@ -999,6 +1111,17 @@
         "category": "Agent Resume"
       },
       {
+        "command": "agentResume.showWhatsNew",
+        "title": "Show What's New",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.checkPlugins",
+        "title": "Check Agent Plugins",
+        "category": "Agent Resume",
+        "icon": "$(pulse)"
+      },
+      {
         "command": "agentResume.reportIssue",
         "title": "Report Issue",
         "category": "Agent Resume"
@@ -1031,6 +1154,11 @@
       {
         "command": "agentResume.openFolder",
         "title": "Open Folder",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.openProjectTerminal",
+        "title": "Open Project in Terminal",
         "category": "Agent Resume"
       },
       {
@@ -1230,7 +1358,22 @@
       },
       {
         "command": "agentResume.sendNoteToHerdr",
-        "title": "Send Note (@path) to Herdr",
+        "title": "Insert Note Reference (@path) into Session",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.sendSelectionToSession",
+        "title": "Send Selection to Session",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.sendTerminalSelectionToSession",
+        "title": "Send Terminal Selection to Session",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.newAgentHere",
+        "title": "New Agent Here",
         "category": "Agent Resume"
       },
       {
@@ -1368,6 +1511,146 @@
         "title": "New ChatGPT Session",
         "category": "Agent Resume"
       }
-    ]
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "agentResume.newSessionFromEditor",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "agentResume.sendSelectionToSession",
+          "when": "editorHasSelection",
+          "group": "navigation@98"
+        },
+        {
+          "command": "agentResume.newAgentHere",
+          "group": "navigation@99"
+        }
+      ],
+      "terminal/context": [
+        {
+          "command": "agentResume.sendTerminalSelectionToSession",
+          "when": "terminalTextSelected",
+          "group": "navigation@98"
+        },
+        {
+          "command": "agentResume.newAgentHere",
+          "group": "navigation@99"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "agentResume.openSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.copyResumeCommand",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openFolder",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openProject",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openProjectTerminal",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openInGhostty",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openInCodexApp",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openInClaudeCodePanel",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openInCodexIdePanel",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newCodexSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newClaudeSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newAgySession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newGrokSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newOpenCodeSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newPiSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newPrimeSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newCodexAppSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.favoriteProject",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.unfavoriteProject",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.configureProjectMenu",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newChatSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openChatSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.renameSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.removeSessionFromPanel",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.previewSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.openSettings",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.autoRenameSession",
+          "when": "false"
+        }
+      ]
+    }
   }
 }

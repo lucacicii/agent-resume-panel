@@ -101,7 +101,7 @@ function createFakeElement(tagName, id = "") {
       }
     },
     getBoundingClientRect() {
-      return { left: 20, top: 20, right: 200, bottom: 44, width: 180, height: 24 };
+      return this._rect || { left: 20, top: 20, right: 200, bottom: 44, width: 180, height: 24 };
     },
     contains(node) {
       if (node === this) return true;
@@ -139,11 +139,18 @@ function createSidebarHarness() {
     ["context-menu", createFakeElement("div", "context-menu")],
     ["context-submenu", createFakeElement("div", "context-submenu")],
     ["hover-tooltip", createFakeElement("div", "hover-tooltip")],
-    ["mcp-promo-banner", createFakeElement("aside", "mcp-promo-banner")]
+    ["mcp-promo-banner", createFakeElement("aside", "mcp-promo-banner")],
+    ["whats-new-overlay", createFakeElement("div", "whats-new-overlay")],
+    ["whats-new-title", createFakeElement("h2", "whats-new-title")],
+    ["whats-new-version", createFakeElement("span", "whats-new-version")],
+    ["whats-new-close", createFakeElement("button", "whats-new-close")],
+    ["whats-new-body", createFakeElement("div", "whats-new-body")],
+    ["whats-new-dismiss", createFakeElement("button", "whats-new-dismiss")]
   ]);
   elements.get("context-menu").classList.add("hidden");
   elements.get("context-submenu").classList.add("hidden");
   elements.get("hover-tooltip").classList.add("hidden");
+  elements.get("whats-new-overlay").classList.add("hidden");
 
   const postedMessages = [];
   const docListeners = new Map();
@@ -210,6 +217,7 @@ function createSidebarHarness() {
   return {
     elements,
     postedMessages,
+    window: windowObj,
     sendState(state) {
       windowObj.dispatchMessage({ type: "state", ...state });
     }
@@ -340,6 +348,32 @@ function makeState({
     sessionKindFilter: "all",
     uiStrings: baseUiStrings(),
     providerIcons: {},
+    providerMeta: {
+      actionToProvider: {
+        newCodexAppSession: "codex",
+        newCodexSession: "codex",
+        newClaudeSession: "claude",
+        newAgySession: "agy",
+        newGrokSession: "grok",
+        newOpenCodeSession: "opencode",
+        newPiSession: "pi",
+        newPrimeSession: "prime",
+        newOmpSession: "omp",
+        newAlmaSession: "alma"
+      },
+      acpProviders: ["codex", "claude", "agy", "grok", "opencode", "pi", "prime", "omp"],
+      displayNames: {
+        codex: "Codex",
+        claude: "Claude",
+        agy: "Antigravity",
+        grok: "Grok Build",
+        opencode: "OpenCode",
+        pi: "Pi",
+        prime: "Prime Agent",
+        omp: "OMP",
+        alma: "Alma"
+      }
+    },
     currentProjectFilter: { enabled: false, description: "" },
     capabilities,
     mcpPromo: { visible: false },
@@ -1140,6 +1174,248 @@ function menuButtonLabels(menuEl) {
     curProjRow.querySelectorAll(".row-action-btn").map((btn) => btn.dataset.tooltip),
     ["Open Folder", "New Codex Session", "New Claude Session", "New ACP Chat", "More actions"]
   );
+}
+
+// 11. A submenu opens beside its parent menu, never on top of it: in a panel too
+// narrow for either side the submenu narrows to fit and the parent never moves
+// (moving the anchor makes the pointer leave and re-enter it, so both flicker).
+{
+  const h = createSidebarHarness();
+  const menu = h.elements.get("context-menu");
+  const submenu = h.elements.get("context-submenu");
+  h.window.innerWidth = 418;
+  h.window.innerHeight = 800;
+  menu._rect = { left: 125, top: 60, right: 313, bottom: 340, width: 188, height: 280 };
+  submenu._rect = { left: 0, top: 0, right: 170, bottom: 250, width: 170, height: 250 };
+  h.sendState(
+    makeState({
+      projects: [
+        {
+          key: "p1",
+          projectPath: "/tmp/p1",
+          displayName: "p1",
+          sessionCount: 1,
+          favorited: false,
+          hasNote: false,
+          tooltip: "",
+          sortMode: "updatedDesc",
+          expanded: false,
+          sessions: [],
+          remaining: 0
+        }
+      ]
+    })
+  );
+  const projectRow = h.elements.get("tree-root").querySelectorAll(".project-row")[0];
+  projectRow.dispatchEvent("contextmenu", { clientX: 125, clientY: 60 });
+
+  const items = menuButtonLabels(menu);
+  items.forEach((item, index) => {
+    const top = 64 + index * 24;
+    item.el._rect = { left: 125, top, right: 313, bottom: top + 22, width: 188, height: 22 };
+  });
+  const showMoreEntry = items.find((i) => i.label === "Show More");
+  showMoreEntry.el.dispatchEvent("mouseenter");
+
+  const parentLeft = parseFloat(menu.style.left);
+  const subLeft = parseFloat(submenu.style.left);
+  const subWidth = parseFloat(submenu.style.maxWidth);
+  assert.equal(parentLeft, 125, "parent menu never moves in a narrow panel");
+  assert.equal(subWidth, 119, "submenu narrows to the roomier side");
+  assert.equal(submenu.style.minWidth, "119px", "narrowed submenu keeps its measured width");
+  assert.equal(subLeft, 4, "narrowed submenu opens to the left of the parent menu");
+  assert.ok(
+    subLeft + subWidth <= parentLeft - 2,
+    `submenu (${subLeft}..${subLeft + subWidth}) must not cover the parent menu (${parentLeft}..${parentLeft + 188})`
+  );
+  assert.ok(subLeft + subWidth <= h.window.innerWidth - 4, "submenu stays inside the viewport");
+
+  // Hovering a plain item hides the submenu, and re-hovering the parent entry
+  // reproduces the same geometry: no drift, no pointer-leave oscillation.
+  items.find((i) => i.label === "Open Folder").el.dispatchEvent("mouseenter");
+  assert.ok(submenu.classList.contains("hidden"), "submenu is hidden when a plain item is hovered");
+  assert.equal(parseFloat(menu.style.left), 125, "parent menu stays put once the submenu closes");
+  showMoreEntry.el.dispatchEvent("mouseenter");
+  assert.equal(parseFloat(submenu.style.left), subLeft, "submenu reopens at the same place");
+  assert.equal(parseFloat(submenu.style.maxWidth), subWidth, "submenu reopens at the same width");
+  assert.equal(parseFloat(menu.style.left), 125, "parent menu stays put across submenu opens");
+}
+
+// 12. Wide panel: the submenu flips to the left of the parent menu instead of
+// dragging the parent menu around.
+{
+  const h = createSidebarHarness();
+  const menu = h.elements.get("context-menu");
+  const submenu = h.elements.get("context-submenu");
+  h.window.innerWidth = 600;
+  h.window.innerHeight = 800;
+  menu._rect = { left: 408, top: 60, right: 596, bottom: 340, width: 188, height: 280 };
+  submenu._rect = { left: 0, top: 0, right: 170, bottom: 250, width: 170, height: 250 };
+  h.sendState(
+    makeState({
+      projects: [
+        {
+          key: "p1",
+          projectPath: "/tmp/p1",
+          displayName: "p1",
+          sessionCount: 1,
+          favorited: false,
+          hasNote: false,
+          tooltip: "",
+          sortMode: "updatedDesc",
+          expanded: false,
+          sessions: [],
+          remaining: 0
+        }
+      ]
+    })
+  );
+  const projectRow = h.elements.get("tree-root").querySelectorAll(".project-row")[0];
+  projectRow.dispatchEvent("contextmenu", { clientX: 408, clientY: 60 });
+  const items = menuButtonLabels(menu);
+  items.forEach((item, index) => {
+    const top = 64 + index * 24;
+    item.el._rect = { left: 408, top, right: 596, bottom: top + 22, width: 188, height: 22 };
+  });
+  items.find((i) => i.label === "Show More").el.dispatchEvent("mouseenter");
+
+  assert.equal(parseFloat(menu.style.left), 408, "parent menu stays put when the submenu can flip left");
+  const subLeft = parseFloat(submenu.style.left);
+  assert.equal(subLeft, 408 - 170 - 2, "submenu sits just left of the parent menu");
+  assert.ok(subLeft >= 4, "flipped submenu stays inside the viewport");
+  assert.equal(submenu.style.maxWidth, "", "flipped submenu keeps its natural width");
+}
+
+// 13. Favorite and Projects sections render nested child projects like Current Project
+{
+  const h = createSidebarHarness();
+  const state = makeState();
+  state.sessionsTab.sectionOrder = ["favoritesRoot", "projectsRoot"];
+  state.sessionsTab.favorites = [
+    {
+      key: "fav-parent",
+      projectPath: "/tmp/fav-parent",
+      displayName: "fav-parent",
+      sessionCount: 0,
+      favorited: true,
+      hasNote: false,
+      tooltip: "",
+      sortMode: "updatedDesc",
+      expanded: true,
+      childProjects: [
+        {
+          key: "fav-child",
+          projectPath: "/tmp/fav-parent/child",
+          displayName: "fav-child",
+          sessionCount: 1,
+          favorited: false,
+          hasNote: false,
+          tooltip: "",
+          sortMode: "updatedDesc",
+          expanded: true,
+          sessions: [
+            {
+              provider: "codex",
+              id: "fav-child-s1",
+              projectPath: "/tmp/fav-parent/child",
+              label: "Favorite Child Session",
+              description: "1m",
+              tooltip: "",
+              hasNote: false,
+              canHandoff: true
+            }
+          ],
+          remaining: 0
+        }
+      ],
+      sessions: [],
+      remaining: 0
+    }
+  ];
+  state.sessionsTab.projects.items = [
+    {
+      key: "proj-parent",
+      projectPath: "/tmp/proj-parent",
+      displayName: "proj-parent",
+      sessionCount: 0,
+      favorited: false,
+      hasNote: false,
+      tooltip: "",
+      sortMode: "updatedDesc",
+      expanded: true,
+      childProjects: [
+        {
+          key: "proj-child",
+          projectPath: "/tmp/proj-parent/child",
+          displayName: "proj-child",
+          sessionCount: 1,
+          favorited: false,
+          hasNote: false,
+          tooltip: "",
+          sortMode: "updatedDesc",
+          expanded: true,
+          sessions: [
+            {
+              provider: "codex",
+              id: "proj-child-s1",
+              projectPath: "/tmp/proj-parent/child",
+              label: "Project Child Session",
+              description: "1m",
+              tooltip: "",
+              hasNote: false,
+              canHandoff: true
+            }
+          ],
+          remaining: 0
+        }
+      ],
+      sessions: [],
+      remaining: 0
+    }
+  ];
+  h.sendState(state);
+  const rows = h.elements.get("tree-root").querySelectorAll(".tree-row");
+  const label = (row) => row.querySelectorAll(".row-label")[0]?.textContent;
+  const rowFor = (text) => rows.find((row) => label(row) === text);
+  const favParent = rowFor("fav-parent");
+  const favChild = rowFor("fav-child");
+  const favChildSession = rowFor("Favorite Child Session");
+  const projParent = rowFor("proj-parent");
+  const projChild = rowFor("proj-child");
+  const projChildSession = rowFor("Project Child Session");
+  assert.ok(favParent && favChild && favChildSession, "favorites section renders child project and its session");
+  assert.ok(projParent && projChild && projChildSession, "projects section renders child project and its session");
+  assert.ok(parseInt(favChild.style.paddingLeft) > parseInt(favParent.style.paddingLeft));
+  assert.ok(parseInt(favChildSession.style.paddingLeft) > parseInt(favChild.style.paddingLeft));
+  assert.ok(parseInt(projChild.style.paddingLeft) > parseInt(projParent.style.paddingLeft));
+  assert.ok(parseInt(projChildSession.style.paddingLeft) > parseInt(projChild.style.paddingLeft));
+}
+
+// 14. Whats New overlay is confined to the sidebar webview and dismissible
+{
+  const h = createSidebarHarness();
+  const state = makeState();
+  state.whatsNew = {
+    id: 1,
+    version: "2.40.7",
+    releases: [{ version: "2.40.7", body: "新增\n• 更新内容" }]
+  };
+  h.sendState(state);
+  const overlay = h.elements.get("whats-new-overlay");
+  assert.equal(overlay.classList.contains("hidden"), false, "overlay becomes visible");
+  assert.equal(h.elements.get("whats-new-title").textContent, "What's New");
+  assert.equal(h.elements.get("whats-new-version").textContent, "v2.40.7");
+  assert.equal(h.elements.get("whats-new-body").querySelectorAll(".whats-new-release").length, 1);
+  h.elements.get("whats-new-dismiss").dispatchEvent("click");
+  assert.equal(overlay.classList.contains("hidden"), true, "dismiss hides overlay immediately");
+  assert.ok(h.postedMessages.some((msg) => msg.type === "dismissWhatsNew"));
+
+  h.sendState({ ...state, whatsNew: { ...state.whatsNew, id: 1 } });
+  assert.equal(overlay.classList.contains("hidden"), true, "same notice does not reopen after dismiss");
+  h.sendState({ ...state, whatsNew: { ...state.whatsNew, id: 2 } });
+  assert.equal(overlay.classList.contains("hidden"), false, "new notice reopens overlay");
+  h.sendState({ ...state, whatsNew: null });
+  assert.equal(overlay.classList.contains("hidden"), true, "clearing notice hides overlay");
 }
 
 console.log("sidebar-menu-folding.test.mjs: all assertions passed");

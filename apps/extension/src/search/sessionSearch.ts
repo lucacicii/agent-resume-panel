@@ -28,6 +28,7 @@ import { canHandoffSession, runContinueWithAgent } from "../preview/handoffActio
 import { runAutoRename, runSummarize } from "../preview/sessionAssistActions";
 import { openSettingsPanelToLlm } from "../settings/settingsPanel";
 import { LLM_API_KEY_SECRET } from "../settings/settingsSchema";
+import { resumeTerminalSetting } from "../terminal/terminalLocation";
 import { openSessionResume } from "../terminal/resumeTerminal";
 import { GTD_STATUSES } from "../catalog/gtd";
 import { gtdStatusLabel } from "../gtd/gtdTree";
@@ -221,7 +222,7 @@ function attachSearchPanel(
       }
       const session = await findSession(tree, message.provider, message.id);
       if (session) {
-        await resumeSession(session, "vscode", context);
+        await resumeSession(session, resumeTerminalSetting(), context);
       }
       return;
     }

@@ -20,10 +20,8 @@ export async function previewCodexSession(
   session: AgentSession,
   homes: PreviewHomes
 ): Promise<SessionPreviewResult> {
-  const roots = [
-    path.join(homes.codexHome, "sessions"),
-    path.join(homes.codexHome, "archived_sessions")
-  ];
+  const codexHome = homes.homes.codex ?? "";
+  const roots = [path.join(codexHome, "sessions"), path.join(codexHome, "archived_sessions")];
 
   const rolloutFiles: string[] = [];
   for (const root of roots) {

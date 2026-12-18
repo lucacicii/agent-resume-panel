@@ -20,6 +20,7 @@ import {
   verifyMcpRegistration
 } from "../mcp/configureMcpCommand";
 import { applySettingsPatch, loadSettingsSnapshot } from "./settingsIO";
+import { runPluginSelfCheck } from "../plugins/pluginHealth";
 
 let settingsPanel: vscode.WebviewPanel | undefined;
 let activeContext: vscode.ExtensionContext | undefined;
@@ -60,6 +61,11 @@ export async function openSettingsPanelToLlm(context: vscode.ExtensionContext): 
 
 export async function openSettingsPanelToMcp(context: vscode.ExtensionContext): Promise<void> {
   pendingActiveSection = "mcp";
+  await revealSettingsPanel(context);
+}
+
+export async function openSettingsPanelToPlugins(context: vscode.ExtensionContext): Promise<void> {
+  pendingActiveSection = "plugins";
   await revealSettingsPanel(context);
 }
 
@@ -149,6 +155,11 @@ async function attachSettingsPanel(
       return;
     }
 
+    if (message.type === "openVscodeSettings") {
+      await vscode.commands.executeCommand("workbench.action.openSettings", `@ext:${ctx.extension.id}`);
+      return;
+    }
+
     if (message.type === "configureMcp") {
       await vscode.commands.executeCommand("agentResume.configureMcp");
       if (settingsPanel) {
@@ -175,6 +186,16 @@ async function attachSettingsPanel(
 
     if (message.type === "openMcpDocs") {
       await openMcpDocumentation();
+      return;
+    }
+
+    if (message.type === "runPluginHealth") {
+      try {
+        const overview = await runPluginSelfCheck();
+        settingsPanel?.webview.postMessage({ type: "pluginHealthResult", overview });
+      } catch (error) {
+        settingsPanel?.webview.postMessage({ type: "pluginHealthResult", error: formatError(error) });
+      }
       return;
     }
 
@@ -261,6 +282,7 @@ export async function refreshSettingsPanel(): Promise<void> {
 
 function getWebviewHtml(webview: vscode.Webview): string {
   const extensionUri = getExtensionUri();
+  const cacheBust = Date.now();
   const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "settings.css"));
   const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "settings.js"));
   const nonce = getNonce();
@@ -269,8 +291,8 @@ function getWebviewHtml(webview: vscode.Webview): string {
   html = html
     .replaceAll("{{cspSource}}", webview.cspSource)
     .replaceAll("{{nonce}}", nonce)
-    .replaceAll("{{styleUri}}", styleUri.toString())
-    .replaceAll("{{scriptUri}}", scriptUri.toString());
+    .replaceAll("{{styleUri}}", `${styleUri.toString()}?v=${cacheBust}`)
+    .replaceAll("{{scriptUri}}", `${scriptUri.toString()}?v=${cacheBust}`);
 
   return html;
 }

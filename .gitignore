@@ -4,6 +4,7 @@ node_modules/
 out/
 apps/extension/out/
 apps/extension/dist/
+apps/extension/vendor/
 apps/extension/.pack-staging/
 packages/core/dist/
 packages/mcp/dist/

@@ -53,6 +53,7 @@ Core library: [`packages/core/`](packages/core/) (`@agent-resume/core`).
    - **One-Click Resume**: Continue past conversations right where you left off.
    - **Multiple Dispatch Targets**:
      - *Integrated Terminal*: Launch directly in VS Code's internal terminal shell.
+     - *GPU Webview Terminal (`restty`)*: Built-in multi-tab WebGPU/WebGL2 + `libghostty-vt` WASM terminal with Kitty graphics support, available in both Editor Beside and Bottom Panel layouts (works with or without Herdr).
      - *Ghostty*: Spawn session in external high-performance Ghostty terminal.
      - *Claude / Codex Extension Panels*: Resume inside official VS Code extension webviews.
      - *Codex App*: Launch session in the native Codex app.
@@ -121,6 +122,17 @@ The extension stores its local data under **`~/.agent-resume-panel`**:
 
 ---
 
+### High-Performance GPU Webview Terminal (WebGPU / WebGL2 + Kitty Graphics)
+
+Run CLI coding agents directly inside VS Code / VSCodium without `xterm.js` image-rendering glitches or main-thread stalls — **works both with and without Herdr**, and coexists cleanly with VS Code's native integrated terminal:
+
+- **Ghostty-Core WASM + GPU Pipeline**: Built on `restty` (`libghostty-vt` WASM + **WebGPU** with automatic **WebGL2** fallback), true `em` font sizing, programming ligatures, live VS Code theme sync, and 100% offline local monospace + CJK font loading.
+- **Kitty Graphics Protocol**: Native true-color inline terminal image rendering with hardened local file-transfer rewriting for CLI image tools.
+- **Unified Multi-Tab Container (`editorBeside` & `panel`)**: Keep all your live agent sessions in one fast multi-tab `Agent Terminal` — either beside your editor (`editorBeside`, with reload restore for Herdr tabs) or docked in the bottom `Agent Terminal` panel (`panel`). Inactive tabs pause GPU rendering and hibernate gracefully when exceeding the active GPU context pool.
+- **Configurable Coexistence & Live Settings**: Choose `High-performance GPU Webview` in **Settings → Terminal** (`agentResume.resumeTerminal` / `agentResume.herdrResumeDisplay`), switch any tab back to Native in one click, and hot-reload Font Size, Font Family / local font file, GPU Renderer, Ligatures, and Font Hinting on the fly (`Cmd/Ctrl+F` search & `Cmd/Ctrl + = / - / 0` zoom included).
+
+---
+
 ### Works Together with Herdr Core Bridge
 
 **Agent Resume Panel** and **[Herdr Core Bridge](https://github.com/lucacicii/herdr-bridge)** ([Marketplace](https://marketplace.visualstudio.com/items?itemName=lucacicii.herdr-core-bridge) · [Open VSX](https://open-vsx.org/extension/lucacicii/herdr-core-bridge)) form a complementary pair in VS Code:
@@ -130,7 +142,7 @@ The extension stores its local data under **`~/.agent-resume-panel`**:
 
 When both extensions are installed, they automatically connect via an in-editor extension API:
 
-- **Live Status Badges & Seamless Resume**: Agent Resume Panel displays live Herdr status badges in its tree views, auto-resumes Herdr-tracked sessions through Herdr Core Bridge, delivers handoffs and note `@path` references to Herdr terminals, and syncs project aliases to Herdr Space names.
+- **Live Status Badges & Seamless Resume**: Agent Resume Panel displays live Herdr status badges in its tree views, auto-resumes Herdr-tracked sessions through Herdr Core Bridge, delivers handoffs and inserts note `@path` references into any open agent session's input (ACP chat or VS Code terminal; press Enter to send), and syncs project aliases to Herdr Space names.
 - **Readable Dynamic Session Titles**: Herdr Core Bridge displays matched session titles from Agent Resume Panel across sidebar views, Native terminal tabs, and Webview panels — updating dynamically on `/new`, `/clear`, or auto-rename.
 - **One-Click Context Actions**: Right-click any terminal in Herdr Core Bridge to **Preview**, **Open Note**, or **Set GTD Status** directly in Agent Resume Panel.
 - **Manual Link / Unlink & Reveal**: Link, unlink, or jump between terminals and sessions from either extension with conflict protection (**Link Herdr Terminal…** / **Unlink Herdr Terminal** / **Reveal in Herdr** in Agent Resume Panel, or **Link Terminal to Agent Resume Session...** in Herdr Core Bridge).
@@ -156,7 +168,7 @@ pnpm install
 # Build core & extension
 pnpm run compile       # Build core + compile extension TypeScript
 pnpm run watch         # Watch mode for extension dev
-pnpm run install:local # Build VSIX & install to local VS Code/Cursor
+pnpm run install:local # Build VSIX & install to local VSCodium
 ```
 
 ---
@@ -197,6 +209,7 @@ pnpm run install:local # Build VSIX & install to local VS Code/Cursor
    - **一键恢复**：无缝接续过去的对话上下文，迅速重拾代码思路。
    - **多种恢复目标 (Targets)**：
      - *集成终端*：直接在 VS Code 内置终端 Shell 中恢复会话。
+     - *高性能 GPU Webview 终端（`restty`）*：内置多标签 WebGPU/WebGL2 + `libghostty-vt` WASM 终端，支持 Kitty 图像显示、编辑区旁开与底部面板双布局，可与原生终端共存切换（是否使用 Herdr 均支持）。
      - *Ghostty*：在高性能的 Ghostty 外部终端中唤起会话。
      - *Claude / Codex 插件面板*：在官方 VS Code 插件 Webview 面板中恢复。
      - *Codex App*：在 Codex 应用中唤起会话。
@@ -265,6 +278,17 @@ Google 的 **Antigravity 服务条款** 对“交互式薄客户端”与“外�
 
 ---
 
+### 高性能多标签 GPU Webview 终端（WebGPU / WebGL2 + Kitty 图像）
+
+直接在 VS Code / VSCodium 内部运行各路 CLI Coding Agent，解决内置 `xterm.js` 图片渲染异常与高吞吐卡顿痛点——**无论是否启用 Herdr 均完整可用**，并与原生终端共存、按需切换：
+
+- **Ghostty 核心 WASM + GPU 管线**：基于 `restty`（`libghostty-vt` WASM + **WebGPU**，自动回退 **WebGL2**），支持 `em` 基准字号、`Menlo` 等静态字体优先、离线自动加载本机等宽与中文字体，并实时同步 VS Code 主题配色。
+- **Kitty 图像协议支持**：终端网格内原生渲染真彩色内联图片，内置带安全路径与符号链接校验的本地文件传图重写。
+- **编辑区旁开与底部面板统一多标签**：在 `editorBeside`（编辑器旁开单个多标签面板，支持重启恢复全部 Herdr 标签）与 `panel`（底部 `Agent Terminal` 面板）两种布局下均提供毫秒级多标签切换，后台标签自动暂停 GPU 帧并支持超限休眠保活。
+- **与原生终端自由共存 + 专属设置分组**：在 **设置 → 终端** 中通过 `agentResume.resumeTerminal` / `agentResume.herdrResumeDisplay` 随时切换 Native 与高性能 Webview，终端内支持一键 **「切到原生」**、`Cmd/Ctrl+F` 搜索、`Cmd/Ctrl + = / - / 0` 缩放，以及字号、字体族 / 本地字体路径、GPU 渲染器、编程连字、字体微调的即时热更新。
+
+---
+
 ### 与 Herdr Core Bridge 配合使用
 
 **Agent Resume Panel** 与 **[Herdr Core Bridge](https://github.com/lucacicii/herdr-bridge)**（[Marketplace](https://marketplace.visualstudio.com/items?itemName=lucacicii.herdr-core-bridge) · [Open VSX](https://open-vsx.org/extension/lucacicii/herdr-core-bridge)）在 VS Code 中形成互补联动：
@@ -300,7 +324,7 @@ pnpm install
 # 编译核心库与扩展
 pnpm run compile       # 构建 core 并编译 Extension TypeScript
 pnpm run watch         # 开发监听模式
-pnpm run install:local # 构建 VSIX 并安装至本机 VS Code/Cursor
+pnpm run install:local # 构建 VSIX 并安装至本机 VSCodium
 ```
 
 ---

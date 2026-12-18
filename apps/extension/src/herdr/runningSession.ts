@@ -1,8 +1,9 @@
 import { execFile, execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import type { HcTerminal } from "./types";
+
+const DEFAULT_RUNNING_SESSION_SUBDIR = "terminal-sessions";
 
 /**
  * Which agent session a live terminal is running *right now*.
@@ -35,13 +36,17 @@ export interface RunningSessionLookup {
 
 const SESSION_FILE_RE = /^[^_]+_(.+)\.jsonl$/;
 
-export function readRunningTtyRecord(agentHome: string, tty: string): RunningTtyRecord | undefined {
+export function readRunningTtyRecord(
+  agentHome: string,
+  tty: string,
+  subdir = DEFAULT_RUNNING_SESSION_SUBDIR
+): RunningTtyRecord | undefined {
   if (!tty) {
     return undefined;
   }
   let raw: string;
   try {
-    raw = fs.readFileSync(path.join(agentHome, "terminal-sessions", tty), "utf8");
+    raw = fs.readFileSync(path.join(agentHome, subdir, tty), "utf8");
   } catch {
     return undefined;
   }
@@ -59,14 +64,15 @@ function parseRunningTtyRecord(raw: string): RunningTtyRecord | undefined {
 
 async function readRunningTtyRecordAsync(
   agentHome: string,
-  tty: string
+  tty: string,
+  subdir = DEFAULT_RUNNING_SESSION_SUBDIR
 ): Promise<RunningTtyRecord | undefined> {
   if (!tty) {
     return undefined;
   }
   let raw: string;
   try {
-    raw = await fs.promises.readFile(path.join(agentHome, "terminal-sessions", tty), "utf8");
+    raw = await fs.promises.readFile(path.join(agentHome, subdir, tty), "utf8");
   } catch {
     return undefined;
   }
@@ -147,7 +153,8 @@ function terminalCacheKey(term: HcTerminal): string {
  */
 export function createRunningSessionLookup(
   homes: Partial<Record<string, string>>,
-  ttyOf: (term: HcTerminal) => string | undefined = ttyOfTerminal
+  ttyOf: (term: HcTerminal) => string | undefined = ttyOfTerminal,
+  subdirs: Partial<Record<string, string>> = {}
 ): RunningSessionLookup {
   const ttyCache = new Map<string, string | undefined>();
   let recordCache = new Map<string, RunningTtyRecord | undefined>();
@@ -175,7 +182,7 @@ export function createRunningSessionLookup(
     if (recordCache.has(cacheKey)) {
       return recordCache.get(cacheKey);
     }
-    const value = readRunningTtyRecord(home, tty);
+    const value = readRunningTtyRecord(home, tty, subdirs[provider] ?? DEFAULT_RUNNING_SESSION_SUBDIR);
     recordCache.set(cacheKey, value);
     return value;
   };
@@ -224,7 +231,13 @@ export function createRunningSessionLookup(
             return [];
           }
           seenKeys.add(cacheKey);
-          return [readRunningTtyRecordAsync(home, tty).then((value) => nextRecordCache.set(cacheKey, value))];
+          return [
+            readRunningTtyRecordAsync(
+              home,
+              tty,
+              subdirs[provider] ?? DEFAULT_RUNNING_SESSION_SUBDIR
+            ).then((value) => nextRecordCache.set(cacheKey, value))
+          ];
         });
       })
     );
@@ -238,8 +251,3 @@ export function createRunningSessionLookup(
   };
 }
 
-export function defaultRunningSessionHomes(): Record<string, string> {
-  // Only omp writes `<home>/terminal-sessions/<tty>`; pi, prime, codex and agy do not, so they
-  // stay unresolved ("the label is all we know") rather than being guessed from file mtimes.
-  return { omp: path.join(os.homedir(), ".omp", "agent") };
-}

@@ -1,6 +1,10 @@
+import type {
+  AgentProvider as CoreAgentProvider,
+  ResolvedPluginSettings
+} from "@agent-resume/core/extension";
 import { AcpAgentProvider } from "../acp/types";
 
-export type AgentProvider = "codex" | "claude" | "agy" | "grok" | "opencode" | "pi" | "prime" | "omp" | "cursor" | "cursor-ide" | "alma" | "chat";
+export type AgentProvider = CoreAgentProvider;
 
 export interface AgentSession {
   provider: AgentProvider;
@@ -27,26 +31,7 @@ export interface AgentSession {
 
 export interface HistoryLoadOptions {
   panelHome: string;
-  codexHome: string;
-  claudeHome: string;
-  antigravityHome: string;
-  grokHome: string;
-  opencodeHome: string;
-  piHome: string;
-  primeHome: string;
-  ompHome: string;
-  cursorHome: string;
-  cursorIdeUserDataHome: string;
-  almaHome: string;
-  showArchivedCodex: boolean;
-  showArchivedOpenCode: boolean;
-  showSubagentCodex: boolean;
-  showSubagentGrok: boolean;
-  showArchivedCursorIde: boolean;
-  showSubagentCursorIde: boolean;
-  showIncognitoAlma: boolean;
-  showSubagentAlma: boolean;
-  showTempWorkspaceAlma: boolean;
+  pluginSettings: ResolvedPluginSettings;
 }
 
 export interface HistoryLoadResult {

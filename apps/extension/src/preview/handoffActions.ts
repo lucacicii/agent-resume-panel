@@ -3,21 +3,10 @@ import { AcpChatManager } from "../acp/acpChatManager";
 import { t } from "../i18n";
 import { AgentSession } from "../history";
 import { executeHandoffCommand } from "../handoff/handoffCommand";
-
-const HANDOFF_SOURCE_PROVIDERS = new Set([
-  "codex",
-  "claude",
-  "agy",
-  "grok",
-  "opencode",
-  "pi",
-  "prime",
-  "omp",
-  "alma"
-]);
+import { isHandoffSourceProvider } from "../handoff/targets";
 
 export function canHandoffSession(session: AgentSession): boolean {
-  return HANDOFF_SOURCE_PROVIDERS.has(session.provider);
+  return isHandoffSourceProvider(session.provider);
 }
 
 export async function runContinueWithAgent(

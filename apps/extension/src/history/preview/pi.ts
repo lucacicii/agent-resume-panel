@@ -20,15 +20,15 @@ interface JsonlMessageEntry {
 }
 
 export async function previewPiSession(session: AgentSession, homes: PreviewHomes): Promise<SessionPreviewResult> {
-  return previewJsonlSession(session, path.join(homes.piHome, "sessions"));
+  return previewJsonlSession(session, path.join(homes.homes.pi ?? "", "sessions"));
 }
 
 export async function previewPrimeSession(session: AgentSession, homes: PreviewHomes): Promise<SessionPreviewResult> {
-  return previewJsonlSession(session, path.join(homes.primeHome, "sessions"));
+  return previewJsonlSession(session, path.join(homes.homes.prime ?? "", "sessions"));
 }
 
 export async function previewOmpSession(session: AgentSession, homes: PreviewHomes): Promise<SessionPreviewResult> {
-  return previewJsonlSession(session, path.join(homes.ompHome, "sessions"));
+  return previewJsonlSession(session, path.join(homes.homes.omp ?? "", "sessions"));
 }
 
 /**

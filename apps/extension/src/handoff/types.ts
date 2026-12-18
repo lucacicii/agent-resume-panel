@@ -2,12 +2,19 @@ import { AgentProvider, AgentSession } from "../history";
 import { AcpSessionRecord } from "../acp/types";
 import { PreviewMessage } from "../history/preview/types";
 
-export type HandoffTargetProvider = Extract<
-  AgentProvider,
-  "codex" | "claude" | "agy" | "grok" | "opencode" | "pi" | "prime" | "omp" | "alma"
->;
+export type HandoffTargetProvider =
+  | "codex"
+  | "claude"
+  | "agy"
+  | "grok"
+  | "opencode"
+  | "pi"
+  | "prime"
+  | "omp"
+  | "alma"
+  | (string & {});
 
-export type HandoffDeliveryChannel = "acp" | "cli" | "alma" | "clipboard";
+export type HandoffDeliveryChannel = "acp" | "cli" | "alma" | "clipboard" | (string & {});
 
 export type HandoffSource =
   | { kind: "cli"; session: AgentSession }

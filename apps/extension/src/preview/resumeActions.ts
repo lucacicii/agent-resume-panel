@@ -6,9 +6,21 @@ import { isCodexIdePanelResumeAvailable, openCodexIdePanelResumeFlow } from "../
 import { openInGhostty } from "../terminal/ghosttyTerminal";
 import { getHerdrSessionTracker, openHerdrResume } from "../terminal/herdrTerminal";
 import { openAlmaThread } from "../terminal/almaApp";
-import { openCodexAppResumeTerminal, openResumeTerminal } from "../terminal/resumeTerminal";
+import {
+  openCodexAppResumeTerminal,
+  openResumeTerminal,
+  openResumeWebviewTerminal
+} from "../terminal/resumeTerminal";
 
-type ResumeTarget = "vscode" | "ghostty" | "herdr" | "codexApp" | "codexIdePanel" | "claudePanel" | "almaApp";
+type ResumeTarget =
+  | "vscode"
+  | "webview"
+  | "ghostty"
+  | "herdr"
+  | "codexApp"
+  | "codexIdePanel"
+  | "claudePanel"
+  | "almaApp";
 
 interface ResumeTargetOption extends vscode.QuickPickItem {
   target: ResumeTarget;
@@ -21,6 +33,11 @@ export async function resumeSession(
 ): Promise<void> {
   if (target === "vscode") {
     openResumeTerminal(session, context);
+    return;
+  }
+
+  if (target === "webview") {
+    openResumeWebviewTerminal(session, context);
     return;
   }
 
@@ -113,6 +130,11 @@ export async function pickResumeTarget(session: AgentSession): Promise<ResumeTar
       label: t("quickpick.resumeWithVscodeLabel"),
       description: t("quickpick.resumeWithVscodeDescription"),
       target: "vscode"
+    },
+    {
+      label: t("quickpick.resumeWithWebviewLabel"),
+      description: t("quickpick.resumeWithWebviewDescription"),
+      target: "webview"
     },
     {
       label: t("quickpick.resumeWithGhosttyLabel"),

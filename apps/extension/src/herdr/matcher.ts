@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { providerRegistry } from "@agent-resume/core/extension";
 import type { AgentProvider, AgentSession } from "../history/types";
 import { extractHerdrAcpTerminalMeta } from "../status/types";
 import type { HcTerminal, HerdrRecordedSession, HerdrSessionMatch } from "./types";
@@ -98,35 +99,7 @@ export function detectTerminalProvider(term: HcTerminal): AgentProvider | undefi
 }
 
 function normalizeProviderAlias(norm: string): AgentProvider | undefined {
-  if (norm.includes("claude")) {
-    return "claude";
-  }
-  if (norm.includes("codex")) {
-    return "codex";
-  }
-  if (norm === "omp" || norm.startsWith("omp ")) {
-    return "omp";
-  }
-  if (norm === "pi" || norm.startsWith("pi ")) {
-    return "pi";
-  }
-  if (norm === "agy" || norm.includes("antigravity")) {
-    return "agy";
-  }
-  if (norm.includes("opencode")) {
-    return "opencode";
-  }
-  // Matches `grok`, `grokbuild`, `grok-build`, and `Grok Build` labels/apps.
-  if (norm.includes("grok")) {
-    return "grok";
-  }
-  if (norm.includes("cursor")) {
-    return "cursor";
-  }
-  if (norm.includes("prime")) {
-    return "prime";
-  }
-  return undefined;
+  return providerRegistry.matchAlias(norm) as AgentProvider | undefined;
 }
 
 export function extractSessionIdFromTerminal(
@@ -181,8 +154,11 @@ export function extractSessionIdFromTerminal(
       }
     }
 
-    // codex resume [--cd <dir>] <id>
-    if (arg === "resume" && detectedProvider === "codex") {
+    // Providers with subcommand-style resume, e.g. `codex resume [--cd <dir>] <id>`.
+    const resumeStyle = detectedProvider
+      ? providerRegistry.get(detectedProvider)?.manifest.cli?.resumeCommandStyle
+      : undefined;
+    if (arg === "resume" && detectedProvider && resumeStyle === "subcommand") {
       for (let j = i + 1; j < argv.length; j++) {
         const next = argv[j];
         if (next === "--cd" || next === "-C") {
@@ -190,7 +166,7 @@ export function extractSessionIdFromTerminal(
           continue;
         }
         if (!next.startsWith("-")) {
-          return { provider: "codex", id: next };
+          return { provider: detectedProvider, id: next };
         }
       }
     }

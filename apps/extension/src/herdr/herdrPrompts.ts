@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { t } from "../i18n";
 import { buildInstallHerdrCoreCommand } from "./hcDaemon";
+import { terminalLocation } from "../terminal/terminalLocation";
 import type { HerdrSessionTracker } from "./herdrSessionTracker";
 
 const HERDR_BRIDGE_EXTENSION_IDS = ["lucacicii.herdr-core-bridge", "lucacicii.herdr-bridge"] as const;
@@ -19,7 +20,7 @@ export function isHerdrBridgeInstalled(): boolean {
 export function installHerdrCoreInTerminal(tracker?: HerdrSessionTracker): void {
   const terminal = vscode.window.createTerminal({
     name: t("terminal.nameInstallHerdrCore"),
-    location: vscode.TerminalLocation.Panel
+    location: terminalLocation()
   });
   terminal.show();
   terminal.sendText(buildInstallHerdrCoreCommand(), true);
