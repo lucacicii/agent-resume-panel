@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.44.1]
+
 #### 修复
 
 - **Herdr 终端附着后无法滚动与调整宽度后输出错位**：修复 `hc` 帧连接在 `terminal.attach` / `events.subscribe` 响应与首帧数据同包到达时丢弃历史回放的问题，改为按频道缓冲并在监听器就绪后再投递与返还流控 credit；GPU Webview 终端在附着前先测量真实画布尺寸、切回焦点时同步当前行列尺寸，并在重连附着成功后清理旧回滚缓冲（`\x1b[3J`），避免重复与错位。
@@ -1078,6 +1080,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.44.1]
 
 #### Fixed
 
