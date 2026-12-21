@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.44.0]
+
 #### 新增
 
 - **ACP 会话支持预览**：ACP 会话行的悬浮操作与右键菜单提供「预览会话」，可在预览面板查看聊天内容。
@@ -1072,6 +1074,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.44.0]
 
 #### Added
 
