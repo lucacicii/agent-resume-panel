@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.45.0]
+
 #### 新增
 
 - **Agent Terminal 面板支持新建终端**：底部「Agent Terminal」标签栏新增「+」按钮（位于后端标识前），可在当前工作区目录打开新的本地终端标签；没有打开标签时工具栏仍然可见，可直接新建。
@@ -1088,6 +1090,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.45.0]
 
 #### Added
 
