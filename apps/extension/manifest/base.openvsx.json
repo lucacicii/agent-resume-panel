@@ -441,7 +441,7 @@
             "Open in the bottom terminal panel."
           ],
           "default": "editorBeside",
-          "description": "Where VS Code integrated resume terminals should open."
+          "description": "Where VS Code integrated resume terminals should open. Does not affect Open in Terminal, which always opens in the bottom panel."
         },
         "agentResume.resumeTerminal": {
           "type": "string",

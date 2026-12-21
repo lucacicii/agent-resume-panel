@@ -184,9 +184,10 @@ function buildMultiTabWebviewHtml(
   <title>Agent Terminal</title>
 </head>
 <body>
-  <div id="tabbar" class="tabbar" hidden>
+  <div id="tabbar" class="tabbar">
     <div id="tabs" class="tabs" role="tablist"></div>
     <div class="tabbar-actions">
+      <button id="btn-new-terminal" type="button" title="${t("webview.terminalPanel.newTerminal")}" aria-label="${t("webview.terminalPanel.newTerminal")}">+</button>
       <span id="backend-badge" class="backend-badge"></span>
       <button id="btn-find" type="button" disabled title="${t("webview.terminalPanel.findTooltip")}" aria-label="${t("webview.terminalPanel.find")}">${t("webview.terminalPanel.find")}</button>
       <button id="btn-reconnect" type="button" hidden>${t("webview.herdrTerminal.reconnect")}</button>
@@ -202,9 +203,17 @@ function buildMultiTabWebviewHtml(
 </html>`;
 }
 
+function resolveNewTerminalCwd(): string | undefined {
+  const activeUri = vscode.window.activeTextEditor?.document.uri;
+  const activeFolder = activeUri ? vscode.workspace.getWorkspaceFolder(activeUri) : undefined;
+  const folder = activeFolder ?? vscode.workspace.workspaceFolders?.[0];
+  return folder?.uri.fsPath;
+}
+
 class MultiTabWebviewTerminalHost {
   readonly sessions = new Map<string, PanelSession>();
   activeTabId: string | undefined;
+  private localShellTerminalSeq = 0;
   private webview: vscode.Webview | undefined;
   private webviewMessageDisposable: vscode.Disposable | undefined;
   private viewReady = false;
@@ -495,6 +504,26 @@ class MultiTabWebviewTerminalHost {
     this.surface.ensureSurfaceVisible();
   }
 
+  private openNewLocalTerminal(): void {
+    const index = ++this.localShellTerminalSeq;
+    const title = t("terminal.nameLocal", index);
+    const cwd = resolveNewTerminalCwd();
+    const openNative = (): void => {
+      const terminal = vscode.window.createTerminal({
+        name: title,
+        cwd,
+        location: vscode.TerminalLocation.Panel
+      });
+      terminal.show();
+    };
+    this.openLocal({
+      key: `shell:${index}`,
+      title,
+      cwd,
+      onFallbackToNative: openNative
+    });
+  }
+
   listLocalNoteTargets(): LocalWebviewNoteTarget[] {
     const targets: LocalWebviewNoteTarget[] = [];
     for (const session of this.sessions.values()) {
@@ -609,6 +638,10 @@ class MultiTabWebviewTerminalHost {
           tabs,
           activeTabId: this.activeTabId ?? tabs[0]?.tabId ?? null
         });
+        return;
+      }
+      case "newTerminal": {
+        this.openNewLocalTerminal();
         return;
       }
       case "selectTab": {

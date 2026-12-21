@@ -3,7 +3,6 @@ const vscode = acquireVsCodeApi();
 const bootstrapEl = document.getElementById("terminal-panel-bootstrap");
 const bootstrap = JSON.parse(bootstrapEl ? bootstrapEl.textContent || "{}" : "{}");
 
-const tabbarEl = document.getElementById("tabbar");
 const tabsEl = document.getElementById("tabs");
 const stageEl = document.getElementById("stage");
 const emptyStateEl = document.getElementById("empty-state");
@@ -11,6 +10,7 @@ const backendBadgeEl = document.getElementById("backend-badge");
 const reconnectBtn = document.getElementById("btn-reconnect");
 const nativeBtn = document.getElementById("btn-native");
 const findBtn = document.getElementById("btn-find");
+const newTerminalBtn = document.getElementById("btn-new-terminal");
 const uiText = bootstrap.strings || {};
 const isMacPlatform = navigator.platform.toUpperCase().includes("MAC");
 
@@ -204,9 +204,6 @@ function persistHerdrTabsState() {
 
 function updateChrome() {
   const hasTabs = tabs.size > 0;
-  if (tabbarEl) {
-    tabbarEl.hidden = !hasTabs;
-  }
   if (emptyStateEl) {
     emptyStateEl.hidden = hasTabs;
   }
@@ -219,6 +216,9 @@ function updateChrome() {
   }
   if (findBtn) {
     findBtn.disabled = !active || !active.restty;
+  }
+  if (nativeBtn) {
+    nativeBtn.disabled = !active;
   }
   updateMouseHint();
   persistHerdrTabsState();
@@ -829,6 +829,10 @@ nativeBtn?.addEventListener("click", () => {
   if (activeTabId) {
     vscode.postMessage({ type: "switchToNative", tabId: activeTabId });
   }
+});
+
+newTerminalBtn?.addEventListener("click", () => {
+  vscode.postMessage({ type: "newTerminal" });
 });
 
 if (findBtn) {

@@ -150,6 +150,22 @@ body {
   cursor: default;
 }
 
+#btn-new-terminal {
+  min-width: 20px;
+  height: 22px;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  border-radius: 4px;
+  font-size: 17px;
+  line-height: 1;
+  font-weight: 400;
+}
+
+#btn-new-terminal:hover {
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.25));
+}
+
 .stage {
   position: relative;
   flex: 1 1 auto;

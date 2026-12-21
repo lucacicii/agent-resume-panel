@@ -49,12 +49,8 @@ import { truncateText } from "./util/dialogText";
 import { agentIconPath } from "./icons/agentIcons";
 import { openCodexAppProject } from "./terminal/codexApp";
 import { openInGhostty, openProjectInGhostty } from "./terminal/ghosttyTerminal";
-import {
-  editorWebviewTerminalHost,
-  TERMINAL_PANEL_VIEW_ID,
-  terminalPanelViewProvider
-} from "./terminal/terminalPanelView";
-import { resumeTerminalSetting, terminalLocation, terminalLocationSetting } from "./terminal/terminalLocation";
+import { TERMINAL_PANEL_VIEW_ID, terminalPanelViewProvider } from "./terminal/terminalPanelView";
+import { resumeTerminalSetting } from "./terminal/terminalLocation";
 import { HerdrSessionTracker } from "./herdr/herdrSessionTracker";
 import {
   installHerdrCoreInTerminal,
@@ -2297,7 +2293,7 @@ function openProjectInTerminal(tree: SessionTreeProvider, node: unknown): void {
     const terminal = vscode.window.createTerminal({
       name: basenameOrPath(projectPath),
       cwd: projectUri(projectPath),
-      location: terminalLocation()
+      location: vscode.TerminalLocation.Panel
     });
     terminal.show();
   };
@@ -2310,11 +2306,7 @@ function openProjectInTerminal(tree: SessionTreeProvider, node: unknown): void {
       projectPath,
       onFallbackToNative: openNative
     };
-    if (terminalLocationSetting() === "panel") {
-      terminalPanelViewProvider.openLocal(options);
-    } else {
-      editorWebviewTerminalHost.openLocal(options);
-    }
+    terminalPanelViewProvider.openLocal(options);
     return;
   }
 

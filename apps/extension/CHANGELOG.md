@@ -10,6 +10,14 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **Agent Terminal 面板支持新建终端**：底部「Agent Terminal」标签栏新增「+」按钮（位于后端标识前），可在当前工作区目录打开新的本地终端标签；没有打开标签时工具栏仍然可见，可直接新建。
+
+#### 变更
+
+- **「从终端打开」始终在底部面板打开**：项目右键与项目行悬浮按钮的「从终端打开」现在始终在底部 Panel 打开（原生终端与 Webview 终端一致），不再受 `agentResume.terminalLocation` 设置影响；恢复与新建会话的位置仍遵循该设置。
+
 ### [2.44.1]
 
 #### 修复
@@ -1080,6 +1088,14 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **New Terminal in the Agent Terminal panel**: the bottom Agent Terminal tabbar now has a **+** button before the backend badge that opens a local shell tab in the active workspace folder (or the first workspace folder); the toolbar stays visible with no open tabs so a terminal can be created directly.
+
+#### Changed
+
+- **Open in Terminal always opens in the bottom panel**: the project context menu and hover action now always open the terminal (native or webview) in the bottom panel, ignoring `agentResume.terminalLocation`; resumed and new-session terminals still follow that setting.
 
 ### [2.44.1]
 
