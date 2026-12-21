@@ -528,7 +528,11 @@ class MultiTabWebviewTerminalHost {
     const focused = this.webviewFocused && this.surface.isSurfaceVisible();
     for (const session of this.sessions.values()) {
       if (session.kind === "herdr") {
-        session.stream?.focus(focused && session.tabId === this.activeTabId);
+        const isActiveFocused = focused && session.tabId === this.activeTabId;
+        session.stream?.focus(isActiveFocused);
+        if (isActiveFocused) {
+          session.stream?.resize(session.dims.cols, session.dims.rows);
+        }
       }
     }
   }
@@ -883,6 +887,12 @@ class MultiTabWebviewTerminalHost {
         this.webviewFocused && this.surface.isSurfaceVisible() && this.activeTabId === session.tabId
       );
       void this.webview?.postMessage({ type: "connected", tabId: session.tabId });
+      // Clear stale scrollback before hc's full history repaint on any (re-)attach path.
+      void this.webview?.postMessage({
+        type: "output",
+        tabId: session.tabId,
+        data: "\x1b[3J"
+      });
 
       const flushPendingPrefill = (): void => {
         if (session.prefillTimer) {

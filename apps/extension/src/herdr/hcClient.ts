@@ -198,6 +198,8 @@ export class FramedConnection extends EventEmitter {
     number,
     { resolve: (val: unknown) => void; reject: (err: Error) => void }
   >();
+  private channelHandlers = new Map<number, (frame: HcFrame) => void>();
+  private bufferedChannelFrames = new Map<number, HcFrame[]>();
   private closed = false;
 
   private constructor(
@@ -328,8 +330,31 @@ export class FramedConnection extends EventEmitter {
       if (channel === 0 && kind === FRAME_DATA) {
         this.handleControlPayload(payload);
       } else {
-        this.emit("frame", { channel, kind, payload } satisfies HcFrame);
+        const frame: HcFrame = { channel, kind, payload };
+        const handler = this.channelHandlers.get(channel);
+        if (handler) {
+          handler(frame);
+        } else {
+          let queued = this.bufferedChannelFrames.get(channel);
+          if (!queued) {
+            queued = [];
+            this.bufferedChannelFrames.set(channel, queued);
+          }
+          queued.push(frame);
+        }
       }
+    }
+  }
+
+  subscribeChannel(channel: number, handler: (frame: HcFrame) => void): void {
+    this.channelHandlers.set(channel, handler);
+    const queued = this.bufferedChannelFrames.get(channel);
+    if (!queued || queued.length === 0) {
+      return;
+    }
+    this.bufferedChannelFrames.delete(channel);
+    for (const frame of queued) {
+      handler(frame);
     }
   }
 
@@ -360,6 +385,8 @@ export class FramedConnection extends EventEmitter {
       pending.reject(new Error(`hc framed connection closed: ${reason}`));
     }
     this.pendingRpc.clear();
+    this.channelHandlers.clear();
+    this.bufferedChannelFrames.clear();
     this.emit("close", reason);
   }
 
@@ -420,6 +447,9 @@ export class HcAttachStream extends EventEmitter {
   private closed = false;
   private lastCols: number;
   private lastRows: number;
+  private pendingData: Buffer[] = [];
+  private pendingClose: string | undefined;
+  private flushScheduled = false;
 
   constructor(
     private readonly fc: FramedConnection,
@@ -430,15 +460,25 @@ export class HcAttachStream extends EventEmitter {
     this.lastCols = meta.terminal.cols;
     this.lastRows = meta.terminal.rows;
 
-    fc.on("frame", (frame: HcFrame) => {
-      if (frame.channel !== this.channel) {
-        return;
+    this.on("newListener", (event: string | symbol) => {
+      if (
+        (event === "data" || event === "close") &&
+        (this.pendingData.length > 0 || this.pendingClose !== undefined)
+      ) {
+        this.scheduleFlush();
       }
+    });
+
+    fc.subscribeChannel(this.channel, (frame: HcFrame) => {
       switch (frame.kind) {
         case FRAME_DATA:
           if (frame.payload.length > 0) {
-            this.emit("data", frame.payload);
-            this.sendCredit(frame.payload.length);
+            if (this.listenerCount("data") > 0 && this.pendingData.length === 0) {
+              this.sendCredit(frame.payload.length);
+              this.emit("data", frame.payload);
+            } else {
+              this.pendingData.push(frame.payload);
+            }
           }
           break;
         case FRAME_RESIZE:
@@ -452,8 +492,15 @@ export class HcAttachStream extends EventEmitter {
           break;
         case FRAME_CLOSE:
           this.closed = true;
-          this.emit("close", "remote_close");
           this.fc.close();
+          if (this.pendingData.length === 0 && (this.listenerCount("data") > 0 || this.listenerCount("close") > 0)) {
+            this.emit("close", "remote_close");
+          } else {
+            this.pendingClose = "remote_close";
+            if (this.listenerCount("data") > 0 || this.listenerCount("close") > 0) {
+              this.scheduleFlush();
+            }
+          }
           break;
       }
     });
@@ -461,9 +508,56 @@ export class HcAttachStream extends EventEmitter {
     fc.on("close", (reason: string) => {
       if (!this.closed) {
         this.closed = true;
-        this.emit("close", reason);
+        if (this.pendingData.length === 0 && (this.listenerCount("data") > 0 || this.listenerCount("close") > 0)) {
+          this.emit("close", reason);
+        } else {
+          this.pendingClose = reason;
+          if (this.listenerCount("data") > 0 || this.listenerCount("close") > 0) {
+            this.scheduleFlush();
+          }
+        }
       }
     });
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushScheduled) {
+      return;
+    }
+    this.flushScheduled = true;
+    queueMicrotask(() => {
+      this.flushScheduled = false;
+      this.flushPending();
+    });
+  }
+
+  private flushPending(): void {
+    const hasDataListener = this.listenerCount("data") > 0;
+    const hasCloseListener = this.listenerCount("close") > 0;
+    if (!hasDataListener && !hasCloseListener) {
+      return;
+    }
+    if (hasDataListener) {
+      if (this.pendingData.length > 0) {
+        const queued = this.pendingData.splice(0, this.pendingData.length);
+        for (const chunk of queued) {
+          this.sendCredit(chunk.length);
+          this.emit("data", chunk);
+        }
+      }
+      if (this.pendingClose !== undefined) {
+        const reason = this.pendingClose;
+        this.pendingClose = undefined;
+        this.emit("close", reason);
+      }
+      return;
+    }
+    if (this.pendingClose !== undefined) {
+      this.pendingData.length = 0;
+      const reason = this.pendingClose;
+      this.pendingClose = undefined;
+      this.emit("close", reason);
+    }
   }
 
   private sendCredit(bytes: number): void {
@@ -535,6 +629,9 @@ export class HcAttachStream extends EventEmitter {
 
 export class HcEventStream extends EventEmitter {
   private closed = false;
+  private pendingEvents: Array<{ parsed: unknown; bytes: number }> = [];
+  private pendingClose: string | undefined;
+  private flushScheduled = false;
 
   constructor(
     private readonly fc: FramedConnection,
@@ -543,25 +640,41 @@ export class HcEventStream extends EventEmitter {
   ) {
     super();
 
-    fc.on("frame", (frame: HcFrame) => {
-      if (frame.channel !== this.channel) {
-        return;
+    this.on("newListener", (event: string | symbol) => {
+      if (
+        (event === "event" || event === "close") &&
+        (this.pendingEvents.length > 0 || this.pendingClose !== undefined)
+      ) {
+        this.scheduleFlush();
       }
+    });
+
+    fc.subscribeChannel(this.channel, (frame: HcFrame) => {
       if (frame.kind === FRAME_CLOSE) {
         this.closed = true;
-        this.emit("close", "remote_close");
         this.fc.close();
+        if (this.pendingEvents.length === 0 && (this.listenerCount("event") > 0 || this.listenerCount("close") > 0)) {
+          this.emit("close", "remote_close");
+        } else {
+          this.pendingClose = "remote_close";
+          if (this.listenerCount("event") > 0 || this.listenerCount("close") > 0) {
+            this.scheduleFlush();
+          }
+        }
         return;
       }
       if (frame.kind === FRAME_DATA && frame.payload.length > 0) {
-        const credit = Buffer.allocUnsafe(4);
-        credit.writeUInt32LE(frame.payload.length >>> 0, 0);
-        this.fc.writeFrame(this.channel, FRAME_CREDIT, credit);
+        const bytes = frame.payload.length;
         try {
           const parsed = JSON.parse(frame.payload.toString("utf8")) as unknown;
-          this.emit("event", parsed);
+          if (this.listenerCount("event") > 0 && this.pendingEvents.length === 0) {
+            this.sendCredit(bytes);
+            this.emit("event", parsed);
+          } else {
+            this.pendingEvents.push({ parsed, bytes });
+          }
         } catch {
-          // ignore
+          this.sendCredit(bytes);
         }
       }
     });
@@ -569,9 +682,65 @@ export class HcEventStream extends EventEmitter {
     fc.on("close", (reason: string) => {
       if (!this.closed) {
         this.closed = true;
-        this.emit("close", reason);
+        if (this.pendingEvents.length === 0 && (this.listenerCount("event") > 0 || this.listenerCount("close") > 0)) {
+          this.emit("close", reason);
+        } else {
+          this.pendingClose = reason;
+          if (this.listenerCount("event") > 0 || this.listenerCount("close") > 0) {
+            this.scheduleFlush();
+          }
+        }
       }
     });
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushScheduled) {
+      return;
+    }
+    this.flushScheduled = true;
+    queueMicrotask(() => {
+      this.flushScheduled = false;
+      this.flushPending();
+    });
+  }
+
+  private sendCredit(bytes: number): void {
+    if (bytes <= 0 || this.closed) {
+      return;
+    }
+    const credit = Buffer.allocUnsafe(4);
+    credit.writeUInt32LE(bytes >>> 0, 0);
+    this.fc.writeFrame(this.channel, FRAME_CREDIT, credit);
+  }
+
+  private flushPending(): void {
+    const hasEventListener = this.listenerCount("event") > 0;
+    const hasCloseListener = this.listenerCount("close") > 0;
+    if (!hasEventListener && !hasCloseListener) {
+      return;
+    }
+    if (hasEventListener) {
+      if (this.pendingEvents.length > 0) {
+        const queued = this.pendingEvents.splice(0, this.pendingEvents.length);
+        for (const item of queued) {
+          this.sendCredit(item.bytes);
+          this.emit("event", item.parsed);
+        }
+      }
+      if (this.pendingClose !== undefined) {
+        const reason = this.pendingClose;
+        this.pendingClose = undefined;
+        this.emit("close", reason);
+      }
+      return;
+    }
+    if (this.pendingClose !== undefined) {
+      this.pendingEvents.length = 0;
+      const reason = this.pendingClose;
+      this.pendingClose = undefined;
+      this.emit("close", reason);
+    }
   }
 
   close(): void {

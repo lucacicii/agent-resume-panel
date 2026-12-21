@@ -423,13 +423,13 @@ async function mountTabRestty(record) {
     record.restty = localInstance;
     record.unsub = localUnsub;
 
-    localInstance.connectPty("herdr://panel");
     const isActive = record.tabId === activeTabId;
     localInstance.setPaused?.(!isActive);
     if (isActive) {
       localInstance.updateSize?.(true);
       localInstance.focus?.();
     }
+    localInstance.connectPty("herdr://panel");
     updateChrome();
   } catch (err) {
     safeDestroy(localInstance, localUnsub);

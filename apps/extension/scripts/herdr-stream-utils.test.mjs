@@ -2,6 +2,7 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -15,6 +16,8 @@ const {
   rewriteKittyFileMediaToDirect
 } = require("../out/terminal/herdrStreamUtils.js");
 const { buildCleanLocalPtyEnv, spawnPythonPty } = require("../out/terminal/pythonPtyBridge.js");
+const { HcClient } = require("../out/herdr/hcClient.js");
+const { FRAME_CLOSE, FRAME_CREDIT, FRAME_DATA } = require("../out/herdr/types.js");
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -263,4 +266,355 @@ test("spawnPythonPty runs an interactive POSIX PTY with resize and exit propagat
   assert.equal(code, 0);
   assert.ok(output.includes("PTY_BRIDGE_OK"), `expected PTY_BRIDGE_OK in output, got: ${output}`);
   assert.ok(output.includes("30 100"), `expected resized stty size '30 100' in output, got: ${output}`);
+});
+
+function encodeFrame(channel, kind, payload = Buffer.alloc(0)) {
+  const hdr = Buffer.allocUnsafe(9);
+  hdr.writeUInt32LE(channel >>> 0, 0);
+  hdr.writeUInt8(kind & 0xff, 4);
+  hdr.writeUInt32LE(payload.length >>> 0, 5);
+  return payload.length > 0 ? Buffer.concat([hdr, payload]) : hdr;
+}
+
+test("HcClient.attach preserves initial FRAME_DATA bundled with the RPC reply and returns credit", async () => {
+  if (process.platform === "win32") {
+    return;
+  }
+
+  const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "hc-attach-frame-test-"));
+  const sockPath = path.join(tmpDir, "hc.sock");
+  const initialPaint = "\x1b[!p\x1b[H\x1b[2JHISTORY_LINE_1\r\nHISTORY_LINE_2\r\n";
+  const liveChunk = "LIVE_LINE_3\r\n";
+  const receivedCredits = [];
+
+  const server = net.createServer((socket) => {
+    let buf = Buffer.alloc(0);
+    let handshaked = false;
+
+    socket.on("data", (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (!handshaked) {
+        const nl = buf.indexOf(0x0a);
+        if (nl === -1) {
+          return;
+        }
+        const hello = JSON.parse(buf.subarray(0, nl).toString("utf8"));
+        buf = buf.subarray(nl + 1);
+        handshaked = true;
+        socket.write(
+          JSON.stringify({ jsonrpc: "2.0", id: hello.id, result: { framed: true } }) + "\n"
+        );
+      }
+
+      while (buf.length >= 9) {
+        const channel = buf.readUInt32LE(0);
+        const kind = buf.readUInt8(4);
+        const len = buf.readUInt32LE(5);
+        if (buf.length < 9 + len) {
+          break;
+        }
+        const payload = Buffer.from(buf.subarray(9, 9 + len));
+        buf = buf.subarray(9 + len);
+
+        if (channel === 0 && kind === FRAME_DATA) {
+          const req = JSON.parse(payload.toString("utf8"));
+          const rpcResp = Buffer.from(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: req.id,
+              result: {
+                channel: 1,
+                terminal: {
+                  address: "t1",
+                  cols: 80,
+                  rows: 24,
+                  labels: {},
+                  argv: [],
+                  cwd: "/",
+                  state: "running",
+                  created_ms: 0,
+                  screen: "exact"
+                },
+                resize_notifications: true,
+                automatic_input: true
+              }
+            }) + "\n",
+            "utf8"
+          );
+          // Write channel-0 RPC response and channel-1 initial paint in a single packet.
+          socket.write(
+            Buffer.concat([
+              encodeFrame(0, FRAME_DATA, rpcResp),
+              encodeFrame(1, FRAME_DATA, Buffer.from(initialPaint, "utf8"))
+            ])
+          );
+          setTimeout(() => {
+            if (!socket.destroyed) {
+              socket.write(encodeFrame(1, FRAME_DATA, Buffer.from(liveChunk, "utf8")));
+            }
+          }, 20);
+        } else if (channel === 1 && kind === FRAME_CREDIT && payload.length === 4) {
+          receivedCredits.push(payload.readUInt32LE(0));
+        }
+      }
+    });
+  });
+
+  await new Promise((resolve) => server.listen(sockPath, resolve));
+  try {
+    const client = new HcClient(sockPath);
+    const stream = await client.attach({
+      terminal: "t1",
+      cols: 80,
+      rows: 24,
+      history: 1000,
+      resize_notifications: true
+    });
+
+    let received = "";
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`Timed out waiting for attach data. Received: ${JSON.stringify(received)}`));
+      }, 2000);
+      stream.on("data", (chunk) => {
+        received += chunk.toString("utf8");
+        if (received.includes(liveChunk)) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    });
+
+    assert.equal(received, initialPaint + liveChunk);
+    await delay(20);
+    assert.deepEqual(receivedCredits, [
+      Buffer.byteLength(initialPaint, "utf8"),
+      Buffer.byteLength(liveChunk, "utf8")
+    ]);
+    stream.close();
+  } finally {
+    server.close();
+    await fs.promises.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("HcClient.attach holds credit until data listener attaches and delivers close to close-only listeners", async () => {
+  if (process.platform === "win32") {
+    return;
+  }
+
+  const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "hc-attach-close-test-"));
+  const sockPath = path.join(tmpDir, "hc.sock");
+  const initialPaint = "EARLY_DATA\r\n";
+  const receivedCredits = [];
+
+  const server = net.createServer((socket) => {
+    let buf = Buffer.alloc(0);
+    let handshaked = false;
+
+    socket.on("data", (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (!handshaked) {
+        const nl = buf.indexOf(0x0a);
+        if (nl === -1) {
+          return;
+        }
+        const hello = JSON.parse(buf.subarray(0, nl).toString("utf8"));
+        buf = buf.subarray(nl + 1);
+        handshaked = true;
+        socket.write(
+          JSON.stringify({ jsonrpc: "2.0", id: hello.id, result: { framed: true } }) + "\n"
+        );
+      }
+
+      while (buf.length >= 9) {
+        const channel = buf.readUInt32LE(0);
+        const kind = buf.readUInt8(4);
+        const len = buf.readUInt32LE(5);
+        if (buf.length < 9 + len) {
+          break;
+        }
+        const payload = Buffer.from(buf.subarray(9, 9 + len));
+        buf = buf.subarray(9 + len);
+
+        if (channel === 0 && kind === FRAME_DATA) {
+          const req = JSON.parse(payload.toString("utf8"));
+          const rpcResp = Buffer.from(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: req.id,
+              result: {
+                channel: 1,
+                terminal: {
+                  address: "t1",
+                  cols: 80,
+                  rows: 24,
+                  labels: {},
+                  argv: [],
+                  cwd: "/",
+                  state: "running",
+                  created_ms: 0,
+                  screen: "exact"
+                },
+                resize_notifications: true,
+                automatic_input: true
+              }
+            }) + "\n",
+            "utf8"
+          );
+          socket.write(
+            Buffer.concat([
+              encodeFrame(0, FRAME_DATA, rpcResp),
+              encodeFrame(1, FRAME_DATA, Buffer.from(initialPaint, "utf8")),
+              encodeFrame(1, FRAME_CLOSE)
+            ])
+          );
+        } else if (channel === 1 && kind === FRAME_CREDIT && payload.length === 4) {
+          receivedCredits.push(payload.readUInt32LE(0));
+        }
+      }
+    });
+  });
+
+  await new Promise((resolve) => server.listen(sockPath, resolve));
+  try {
+    const client = new HcClient(sockPath);
+    const stream = await client.attach({
+      terminal: "t1",
+      cols: 80,
+      rows: 24,
+      history: 1000,
+      resize_notifications: true
+    });
+
+    await delay(25);
+    assert.deepEqual(receivedCredits, [], "credit should not be returned before a data listener attaches");
+
+    const closeReason = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Timed out waiting for close-only listener")), 1000);
+      stream.on("close", (reason) => {
+        clearTimeout(timer);
+        resolve(reason);
+      });
+    });
+    assert.equal(closeReason, "remote_close");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.promises.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("HcClient.subscribeEvents preserves bundled events with deferred credit and notifies close-only listeners on later close", async () => {
+  if (process.platform === "win32") {
+    return;
+  }
+
+  const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "hc-events-frame-test-"));
+  const sockPath = path.join(tmpDir, "hc.sock");
+  const bundledEvent = JSON.stringify({ type: "terminal.updated", address: "t1" });
+  const sockets = new Set();
+  const receivedCredits = [];
+  let connectionIndex = 0;
+
+  const server = net.createServer((socket) => {
+    const connIdx = connectionIndex++;
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+
+    let buf = Buffer.alloc(0);
+    let handshaked = false;
+
+    socket.on("data", (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (!handshaked) {
+        const nl = buf.indexOf(0x0a);
+        if (nl === -1) {
+          return;
+        }
+        const hello = JSON.parse(buf.subarray(0, nl).toString("utf8"));
+        buf = buf.subarray(nl + 1);
+        handshaked = true;
+        socket.write(
+          JSON.stringify({ jsonrpc: "2.0", id: hello.id, result: { framed: true } }) + "\n"
+        );
+      }
+
+      while (buf.length >= 9) {
+        const channel = buf.readUInt32LE(0);
+        const kind = buf.readUInt8(4);
+        const len = buf.readUInt32LE(5);
+        if (buf.length < 9 + len) {
+          break;
+        }
+        const payload = Buffer.from(buf.subarray(9, 9 + len));
+        buf = buf.subarray(9 + len);
+
+        if (channel === 0 && kind === FRAME_DATA) {
+          const req = JSON.parse(payload.toString("utf8"));
+          const rpcResp = Buffer.from(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: req.id,
+              result: { channel: 2, terminals: [] }
+            }) + "\n",
+            "utf8"
+          );
+          socket.write(
+            Buffer.concat([
+              encodeFrame(0, FRAME_DATA, rpcResp),
+              encodeFrame(2, FRAME_DATA, Buffer.from(bundledEvent, "utf8"))
+            ])
+          );
+          if (connIdx === 1) {
+            setTimeout(() => {
+              if (!socket.destroyed) {
+                socket.write(encodeFrame(2, FRAME_CLOSE));
+              }
+            }, 30);
+          }
+        } else if (channel === 2 && kind === FRAME_CREDIT && payload.length === 4) {
+          receivedCredits.push(payload.readUInt32LE(0));
+        }
+      }
+    });
+  });
+
+  await new Promise((resolve) => server.listen(sockPath, resolve));
+  try {
+    const client = new HcClient(sockPath);
+
+    // 1. Bundled event arrives before listener; credit is deferred until event listener attaches.
+    const stream1 = await client.subscribeEvents();
+    await delay(20);
+    assert.deepEqual(receivedCredits, [], "event credit should be held until an event listener attaches");
+
+    const receivedEvent = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Timed out waiting for bundled event")), 1000);
+      stream1.on("event", (ev) => {
+        clearTimeout(timer);
+        resolve(ev);
+      });
+    });
+    assert.deepEqual(receivedEvent, JSON.parse(bundledEvent));
+    await delay(20);
+    assert.deepEqual(receivedCredits, [Buffer.byteLength(bundledEvent, "utf8")]);
+    stream1.close();
+
+    // 2. Close-only listener registered while event is buffered still receives a later FRAME_CLOSE.
+    const stream2 = await client.subscribeEvents();
+    const closeReason = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Timed out waiting for later close on close-only event stream")), 1000);
+      stream2.on("close", (reason) => {
+        clearTimeout(timer);
+        resolve(reason);
+      });
+    });
+    assert.equal(closeReason, "remote_close");
+  } finally {
+    for (const s of sockets) {
+      s.destroy();
+    }
+    await new Promise((resolve) => server.close(resolve));
+    await fs.promises.rm(tmpDir, { recursive: true, force: true });
+  }
 });

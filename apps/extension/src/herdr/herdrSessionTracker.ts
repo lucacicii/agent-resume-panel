@@ -768,7 +768,6 @@ export class HerdrSessionTracker implements vscode.Disposable {
       }
       this.eventStream = stream;
       this.daemonAvailable = true;
-      await this.refresh();
 
       stream.on("event", () => {
         this.scheduleRefresh(150);
@@ -784,6 +783,8 @@ export class HerdrSessionTracker implements vscode.Disposable {
           this.scheduleReconnect(2000);
         }
       });
+
+      await this.refresh();
     } catch {
       if (!this.disposed) {
         this.daemonAvailable = false;
