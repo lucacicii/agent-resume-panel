@@ -236,7 +236,7 @@ function chatItem(
   item.iconPath = agentIconPath(extensionUri, record.provider);
   item.contextValue = `agentResume.acpChat.${record.provider}`;
   item.command = {
-    command: "agentResume.openAcpChat",
+    command: "agentResume.openSession",
     title: t("tree.acp.commandOpen"),
     arguments: [{ kind: "chat", record } satisfies AcpChatTreeNode & { kind: "chat" }]
   };

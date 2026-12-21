@@ -1,6 +1,13 @@
 import * as vscode from "vscode";
 import { providerRegistry } from "@agent-resume/core/extension";
 import { t } from "../i18n";
+import {
+  loadMenuSettings,
+  MenuSettings,
+  MenuSettingsSpec,
+  menuSettingsFromLegacy,
+  saveMenuSettings
+} from "./menuSettings";
 
 export type ProjectMenuAction = string;
 
@@ -30,7 +37,7 @@ export function getAllProjectMenuActions(): ProjectMenuAction[] {
 }
 
 function isNewSessionAction(action: ProjectMenuAction): boolean {
-  if (action === "newChatSession") {
+  if (action === "newChatSession" || action === "newCodexAppSession") {
     return true;
   }
   return providerRegistry
@@ -47,6 +54,39 @@ const DEFAULT_MAIN_ACTIONS: ProjectMenuAction[] = [
 
 const CONFIG_KEY = "projectMenu.mainActions";
 const ORDER_CONFIG_KEY = "projectMenu.itemOrder";
+const ACTIONS_CONFIG_KEY = "projectMenu.actions";
+
+export type ProjectMenuSettings = MenuSettings<ProjectMenuAction>;
+
+function projectMenuSettingsSpec(): MenuSettingsSpec<ProjectMenuAction> {
+  return {
+    actionsKey: ACTIONS_CONFIG_KEY,
+    legacyMainKey: CONFIG_KEY,
+    legacyOrderKey: ORDER_CONFIG_KEY,
+    defaultMainActions: DEFAULT_MAIN_ACTIONS,
+    defaultOrder: getAllProjectMenuActions(),
+    normalizeMainActions,
+    normalizeOrder: (order) => normalizeItemOrder(order)
+  };
+}
+
+export function projectMenuSettingsFromLegacy(
+  mainActions: string[],
+  itemOrder: string[]
+): ProjectMenuSettings {
+  return menuSettingsFromLegacy(projectMenuSettingsSpec(), mainActions, itemOrder);
+}
+
+export function loadProjectMenuSettings(config: vscode.WorkspaceConfiguration): ProjectMenuSettings {
+  return loadMenuSettings(config, projectMenuSettingsSpec());
+}
+
+export async function saveProjectMenuSettings(
+  config: vscode.WorkspaceConfiguration,
+  settings: ProjectMenuSettings
+): Promise<void> {
+  await saveMenuSettings(config, projectMenuSettingsSpec(), settings);
+}
 
 export function getProjectMenuActionLabels(): Record<ProjectMenuAction, string> {
   const labels: Record<ProjectMenuAction, string> = {
@@ -83,35 +123,11 @@ export interface ProjectMenuEditorGroup {
 export interface ProjectMenuEditorState {
   order: ProjectMenuAction[];
   mainActions: ProjectMenuAction[];
+  settings: ProjectMenuSettings;
   allActions: ProjectMenuAction[];
   labels: Record<ProjectMenuAction, string>;
   defaultMainActions: ProjectMenuAction[];
   groups: ProjectMenuEditorGroup[];
-}
-
-export function loadMainActions(config: vscode.WorkspaceConfiguration): ProjectMenuAction[] {
-  const stored = config.get<string[]>(CONFIG_KEY, DEFAULT_MAIN_ACTIONS);
-  return normalizeMainActions(stored);
-}
-
-export async function saveMainActions(
-  config: vscode.WorkspaceConfiguration,
-  actions: ProjectMenuAction[]
-): Promise<void> {
-  await config.update(CONFIG_KEY, normalizeMainActions(actions), vscode.ConfigurationTarget.Global);
-}
-
-export function loadItemOrder(config: vscode.WorkspaceConfiguration): ProjectMenuAction[] {
-  const stored = config.get<string[]>(ORDER_CONFIG_KEY, []);
-  const normalized = normalizeItemOrder(stored);
-  return normalized.length > 0 ? normalized : getAllProjectMenuActions();
-}
-
-export async function saveItemOrder(
-  config: vscode.WorkspaceConfiguration,
-  order: ProjectMenuAction[]
-): Promise<void> {
-  await config.update(ORDER_CONFIG_KEY, normalizeItemOrder(order), vscode.ConfigurationTarget.Global);
 }
 
 export function buildProjectMenuEditorState(
@@ -133,6 +149,7 @@ export function buildProjectMenuEditorState(
   return {
     order,
     mainActions: normalized,
+    settings: projectMenuSettingsFromLegacy(normalized, order),
     allActions,
     labels: getProjectMenuActionLabels(),
     defaultMainActions: [...DEFAULT_MAIN_ACTIONS],

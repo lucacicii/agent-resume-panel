@@ -105,15 +105,15 @@
       patch["llm.apiKey"] = apiKeyInput.trim();
     }
     if (projectMenuDirty) {
-      patch["projectMenu.mainActions"] = {
+      patch["projectMenu.actions"] = {
         order: [...projectMenuOrder],
-        checked: [...projectMenuChecked]
+        mainActions: [...projectMenuChecked]
       };
     }
     if (sessionMenuDirty) {
-      patch["sessionMenu.mainActions"] = {
+      patch["sessionMenu.actions"] = {
         order: [...sessionMenuOrder],
-        checked: [...sessionMenuChecked]
+        mainActions: [...sessionMenuChecked]
       };
     }
     vscode.postMessage({ type: "save", patch });

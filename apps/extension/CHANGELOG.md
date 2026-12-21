@@ -10,6 +10,16 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **ACP 会话支持预览**：ACP 会话行的悬浮操作与右键菜单提供「预览会话」，可在预览面板查看聊天内容。
+- **键盘优先的快速会话切换与默认快捷键**：新增 `Agent Resume: Quick Switch Session`（`Cmd/Ctrl+Alt+R`），按最近使用列出会话并支持标题、项目、分支和 Agent 模糊搜索；回车默认恢复，`Alt+Enter` 预览，`Cmd/Ctrl+Enter` 选择恢复目标，`Alt/Option+左右方向键` 在全部会话与当前工作区之间切换。新增 `Resume Recent Session in Current Workspace`（`Cmd/Ctrl+Alt+Shift+R`）直接恢复当前工作区最近的会话；新建会话、搜索、发送选区和当前项目筛选也获得默认快捷键。
+
+#### 变更
+
+- **合并重复命令并精简命令面板**：新建 ACP/编辑器新建会话统一走 `New Session`，打开 ACP 会话统一走 `Resume Session`，删除两个仅用于跳转设置分区的命令；按具体 Agent 新建、排序等仅供菜单使用的命令不再出现在命令面板中。
+- **菜单自定义设置合并并自动迁移**：`projectMenu.mainActions` / `itemOrder` 与 `sessionMenu.mainActions` / `itemOrder` 合并为 `projectMenu.actions` / `sessionMenu.actions`；旧值会在首次读取时按“主操作在前、其余按原顺序”迁移，保存后清除旧键。
+
 ### [2.43.1]
 
 #### 变更
@@ -1062,6 +1072,16 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **ACP session preview**: ACP session rows now offer Preview Session in hover actions and the context menu, opening the chat in the preview panel.
+- **Keyboard-first quick session switching and default keybindings**: new `Agent Resume: Quick Switch Session` (`Cmd/Ctrl+Alt+R`) lists recent sessions with fuzzy matching over title, project, branch, and agent; Enter resumes with the default target, `Alt+Enter` previews, `Cmd/Ctrl+Enter` picks a resume target, and `Alt/Option+Left/Right` switches between all sessions and the current workspace. `Resume Recent Session in Current Workspace` (`Cmd/Ctrl+Alt+Shift+R`) resumes the latest session for the current workspace directly; new session, search, send-selection, and current-project filter also gained default keybindings.
+
+#### Changed
+
+- **Merged duplicate commands and trimmed the Command Palette**: new ACP/editor sessions now go through `New Session`, opening ACP sessions through `Resume Session`, and the two settings-section shortcut commands were removed; per-agent new-session and sort commands used only by menus no longer appear in the Command Palette.
+- **Merged menu customization settings with automatic migration**: `projectMenu.mainActions` / `itemOrder` and `sessionMenu.mainActions` / `itemOrder` are now `projectMenu.actions` / `sessionMenu.actions`; legacy values migrate on first read with main actions first and the rest in their previous order, and are cleared after the next save.
 
 ### [2.43.1]
 

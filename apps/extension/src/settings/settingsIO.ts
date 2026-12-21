@@ -7,23 +7,19 @@ import {
 import { readAgentResumeSetting } from "../llm/config";
 import {
   buildProjectMenuEditorState,
-  loadItemOrder,
-  loadMainActions,
   itemOrderFromEditorState,
+  loadProjectMenuSettings,
   mainActionsFromEditorState,
   normalizeMainActions,
   ProjectMenuEditorState,
-  saveItemOrder,
-  saveMainActions
+  saveProjectMenuSettings
 } from "../menu/projectContextMenu";
 import {
   buildSessionMenuEditorState,
-  loadMainSessionActions,
-  loadSessionItemOrder,
+  loadSessionMenuSettings,
   mainSessionActionsFromEditorState,
-  saveMainSessionActions,
-  saveSessionItemOrder,
   SessionMenuEditorState,
+  saveSessionMenuSettings,
   sessionItemOrderFromEditorState
 } from "../menu/sessionContextMenu";
 import { t } from "../i18n";
@@ -109,17 +105,15 @@ export async function loadSettingsSnapshot(context: vscode.ExtensionContext): Pr
   const apiKey = await context.secrets.get(LLM_API_KEY_SECRET);
   const panelKey = panel?.llm.apiKey?.trim();
   const envKey = process.env.AGENT_RESUME_LLM_API_KEY?.trim();
-  const mainActions = loadMainActions(config);
-  const itemOrder = loadItemOrder(config);
-  const sessionMainActions = loadMainSessionActions(config);
-  const sessionItemOrder = loadSessionItemOrder(config);
+  const projectMenuSettings = loadProjectMenuSettings(config);
+  const sessionMenuSettings = loadSessionMenuSettings(config);
 
   return {
     sections: getSettingSections(),
     values,
     llmApiKeyConfigured: Boolean(apiKey?.trim() || panelKey || envKey),
-    projectMenu: buildProjectMenuEditorState(mainActions, itemOrder),
-    sessionMenu: buildSessionMenuEditorState(sessionMainActions, sessionItemOrder)
+    projectMenu: buildProjectMenuEditorState(projectMenuSettings.mainActions, projectMenuSettings.order),
+    sessionMenu: buildSessionMenuEditorState(sessionMenuSettings.mainActions, sessionMenuSettings.order)
   };
 }
 
@@ -148,14 +142,14 @@ export async function applySettingsPatch(
     providerRegistry.all().flatMap((plugin) => getPluginPhysicalSettingKeys(plugin.manifest))
   );
 
-  if ("projectMenu.mainActions" in patch) {
-    const raw = patch["projectMenu.mainActions"];
+  if ("projectMenu.mainActions" in patch || "projectMenu.actions" in patch) {
+    const raw = patch["projectMenu.actions"] ?? patch["projectMenu.mainActions"];
     let nextMainActions;
     let nextItemOrder;
 
     if (Array.isArray(raw) && raw.every((entry) => typeof entry === "string")) {
       nextMainActions = normalizeMainActions(raw);
-      nextItemOrder = loadItemOrder(config);
+      nextItemOrder = loadProjectMenuSettings(config).order;
     } else if (
       raw &&
       typeof raw === "object" &&
@@ -165,16 +159,24 @@ export async function applySettingsPatch(
       const editor = raw as { order: string[]; checked: string[] };
       nextMainActions = mainActionsFromEditorState(editor.order, editor.checked);
       nextItemOrder = itemOrderFromEditorState(editor.order);
+    } else if (
+      raw &&
+      typeof raw === "object" &&
+      Array.isArray((raw as { order?: unknown }).order) &&
+      Array.isArray((raw as { mainActions?: unknown }).mainActions)
+    ) {
+      const editor = raw as { order: string[]; mainActions: string[] };
+      nextMainActions = mainActionsFromEditorState(editor.order, editor.mainActions);
+      nextItemOrder = itemOrderFromEditorState(editor.order);
     } else {
       throw new Error(t("error.settingsInvalidProjectMenu"));
     }
 
-    await saveMainActions(config, nextMainActions);
-    await saveItemOrder(config, nextItemOrder);
+    await saveProjectMenuSettings(config, { order: nextItemOrder, mainActions: nextMainActions });
   }
 
-  if ("sessionMenu.mainActions" in patch) {
-    const raw = patch["sessionMenu.mainActions"];
+  if ("sessionMenu.mainActions" in patch || "sessionMenu.actions" in patch) {
+    const raw = patch["sessionMenu.actions"] ?? patch["sessionMenu.mainActions"];
     let nextMainActions;
     let nextItemOrder;
 
@@ -190,19 +192,29 @@ export async function applySettingsPatch(
       const editor = raw as { order: string[]; checked: string[] };
       nextMainActions = mainSessionActionsFromEditorState(editor.order, editor.checked);
       nextItemOrder = sessionItemOrderFromEditorState(editor.order);
+    } else if (
+      raw &&
+      typeof raw === "object" &&
+      Array.isArray((raw as { order?: unknown }).order) &&
+      Array.isArray((raw as { mainActions?: unknown }).mainActions)
+    ) {
+      const editor = raw as { order: string[]; mainActions: string[] };
+      nextMainActions = mainSessionActionsFromEditorState(editor.order, editor.mainActions);
+      nextItemOrder = sessionItemOrderFromEditorState(editor.order);
     } else {
       throw new Error(t("error.settingsInvalidSessionMenu"));
     }
 
-    await saveMainSessionActions(config, nextMainActions);
-    await saveSessionItemOrder(config, nextItemOrder);
+    await saveSessionMenuSettings(config, { order: nextItemOrder, mainActions: nextMainActions });
   }
 
   for (const [key, value] of Object.entries(patch)) {
     if (
       key === "llm.apiKey" ||
       key === "projectMenu.mainActions" ||
+      key === "projectMenu.actions" ||
       key === "sessionMenu.mainActions" ||
+      key === "sessionMenu.actions" ||
       !allowedKeys.has(key)
     ) {
       continue;

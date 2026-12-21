@@ -195,6 +195,13 @@ import {
   restoreSettingsPanel
 } from "./settings/settingsPanel";
 import { loadSectionOrder } from "./tree/sectionOrder";
+import {
+  handleQuickSwitchPickTarget,
+  handleQuickSwitchPreview,
+  handleQuickSwitchToggleScope,
+  quickSwitchSession,
+  resumeRecentSession
+} from "./quickSwitch/quickSwitch";
 import { projectUri, sessionQuickPickLabel, SessionTreeProvider } from "./tree/sessionTree";
 import { PANEL_DOC_ISSUES, PANEL_DOC_README } from "./constants/docLinks";
 import { configureMcpCommand, syncBundledMcpIfInstalled } from "./mcp/configureMcpCommand";
@@ -714,7 +721,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
     },
     onOpenSettingsToProjectMenu: () => openSettingsPanelToProjectMenu(context),
     onOpenSettingsToSessionMenu: () => openSettingsPanelToSessionMenu(context),
-    onOpenSettingsToMcp: () => openSettingsPanelToMcp(context)
+    onOpenSettingsToMcp: () => openSettingsPanelToMcp(context),
+    onNewAcpChat: () => openNewChatSession(acpTree, tree, undefined, acpChatManager, context.extensionUri)
   });
   void reloadPrompt
     .then(async (reloadPrompted) => {
@@ -925,7 +933,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
     ),
     vscode.commands.registerCommand("agentResume.previewSession", (nodeOrSession?: unknown) => {
       const session = resolveSession(tree, nodeOrSession);
-      if (session && session.provider !== "chat") {
+      if (session) {
         void openSessionPreviewPanel(session, tree, () => refresh(tree, false), context, acpChatManager);
       }
     }),
@@ -938,38 +946,43 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
     vscode.commands.registerCommand("agentResume.showMoreGtdStatus", (status?: GtdStatus) =>
       gtdTree?.showMoreStatus(status)
     ),
-    vscode.commands.registerCommand("agentResume.newSession", () =>
-      newSessionInCurrentWorkspace(context, tree, acpTree, acpChatManager)
+    vscode.commands.registerCommand("agentResume.quickSwitchSession", () =>
+      quickSwitchSession(context, tree, {
+        dbPath: loadCatalogSettings().dbPath,
+        openSession: (session) => openResolvedSession(session, context, acpChatManager),
+        openPreview: (session) => {
+          void openSessionPreviewPanel(session, tree, () => refresh(tree, false), context, acpChatManager);
+        }
+      })
     ),
-    vscode.commands.registerCommand("agentResume.newSessionFromEditor", () =>
-      newSessionFromEditor(context, tree, acpTree, acpChatManager)
+    vscode.commands.registerCommand("agentResume.resumeRecentSession", () =>
+      resumeRecentSession(context, tree, {
+        dbPath: loadCatalogSettings().dbPath,
+        openSession: (session) => openResolvedSession(session, context, acpChatManager)
+      })
     ),
-    vscode.commands.registerCommand("agentResume.newAcpChat", () =>
-      openNewAcpChat(acpTree, acpChatManager, context.extensionUri, tree)
+    vscode.commands.registerCommand("agentResume.quickSwitchPreviewSession", () => handleQuickSwitchPreview()),
+    vscode.commands.registerCommand("agentResume.quickSwitchResumeWithTarget", () => handleQuickSwitchPickTarget()),
+    vscode.commands.registerCommand("agentResume.quickSwitchToggleScope", () => handleQuickSwitchToggleScope()),
+    vscode.commands.registerCommand("agentResume.newSession", (node?: unknown, acpProvider?: unknown) =>
+      newSession(context, tree, acpTree, acpChatManager, node, acpProvider)
     ),
     vscode.commands.registerCommand("agentResume.openSession", (nodeOrSession?: unknown) => {
+      const argument =
+        nodeOrSession && typeof nodeOrSession === "object"
+          ? (nodeOrSession as { kind?: unknown; createdAt?: unknown })
+          : undefined;
+      if (argument && (argument.kind === "chat" || typeof argument.createdAt === "number")) {
+        const record = acpTree.getRecordFromNode(nodeOrSession);
+        if (record) {
+          void openAcpChatById(record.id, acpChatManager);
+          return;
+        }
+      }
       const session = resolveSession(tree, nodeOrSession);
       if (session) {
         void openResolvedSession(session, context, acpChatManager);
       }
-    }),
-    vscode.commands.registerCommand("agentResume.openAcpChat", (nodeOrRecord?: unknown) => {
-      void openAcpChat(acpTree, nodeOrRecord, acpChatManager);
-    }),
-    vscode.commands.registerCommand("agentResume.openChatSession", (nodeOrSession?: unknown) => {
-      const session = resolveSession(tree, nodeOrSession);
-      if (session?.provider === "chat") {
-        void openAcpChatById(session.id, acpChatManager);
-        return;
-      }
-      void openAcpChat(acpTree, nodeOrSession, acpChatManager);
-    }),
-    vscode.commands.registerCommand("agentResume.newChatSession", (node?: unknown, acpProvider?: unknown) => {
-      const explicitProvider =
-        typeof acpProvider === "string" && isValidAcpProvider(acpProvider)
-          ? (acpProvider as AcpAgentProvider)
-          : undefined;
-      void openNewChatSession(acpTree, tree, node, acpChatManager, context.extensionUri, explicitProvider);
     }),
     vscode.commands.registerCommand("agentResume.renameAcpChat", (nodeOrRecord?: unknown) =>
       renameAcpChatCommand(acpTree, nodeOrRecord, refreshAfterAcpChange)
@@ -1051,8 +1064,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
     vscode.commands.registerCommand("agentResume.setProjectAlias", (node?: unknown) =>
       setProjectAliasCommand(tree, acpTree, node)
     ),
-    vscode.commands.registerCommand("agentResume.configureProjectMenu", () => openSettingsPanelToProjectMenu(context)),
-    vscode.commands.registerCommand("agentResume.configureSessionMenu", () => openSettingsPanelToSessionMenu(context)),
     vscode.commands.registerCommand("agentResume.sortProjectSessionsUpdatedDesc", (node?: unknown) =>
       setProjectSortMode(context, tree, node, "updatedDesc")
     ),
@@ -1306,12 +1317,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
         replaceFavoriteDirWatcher(tree.getFavoriteProjects());
       }
       if (
+        event.affectsConfiguration("agentResume.projectMenu.actions") ||
         event.affectsConfiguration("agentResume.projectMenu.mainActions") ||
         event.affectsConfiguration("agentResume.projectMenu.itemOrder")
       ) {
         sidebarProvider.scheduleRefresh();
       }
       if (
+        event.affectsConfiguration("agentResume.sessionMenu.actions") ||
         event.affectsConfiguration("agentResume.sessionMenu.mainActions") ||
         event.affectsConfiguration("agentResume.sessionMenu.itemOrder")
       ) {
@@ -1860,18 +1873,6 @@ async function openResolvedSession(
   openSessionResume(session, context);
 }
 
-async function openAcpChat(
-  acpTree: AcpChatTreeProvider,
-  nodeOrRecord: unknown,
-  acpChatManager: AcpChatManager
-): Promise<void> {
-  const record = acpTree.getRecordFromNode(nodeOrRecord);
-  if (!record) {
-    return;
-  }
-  await openAcpChatById(record.id, acpChatManager);
-}
-
 async function openAcpChatById(chatId: string, acpChatManager: AcpChatManager): Promise<void> {
   const record = await getAcpRecordByIdOrSessionId(panelHomeFromConfig(), chatId);
   if (!record) {
@@ -1879,29 +1880,6 @@ async function openAcpChatById(chatId: string, acpChatManager: AcpChatManager): 
     return;
   }
   acpChatManager.open(record);
-}
-
-async function openNewAcpChat(
-  acpTree: AcpChatTreeProvider,
-  acpChatManager: AcpChatManager,
-  extensionUri?: vscode.Uri,
-  cliTree?: SessionTreeProvider
-): Promise<void> {
-  const projectPath = await pickWorkspaceProject();
-  if (!projectPath) {
-    return;
-  }
-
-  const provider = await pickAcpAgentProvider(extensionUri);
-  if (!provider) {
-    return;
-  }
-
-  const record = await createAcpChatSession(projectPath, provider);
-  acpChatManager.open(record);
-  await refreshAcpChats(acpTree, false);
-  cliTree?.refresh();
-  gtdTree?.refresh();
 }
 
 async function openNewChatSession(
@@ -2075,6 +2053,27 @@ async function resolveProjectForNewSession(): Promise<string | undefined> {
   }
 
   return pickWorkspaceProject();
+}
+
+async function newSession(
+  context: vscode.ExtensionContext,
+  tree: SessionTreeProvider,
+  acpTree: AcpChatTreeProvider,
+  acpChatManager: AcpChatManager,
+  node?: unknown,
+  acpProvider?: unknown
+): Promise<void> {
+  if (node instanceof vscode.Uri) {
+    await newSessionFromEditor(context, tree, acpTree, acpChatManager);
+    return;
+  }
+  if (node !== undefined || typeof acpProvider === "string") {
+    const explicitProvider =
+      typeof acpProvider === "string" && isValidAcpProvider(acpProvider) ? (acpProvider as AcpAgentProvider) : undefined;
+    await openNewChatSession(acpTree, tree, node, acpChatManager, context.extensionUri, explicitProvider);
+    return;
+  }
+  await newSessionInCurrentWorkspace(context, tree, acpTree, acpChatManager);
 }
 
 async function newSessionInCurrentWorkspace(

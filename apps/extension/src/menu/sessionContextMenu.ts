@@ -1,5 +1,12 @@
 import * as vscode from "vscode";
 import { t } from "../i18n";
+import {
+  loadMenuSettings,
+  MenuSettings,
+  MenuSettingsSpec,
+  menuSettingsFromLegacy,
+  saveMenuSettings
+} from "./menuSettings";
 
 export type SessionMenuAction =
   | "copyResumeCommand"
@@ -35,6 +42,39 @@ const DEFAULT_MAIN_SESSION_ACTIONS: SessionMenuAction[] = [
 
 const CONFIG_KEY = "sessionMenu.mainActions";
 const ORDER_CONFIG_KEY = "sessionMenu.itemOrder";
+const ACTIONS_CONFIG_KEY = "sessionMenu.actions";
+
+export type SessionMenuSettings = MenuSettings<SessionMenuAction>;
+
+function sessionMenuSettingsSpec(): MenuSettingsSpec<SessionMenuAction> {
+  return {
+    actionsKey: ACTIONS_CONFIG_KEY,
+    legacyMainKey: CONFIG_KEY,
+    legacyOrderKey: ORDER_CONFIG_KEY,
+    defaultMainActions: DEFAULT_MAIN_SESSION_ACTIONS,
+    defaultOrder: ALL_SESSION_MENU_ACTIONS,
+    normalizeMainActions: normalizeMainSessionActions,
+    normalizeOrder: normalizeSessionItemOrder
+  };
+}
+
+export function sessionMenuSettingsFromLegacy(
+  mainActions: string[],
+  itemOrder: string[]
+): SessionMenuSettings {
+  return menuSettingsFromLegacy(sessionMenuSettingsSpec(), mainActions, itemOrder);
+}
+
+export function loadSessionMenuSettings(config: vscode.WorkspaceConfiguration): SessionMenuSettings {
+  return loadMenuSettings(config, sessionMenuSettingsSpec());
+}
+
+export async function saveSessionMenuSettings(
+  config: vscode.WorkspaceConfiguration,
+  settings: SessionMenuSettings
+): Promise<void> {
+  await saveMenuSettings(config, sessionMenuSettingsSpec(), settings);
+}
 
 export function getSessionMenuActionLabels(): Record<SessionMenuAction, string> {
   return {
@@ -54,34 +94,10 @@ export function getSessionMenuActionLabels(): Record<SessionMenuAction, string> 
 export interface SessionMenuEditorState {
   order: SessionMenuAction[];
   mainActions: SessionMenuAction[];
+  actions: SessionMenuSettings;
   allActions: SessionMenuAction[];
   labels: Record<SessionMenuAction, string>;
   defaultMainActions: SessionMenuAction[];
-}
-
-export function loadMainSessionActions(config: vscode.WorkspaceConfiguration): SessionMenuAction[] {
-  const stored = config.get<string[]>(CONFIG_KEY, DEFAULT_MAIN_SESSION_ACTIONS);
-  return normalizeMainSessionActions(stored);
-}
-
-export async function saveMainSessionActions(
-  config: vscode.WorkspaceConfiguration,
-  actions: SessionMenuAction[]
-): Promise<void> {
-  await config.update(CONFIG_KEY, normalizeMainSessionActions(actions), vscode.ConfigurationTarget.Global);
-}
-
-export function loadSessionItemOrder(config: vscode.WorkspaceConfiguration): SessionMenuAction[] {
-  const stored = config.get<string[]>(ORDER_CONFIG_KEY, []);
-  const normalized = normalizeSessionItemOrder(stored);
-  return normalized.length > 0 ? normalized : ALL_SESSION_MENU_ACTIONS;
-}
-
-export async function saveSessionItemOrder(
-  config: vscode.WorkspaceConfiguration,
-  order: SessionMenuAction[]
-): Promise<void> {
-  await config.update(ORDER_CONFIG_KEY, normalizeSessionItemOrder(order), vscode.ConfigurationTarget.Global);
 }
 
 export function buildSessionMenuEditorState(
@@ -94,6 +110,7 @@ export function buildSessionMenuEditorState(
   return {
     order,
     mainActions: normalized,
+    actions: sessionMenuSettingsFromLegacy(normalized, order),
     allActions: ALL_SESSION_MENU_ACTIONS,
     labels: getSessionMenuActionLabels(),
     defaultMainActions: [...DEFAULT_MAIN_SESSION_ACTIONS]

@@ -101,12 +101,6 @@
     "onCommand:agentResume.newCodexAppSession",
     "onCommand:agentResume.favoriteProject",
     "onCommand:agentResume.unfavoriteProject",
-    "onCommand:agentResume.configureProjectMenu",
-    "onCommand:agentResume.newSessionFromEditor",
-    "onCommand:agentResume.newChatSession",
-    "onCommand:agentResume.openChatSession",
-    "onCommand:agentResume.openAcpChat",
-    "onCommand:agentResume.newAcpChat",
     "onCommand:agentResume.refreshAcpChats",
     "onCommand:agentResume.renameAcpChat",
     "onCommand:agentResume.openAcpSettings",
@@ -114,7 +108,9 @@
     "onCommand:agentResume.checkPlugins",
     "onCommand:agentResume.showWhatsNew",
     "onCommand:agentResume.configureMcp",
-    "onCommand:agentResume.autoRenameSession"
+    "onCommand:agentResume.autoRenameSession",
+    "onCommand:agentResume.quickSwitchSession",
+    "onCommand:agentResume.resumeRecentSession"
   ],
   "main": "./out/extension.js",
   "scripts": {
@@ -743,11 +739,68 @@
           "maximum": 1440,
           "description": "Minutes a session must stay inactive before background auto-rename generates its title. Only sessions inactive for less than 24 hours are renamed."
         },
-        "agentResume.projectMenu.mainActions": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "enum": [
+        "agentResume.projectMenu.actions": {
+          "type": "object",
+          "properties": {
+            "order": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "openFolder",
+                  "openTerminal",
+                  "favorite",
+                  "setProjectAlias",
+                  "openProject",
+                  "openInGhostty",
+                  "newChatSession",
+                  "newCodexSession",
+                  "newClaudeSession",
+                  "newAgySession",
+                  "newGrokSession",
+                  "newOpenCodeSession",
+                  "newPiSession",
+                  "newPrimeSession",
+                  "newOmpSession",
+                  "newAlmaSession",
+                  "newCodexAppSession",
+                  "openProjectNote",
+                  "deleteProjectNote",
+                  "archiveProject"
+                ]
+              }
+            },
+            "mainActions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "openFolder",
+                  "openTerminal",
+                  "favorite",
+                  "setProjectAlias",
+                  "openProject",
+                  "openInGhostty",
+                  "newChatSession",
+                  "newCodexSession",
+                  "newClaudeSession",
+                  "newAgySession",
+                  "newGrokSession",
+                  "newOpenCodeSession",
+                  "newPiSession",
+                  "newPrimeSession",
+                  "newOmpSession",
+                  "newAlmaSession",
+                  "newCodexAppSession",
+                  "openProjectNote",
+                  "deleteProjectNote",
+                  "archiveProject"
+                ]
+              }
+            }
+          },
+          "default": {
+            "order": [
               "openFolder",
               "openTerminal",
               "favorite",
@@ -768,70 +821,60 @@
               "openProjectNote",
               "deleteProjectNote",
               "archiveProject"
-            ]
-          },
-          "default": [
-            "openFolder",
-            "openTerminal",
-            "newCodexSession",
-            "newClaudeSession"
-          ],
-          "description": "Project context menu items shown outside Show More and as hover actions on project rows. Array order is the preferred sequence."
-        },
-        "agentResume.projectMenu.itemOrder": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "enum": [
+            ],
+            "mainActions": [
               "openFolder",
               "openTerminal",
-              "favorite",
-              "setProjectAlias",
-              "openProject",
-              "openInGhostty",
               "newCodexSession",
-              "newClaudeSession",
-              "newAgySession",
-              "newGrokSession",
-              "newOpenCodeSession",
-              "newPiSession",
-              "newPrimeSession",
-              "newOmpSession",
-              "newAlmaSession",
-              "newCodexAppSession",
-              "openProjectNote",
-              "deleteProjectNote",
-              "archiveProject"
+              "newClaudeSession"
             ]
           },
-          "default": [
-            "openFolder",
-            "openTerminal",
-            "favorite",
-            "setProjectAlias",
-            "openProject",
-            "openInGhostty",
-            "newCodexSession",
-            "newClaudeSession",
-            "newAgySession",
-            "newGrokSession",
-            "newOpenCodeSession",
-            "newPiSession",
-            "newPrimeSession",
-            "newOmpSession",
-            "newAlmaSession",
-            "newCodexAppSession",
-            "openProjectNote",
-            "deleteProjectNote",
-            "archiveProject"
-          ],
-          "description": "Preferred display order for all configurable project context menu actions."
+          "description": "Project context menu actions. order is the full display order; mainActions are shown outside Show More and as hover actions."
         },
-        "agentResume.sessionMenu.mainActions": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "enum": [
+        "agentResume.sessionMenu.actions": {
+          "type": "object",
+          "properties": {
+            "order": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "copyResumeCommand",
+                  "openProject",
+                  "openInGhostty",
+                  "previewSession",
+                  "renameSession",
+                  "archiveSession",
+                  "autoRenameSession",
+                  "setGtdStatus",
+                  "collapseParentProject",
+                  "openSessionNote",
+                  "deleteSessionNote"
+                ]
+              }
+            },
+            "mainActions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "copyResumeCommand",
+                  "openProject",
+                  "openInGhostty",
+                  "previewSession",
+                  "renameSession",
+                  "archiveSession",
+                  "autoRenameSession",
+                  "setGtdStatus",
+                  "collapseParentProject",
+                  "openSessionNote",
+                  "deleteSessionNote"
+                ]
+              }
+            }
+          },
+          "default": {
+            "order": [
               "copyResumeCommand",
               "openProject",
               "openInGhostty",
@@ -843,48 +886,15 @@
               "collapseParentProject",
               "openSessionNote",
               "deleteSessionNote"
-            ]
-          },
-          "default": [
-            "copyResumeCommand",
-            "openProject",
-            "previewSession",
-            "renameSession"
-          ],
-          "description": "Session context menu items shown outside Show More. Array order is the preferred sequence. Open Folder is always visible."
-        },
-        "agentResume.sessionMenu.itemOrder": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "enum": [
+            ],
+            "mainActions": [
               "copyResumeCommand",
               "openProject",
-              "openInGhostty",
               "previewSession",
-              "renameSession",
-              "archiveSession",
-              "autoRenameSession",
-              "setGtdStatus",
-              "collapseParentProject",
-              "openSessionNote",
-              "deleteSessionNote"
+              "renameSession"
             ]
           },
-          "default": [
-            "copyResumeCommand",
-            "openProject",
-            "openInGhostty",
-            "previewSession",
-            "renameSession",
-            "archiveSession",
-            "autoRenameSession",
-            "setGtdStatus",
-            "collapseParentProject",
-            "openSessionNote",
-            "deleteSessionNote"
-          ],
-          "description": "Preferred display order for all configurable session context menu actions."
+          "description": "Session context menu actions. order is the full display order; mainActions are shown outside Show More. Open Folder is always visible."
         },
         "agentResume.handoff.attachRecentVerbatim": {
           "type": "number",
@@ -950,6 +960,31 @@
         "icon": "$(search)"
       },
       {
+        "command": "agentResume.quickSwitchSession",
+        "title": "Quick Switch Session",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.resumeRecentSession",
+        "title": "Resume Recent Session in Current Workspace",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.quickSwitchPreviewSession",
+        "title": "Preview Session (Quick Switch)",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.quickSwitchResumeWithTarget",
+        "title": "Resume With Target (Quick Switch)",
+        "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.quickSwitchToggleScope",
+        "title": "Toggle Quick Switch Scope",
+        "category": "Agent Resume"
+      },
+      {
         "command": "agentResume.openReport",
         "title": "Reports",
         "category": "Agent Resume",
@@ -966,31 +1001,6 @@
         "title": "New Session",
         "category": "Agent Resume",
         "icon": "$(plus)"
-      },
-      {
-        "command": "agentResume.newSessionFromEditor",
-        "title": "New Session",
-        "category": "Agent Resume",
-        "icon": {
-          "light": "resources/icon.png",
-          "dark": "resources/icon.png"
-        }
-      },
-      {
-        "command": "agentResume.newAcpChat",
-        "title": "New ACP Chat",
-        "category": "Agent Resume",
-        "icon": "$(add)"
-      },
-      {
-        "command": "agentResume.openChatSession",
-        "title": "Open ACP Chat Session",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.openAcpChat",
-        "title": "Open ACP Chat",
-        "category": "Agent Resume"
       },
       {
         "command": "agentResume.refreshAcpChats",
@@ -1296,11 +1306,6 @@
         "category": "Agent Resume"
       },
       {
-        "command": "agentResume.configureSessionMenu",
-        "title": "Customize Session Menu",
-        "category": "Agent Resume"
-      },
-      {
         "command": "agentResume.openInHerdr",
         "title": "Resume in Herdr",
         "category": "Agent Resume"
@@ -1363,16 +1368,6 @@
       {
         "command": "agentResume.setProjectAlias",
         "title": "Set Project Alias…",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.configureProjectMenu",
-        "title": "Customize Project Menu",
-        "category": "Agent Resume"
-      },
-      {
-        "command": "agentResume.newChatSession",
-        "title": "New Chat Session",
         "category": "Agent Resume"
       },
       {
@@ -1467,7 +1462,7 @@
     "menus": {
       "editor/title": [
         {
-          "command": "agentResume.newSessionFromEditor",
+          "command": "agentResume.newSession",
           "group": "navigation"
         }
       ],
@@ -1571,18 +1566,6 @@
           "when": "false"
         },
         {
-          "command": "agentResume.configureProjectMenu",
-          "when": "false"
-        },
-        {
-          "command": "agentResume.newChatSession",
-          "when": "false"
-        },
-        {
-          "command": "agentResume.openChatSession",
-          "when": "false"
-        },
-        {
           "command": "agentResume.renameSession",
           "when": "false"
         },
@@ -1601,8 +1584,98 @@
         {
           "command": "agentResume.autoRenameSession",
           "when": "false"
+        },
+        {
+          "command": "agentResume.newOmpSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.newAlmaSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.sortProjectSessionsUpdatedDesc",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.sortProjectSessionsUpdatedAsc",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.sortProjectSessionsTitleAsc",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.sortProjectSessionsTitleDesc",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.quickSwitchPreviewSession",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.quickSwitchResumeWithTarget",
+          "when": "false"
+        },
+        {
+          "command": "agentResume.quickSwitchToggleScope",
+          "when": "false"
         }
       ]
-    }
+    },
+    "keybindings": [
+      {
+        "command": "agentResume.quickSwitchSession",
+        "key": "ctrl+alt+r",
+        "mac": "cmd+alt+r"
+      },
+      {
+        "command": "agentResume.resumeRecentSession",
+        "key": "ctrl+alt+shift+r",
+        "mac": "cmd+alt+shift+r"
+      },
+      {
+        "command": "agentResume.newSession",
+        "key": "ctrl+alt+n",
+        "mac": "cmd+alt+n"
+      },
+      {
+        "command": "agentResume.search",
+        "key": "ctrl+alt+shift+a",
+        "mac": "cmd+alt+shift+a"
+      },
+      {
+        "command": "agentResume.sendSelectionToSession",
+        "key": "ctrl+alt+l",
+        "mac": "cmd+alt+l",
+        "when": "editorHasSelection"
+      },
+      {
+        "command": "agentResume.toggleCurrentProjectFilter",
+        "key": "ctrl+alt+.",
+        "mac": "cmd+alt+."
+      },
+      {
+        "command": "agentResume.quickSwitchPreviewSession",
+        "key": "alt+enter",
+        "when": "agentResume.quickSwitchActive"
+      },
+      {
+        "command": "agentResume.quickSwitchResumeWithTarget",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "agentResume.quickSwitchActive"
+      },
+      {
+        "command": "agentResume.quickSwitchToggleScope",
+        "key": "alt+left",
+        "when": "agentResume.quickSwitchActive"
+      },
+      {
+        "command": "agentResume.quickSwitchToggleScope",
+        "key": "alt+right",
+        "when": "agentResume.quickSwitchActive"
+      }
+    ]
   }
 }

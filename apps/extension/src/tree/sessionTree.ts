@@ -890,6 +890,10 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     this.sessionsCache = undefined;
   }
 
+  getRuntimeStatus(session: AgentSession): SessionRuntimeStatus | undefined {
+    return this.runtimeStatusResolver(session);
+  }
+
   updateSessionSummary(session: AgentSession, summary: string): void {
     this.invalidateSessionsCache();
     const trimmed = summary.trim();
@@ -1218,7 +1222,7 @@ export function buildSessionTreeItem(session: AgentSession, options: SessionTree
     ? `agentResume.session.archived.${session.provider}`
     : `agentResume.session.${session.provider}`;
   item.command = {
-    command: session.provider === "chat" ? "agentResume.openChatSession" : "agentResume.openSession",
+    command: "agentResume.openSession",
     title: session.provider === "chat" ? t("tree.commandOpenAcpChat") : t("tree.commandResumeSession"),
     arguments: [{ kind: "session", session } satisfies SessionNode]
   };

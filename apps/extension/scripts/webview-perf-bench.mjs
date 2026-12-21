@@ -750,8 +750,8 @@ function runSidebarBench() {
     resumeSession: "Resume Session"
   };
   const menuConfig = {
-    session: { mainActions: ["renameSession"], itemOrder: [], labels: {} },
-    project: { mainActions: [], itemOrder: [], labels: {} },
+    session: { actions: { order: [], mainActions: ["renameSession"] }, labels: {} },
+    project: { actions: { order: [], mainActions: [] }, labels: {} },
     handoffCliTargets: [],
     handoffAcpTargets: [],
     sortModes: []

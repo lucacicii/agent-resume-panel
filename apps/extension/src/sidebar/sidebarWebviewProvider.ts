@@ -30,14 +30,12 @@ import { buildWebviewAgentIconMap } from "../icons/agentIcons";
 import { extensionAgentHooks } from "../providers/extensionHooks";
 import {
   getProjectMenuActionLabels,
-  loadItemOrder,
-  loadMainActions,
+  loadProjectMenuSettings,
   ProjectMenuAction
 } from "../menu/projectContextMenu";
 import {
   getSessionMenuActionLabels,
-  loadMainSessionActions,
-  loadSessionItemOrder,
+  loadSessionMenuSettings,
   SessionMenuAction
 } from "../menu/sessionContextMenu";
 import { getMcpStatusSummary } from "../mcp/configureMcpCommand";
@@ -83,6 +81,9 @@ function buildWebviewProviderMeta() {
     if (newSessionActionId) {
       actionToProvider[newSessionActionId] = id;
     }
+    if (id === "codex") {
+      actionToProvider.newCodexAppSession = id;
+    }
     if (acp) {
       acpProviders.push(id);
     }
@@ -108,6 +109,7 @@ export interface SidebarDeps {
   onOpenSettingsToProjectMenu: () => Promise<void>;
   onOpenSettingsToSessionMenu: () => Promise<void>;
   onOpenSettingsToMcp: () => Promise<void>;
+  onNewAcpChat: () => Promise<void>;
 }
 
 interface SidebarSessionDto {
@@ -1255,7 +1257,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         await vscode.commands.executeCommand("agentResume.newSession");
         return;
       case "newAcpChat":
-        await vscode.commands.executeCommand("agentResume.newAcpChat");
+        await this.deps.onNewAcpChat();
         return;
       case "search":
         await vscode.commands.executeCommand("agentResume.search");
@@ -1350,7 +1352,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     }
 
     const commandMap: Record<string, string> = {
-      openSession: session.provider === "chat" ? "agentResume.openChatSession" : "agentResume.openSession",
+      openSession: "agentResume.openSession",
       copyResumeCommand: "agentResume.copyResumeCommand",
       openFolder: "agentResume.openFolder",
       openProject: "agentResume.openProject",
@@ -1404,7 +1406,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
 
     if (action === "newChatSession") {
       await vscode.commands.executeCommand(
-        "agentResume.newChatSession",
+        "agentResume.newSession",
         projectNode,
         typeof message.acpProvider === "string" ? message.acpProvider : undefined
       );
@@ -1427,7 +1429,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       openTerminal: "agentResume.openProjectTerminal",
       openProject: "agentResume.openProject",
       openInGhostty: "agentResume.openInGhostty",
-      newChatSession: "agentResume.newChatSession",
+      newChatSession: "agentResume.newSession",
       newCodexAppSession: "agentResume.newCodexAppSession",
       openProjectNote: "agentResume.openProjectNote",
       newProjectNote: "agentResume.newProjectNote",
@@ -2015,15 +2017,15 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
 
   private buildMenuConfig() {
     const config = vscode.workspace.getConfiguration("agentResume");
+    const projectSettings = loadProjectMenuSettings(config);
+    const sessionSettings = loadSessionMenuSettings(config);
     return {
       project: {
-        mainActions: loadMainActions(config),
-        itemOrder: loadItemOrder(config),
+        actions: projectSettings,
         labels: getProjectMenuActionLabels()
       },
       session: {
-        mainActions: loadMainSessionActions(config),
-        itemOrder: loadSessionItemOrder(config),
+        actions: sessionSettings,
         labels: getSessionMenuActionLabels()
       },
       handoffCliTargets: getCliHandoffTargets().map((provider) => ({

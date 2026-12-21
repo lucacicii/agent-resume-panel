@@ -903,8 +903,7 @@
   const ACP_UNSUPPORTED_SESSION_ACTIONS = new Set([
     "copyResumeCommand",
     "openProject",
-    "openInGhostty",
-    "previewSession"
+    "openInGhostty"
   ]);
 
   function isSessionActionSupported(session, action) {
@@ -966,6 +965,9 @@
       };
     }
     if (kindFilter === "acp" && isProjectNewSessionAction(action)) {
+      if (action === "newCodexAppSession") {
+        return null;
+      }
       const acpProvider = acpProviderForProjectAction(action);
       if (!acpProvider) {
         return null;
@@ -999,11 +1001,20 @@
     };
   }
 
+  function menuActionsOf(cfg) {
+    const actions = cfg && cfg.actions && typeof cfg.actions === "object" ? cfg.actions : {};
+    return {
+      order: actions.order || [],
+      mainActions: actions.mainActions || []
+    };
+  }
+
   function buildSessionMenuItems(session) {
     const cfg = appState.menuConfig.session || {};
     const labels = cfg.labels || {};
     const caps = appState.capabilities || {};
-    const mainSet = new Set(cfg.mainActions || []);
+    const menuActions = menuActionsOf(cfg);
+    const mainSet = new Set(menuActions.mainActions);
     const items = [];
 
     items.push({
@@ -1032,7 +1043,7 @@
         })
     });
 
-    const ordered = cfg.itemOrder || [];
+    const ordered = menuActions.order;
     const mainItems = [];
     const moreItems = [];
     for (const action of ordered) {
@@ -1206,7 +1217,8 @@
   function buildProjectMenuItems(project) {
     const cfg = appState.menuConfig.project || {};
     const labels = cfg.labels || {};
-    const mainSet = new Set(cfg.mainActions || []);
+    const menuActions = menuActionsOf(cfg);
+    const mainSet = new Set(menuActions.mainActions);
     const items = [];
 
     if (project.archived) {
@@ -1253,7 +1265,7 @@
       const mainProjectItems = [];
       const moreProjectItems = [];
 
-      for (const action of cfg.itemOrder || []) {
+      for (const action of menuActions.order) {
         const entry = makeProjectActionMenuItem(project, action, labels, kindFilter);
         if (!entry) {
           continue;
@@ -1477,7 +1489,7 @@
 
     const actionsWrap = document.createElement("div");
     actionsWrap.className = "row-actions";
-    const sessionMainActions = appState.menuConfig.session.mainActions || [];
+    const sessionMainActions = menuActionsOf(appState.menuConfig.session).mainActions;
     const sessionLabels = appState.menuConfig.session.labels || {};
     for (const action of sessionMainActions) {
       if (!isSessionActionSupported(session, action)) {
@@ -1607,7 +1619,7 @@
 
     const actionsWrap = document.createElement("div");
     actionsWrap.className = "row-actions";
-    const projectMainActions = appState.menuConfig.project.mainActions || [];
+    const projectMainActions = menuActionsOf(appState.menuConfig.project).mainActions;
     const projectLabels = appState.menuConfig.project.labels || {};
     if (project.archived) {
       actionsWrap.appendChild(

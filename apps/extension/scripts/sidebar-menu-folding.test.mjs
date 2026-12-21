@@ -362,6 +362,10 @@ function makeState({
         newAlmaSession: "alma"
       },
       acpProviders: ["codex", "claude", "agy", "grok", "opencode", "pi", "prime", "omp"],
+      sessionActionsByProvider: {
+        codex: ["openInCodexApp", "openInCodexIdePanel"],
+        claude: ["openInClaudeCodePanel"]
+      },
       displayNames: {
         codex: "Codex",
         claude: "Claude",
@@ -379,13 +383,11 @@ function makeState({
     mcpPromo: { visible: false },
     menuConfig: {
       session: {
-        mainActions: sessionMainActions,
-        itemOrder: SESSION_ITEM_ORDER,
+        actions: { order: SESSION_ITEM_ORDER, mainActions: sessionMainActions },
         labels: SESSION_LABELS
       },
       project: {
-        mainActions: projectMainActions,
-        itemOrder: PROJECT_ITEM_ORDER,
+        actions: { order: PROJECT_ITEM_ORDER, mainActions: projectMainActions },
         labels: PROJECT_LABELS
       },
       handoffCliTargets: [
@@ -828,8 +830,8 @@ function menuButtonLabels(menuEl) {
   const hoverTitles = acpRow.querySelectorAll(".row-action-btn").map((btn) => btn.dataset.tooltip);
   assert.deepEqual(
     hoverTitles,
-    ["Rename ACP Chat", "More actions"],
-    "ACP row hover actions should omit CLI-only actions like Copy Resume Command and Preview"
+    ["Preview Session", "Rename ACP Chat", "More actions"],
+    "ACP row hover actions should omit CLI-only actions like Copy Resume Command"
   );
 
   acpRow.dispatchEvent("contextmenu");
@@ -839,6 +841,7 @@ function menuButtonLabels(menuEl) {
     [
       "Open ACP Chat",
       "Open Folder",
+      "Preview Session",
       "Rename ACP Chat",
       "Hand Off to Another Agent",
       "Show More",
@@ -867,7 +870,7 @@ function menuButtonLabels(menuEl) {
   );
 
   // When customized onto mainActions, Auto Rename and Set GTD Status appear on ACP row hover
-  state.menuConfig.session.mainActions = ["renameSession", "autoRenameSession", "setGtdStatus"];
+  state.menuConfig.session.actions.mainActions = ["renameSession", "autoRenameSession", "setGtdStatus"];
   h.sendState(state);
   const customAcpRow = h.elements.get("tree-root").querySelectorAll(".session-row")[0];
   assert.deepEqual(
