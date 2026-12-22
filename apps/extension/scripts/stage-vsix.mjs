@@ -103,6 +103,7 @@ function buildStagingPackageJson(extensionPkg) {
     bugs: extensionPkg.bugs,
     author: extensionPkg.author,
     license: extensionPkg.license,
+    sponsor: extensionPkg.sponsor,
     packageManager: "pnpm@11.13.1",
     dependencies: deps
   };

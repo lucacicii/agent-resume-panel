@@ -80,6 +80,9 @@ try {
   assert.ok(licensePath, "VSIX must contain LICENSE or LICENSE.txt for extension details tabs");
   assert.ok(fs.statSync(licensePath).size > 0, "VSIX license file must not be empty");
 
+  const stagedPkg = JSON.parse(fs.readFileSync(path.join(extRoot, "package.json"), "utf8"));
+  assert.deepEqual(stagedPkg.sponsor, pkg.sponsor, "VSIX must preserve sponsor metadata");
+
   let nodeModulesCount = 0;
   const nmRoot = path.join(extRoot, "node_modules");
   assert.ok(fs.existsSync(nmRoot), "VSIX must contain node_modules/");

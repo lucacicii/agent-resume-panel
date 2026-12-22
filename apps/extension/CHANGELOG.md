@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 修复
+
+- **修复扩展打包时丢失 `sponsor` 元数据的问题**：重新保留 Ko-fi 赞助入口，VS Code Marketplace 与 Open VSX 扩展页恢复显示 Sponsor。
+
 ### [2.46.1]
 
 #### 变更
@@ -1102,6 +1106,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Fixed
+
+- **Preserve the `sponsor` manifest field when packaging the extension**, restoring the Ko-fi sponsor link on the VS Code Marketplace and Open VSX pages.
 
 ### [2.46.1]
 
