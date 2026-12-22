@@ -97,6 +97,7 @@
   const linkDocumentationBtn = document.getElementById("settings-link-documentation");
   const linkReportIssueBtn = document.getElementById("settings-link-report-issue");
   const linkOpenVscodeSettingsBtn = document.getElementById("settings-link-open-vscode-settings");
+  const linkSupportBtn = document.getElementById("settings-link-support");
 
   saveBtn.addEventListener("click", () => {
     saveBtn.disabled = true;
@@ -155,6 +156,10 @@
 
   linkOpenVscodeSettingsBtn?.addEventListener("click", () => {
     vscode.postMessage({ type: "openVscodeSettings" });
+  });
+
+  linkSupportBtn?.addEventListener("click", () => {
+    vscode.postMessage({ type: "openSupport" });
   });
 
   configureMcpBtn?.addEventListener("click", () => {
@@ -1655,6 +1660,9 @@
     }
     if (linkOpenVscodeSettingsBtn) {
       linkOpenVscodeSettingsBtn.textContent = uiStrings.linkOpenVscodeSettings || "Open in VS Code Settings";
+    }
+    if (linkSupportBtn) {
+      linkSupportBtn.textContent = uiStrings.linkSupport || "Support the Author";
     }
   }
 

@@ -89,6 +89,7 @@ export function getSettingsUiStrings(): Record<string, string> {
     linkDocumentation: t("webview.settings.linkDocumentation"),
     linkReportIssue: t("webview.settings.linkReportIssue"),
     linkOpenVscodeSettings: t("webview.settings.linkOpenVscodeSettings"),
+    linkSupport: t("webview.settings.linkSupport"),
     footerHint: t("webview.settings.footerHint")
   };
 }
@@ -371,6 +372,8 @@ export function getSidebarPanelUiStrings(): Record<string, string> {
     mcpPromoDismiss: t("webview.sidebar.mcpPromoDismiss"),
     whatsNewTitle: t("webview.sidebar.whatsNewTitle"),
     whatsNewDismiss: t("webview.sidebar.whatsNewDismiss"),
+    whatsNewSupport: t("webview.sidebar.whatsNewSupport"),
+    support: t("webview.sidebar.support"),
     helpSectionRecent: t("webview.sidebar.helpSectionRecent"),
     helpSectionFavorites: t("webview.sidebar.helpSectionFavorites"),
     helpSectionProjects: t("webview.sidebar.helpSectionProjects"),

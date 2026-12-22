@@ -33,6 +33,7 @@ import { renameSession } from "./history/rename";
 import { loadRenameHomes } from "./history/rename/homes";
 import { basenameOrPath, compactPath } from "./history/pathUtils";
 import { t } from "./i18n";
+import { openSupportPanel } from "./support/supportPanel";
 import { deliverNoteToSession } from "./notes/noteDelivery";
 import {
   buildTerminalSelectionText,
@@ -1073,6 +1074,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
       setProjectSortMode(context, tree, node, "titleDesc")
     ),
     vscode.commands.registerCommand("agentResume.openSettings", () => openSettingsPanel(context)),
+    vscode.commands.registerCommand("agentResume.support", () => openSupportPanel(context)),
     vscode.commands.registerCommand("agentResume.checkPlugins", () =>
       checkPluginsCommand(() => openSettingsPanelToPlugins(context))
     ),

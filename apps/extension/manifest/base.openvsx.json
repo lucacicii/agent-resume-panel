@@ -8,6 +8,9 @@
   "private": true,
   "author": "lucacicii",
   "license": "AGPL-3.0-only",
+  "sponsor": {
+    "url": "https://ko-fi.com/lucacicii"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/lucacicii/agent-resume-panel.git"
@@ -1053,6 +1056,12 @@
         "title": "ACP Chat Settings",
         "category": "Agent Resume",
         "icon": "$(settings-gear)"
+      },
+      {
+        "command": "agentResume.support",
+        "title": "Support the Author",
+        "category": "Agent Resume",
+        "icon": "$(heart)"
       },
       {
         "command": "agentResume.openSettings",

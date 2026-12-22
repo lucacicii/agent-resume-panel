@@ -1277,6 +1277,9 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       case "openSettings":
         await vscode.commands.executeCommand("agentResume.openSettings");
         return;
+      case "openSupport":
+        await vscode.commands.executeCommand("agentResume.support");
+        return;
       case "openAcpSettings":
         await vscode.commands.executeCommand("agentResume.openAcpSettings");
         return;

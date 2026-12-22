@@ -171,6 +171,12 @@ pnpm run watch         # Watch mode for extension dev
 pnpm run install:local # Build VSIX & install to local VSCodium
 ```
 
+### Support
+
+If **Agent Resume Panel** saves you time, consider buying me a beer:
+
+- [Ko-fi](https://ko-fi.com/lucacicii)
+
 ---
 
 ## 简体中文
@@ -326,6 +332,12 @@ pnpm run compile       # 构建 core 并编译 Extension TypeScript
 pnpm run watch         # 开发监听模式
 pnpm run install:local # 构建 VSIX 并安装至本机 VSCodium
 ```
+
+### 支持作者
+
+如果 **Agent Resume Panel** 对你有帮助，欢迎请作者喝杯冰啤酒 🍺
+
+<img src="https://raw.githubusercontent.com/lucacicii/agent-resume-panel/develop/docs/assets/wechat-tip.jpg" alt="微信赞赏码" width="260">
 
 ---
 

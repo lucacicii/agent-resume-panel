@@ -102,6 +102,12 @@ Pair **Agent Resume Panel** with **[Herdr Core Bridge](https://github.com/lucaci
 
 Do not paste API keys, full transcripts, or sensitive paths in issues.
 
+### Support
+
+If **Agent Resume Panel** saves you time, consider buying me a beer:
+
+- [Ko-fi](https://ko-fi.com/lucacicii)
+
 ---
 
 ## 简体中文
@@ -184,3 +190,9 @@ Do not paste API keys, full transcripts, or sensitive paths in issues.
 | 问题反馈 | [Issues](https://github.com/lucacicii/agent-resume-panel/issues) |
 
 请勿粘贴 API Key、完整对话内容或敏感路径。
+
+### 支持作者
+
+如果 **Agent Resume Panel** 对你有帮助，欢迎请作者喝杯冰啤酒 🍺
+
+<img src="https://raw.githubusercontent.com/lucacicii/agent-resume-panel/develop/docs/assets/wechat-tip.jpg" alt="微信赞赏码" width="260">

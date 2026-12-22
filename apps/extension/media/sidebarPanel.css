@@ -98,6 +98,14 @@ body {
   min-width: 0;
 }
 
+.toolbar-divider {
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--vscode-menu-separatorBackground, var(--vscode-panel-border, rgba(128, 128, 128, 0.25)));
+  flex: 0 0 auto;
+}
+
 .session-kind-bar {
   display: flex;
   align-items: center;
@@ -176,6 +184,18 @@ body {
   width: 14px;
   height: 14px;
   display: block;
+}
+
+.icon-heart path {
+  fill: var(--vscode-charts-red, #e5484d);
+  stroke: var(--vscode-charts-red, #e5484d);
+  stroke-width: 0.6;
+}
+
+body.vscode-high-contrast .icon-heart path,
+body.vscode-high-contrast-light .icon-heart path {
+  fill: currentColor;
+  stroke: currentColor;
 }
 
 .filter-banner {
@@ -1141,9 +1161,33 @@ body.vscode-high-contrast-light .provider-icon-dark {
 
 .whats-new-footer {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 8px;
   padding: 8px 12px 10px;
   border-top: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25));
+}
+
+.whats-new-support-btn {
+  margin-right: auto;
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--vscode-textLink-foreground);
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.whats-new-support-btn:hover {
+  color: var(--vscode-textLink-activeForeground);
+  text-decoration: underline;
+}
+
+.whats-new-support-btn:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
 }
 
 .whats-new-dismiss-btn {

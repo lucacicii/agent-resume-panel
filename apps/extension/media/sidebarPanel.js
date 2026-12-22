@@ -17,6 +17,7 @@
   const whatsNewCloseEl = document.getElementById("whats-new-close");
   const whatsNewBodyEl = document.getElementById("whats-new-body");
   const whatsNewDismissEl = document.getElementById("whats-new-dismiss");
+  const whatsNewSupportEl = document.getElementById("whats-new-support");
 
   /** @type {Record<string, string>} */
   let uiStrings = {};
@@ -337,6 +338,7 @@
       starOutline: '<path d="M8 2.2l1.8 3.6 4 .6-2.9 2.8.7 4-3.6-1.9-3.6 1.9.7-4-2.9-2.8 4-.6z" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linejoin="round"/>',
       clock: '<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M8 5v3.2l2.2 1.3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>',
       more: '<circle cx="3.5" cy="8" r="1.2" fill="currentColor"/><circle cx="8" cy="8" r="1.2" fill="currentColor"/><circle cx="12.5" cy="8" r="1.2" fill="currentColor"/>',
+      heart: '<path d="M8 13.2S2.5 9.9 2.5 5.9A2.75 2.75 0 0 1 8 4.25a2.75 2.75 0 0 1 5.5 1.65C13.5 9.9 8 13.2 8 13.2z"/>',
       play: '<path d="M4.5 3.5l8 4.5-8 4.5z" fill="currentColor"/>',
       copy: '<rect x="5" y="5" width="8" height="8" rx="1.2" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M3.5 10.5H3A1 1 0 0 1 2 9.5V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v.5" stroke="currentColor" stroke-width="1.2" fill="none"/>',
       eye: '<path d="M1.8 8s2.3-4 6.2-4 6.2 4 6.2 4-2.3 4-6.2 4-6.2-4-6.2-4z" stroke="currentColor" stroke-width="1.25" fill="none"/><circle cx="8" cy="8" r="1.7" stroke="currentColor" stroke-width="1.25" fill="none"/>',
@@ -365,6 +367,9 @@
     svg.setAttribute("viewBox", "0 0 16 16");
     svg.setAttribute("aria-hidden", "true");
     svg.innerHTML = paths[name] || paths.more;
+    if (name === "heart") {
+      svg.classList.add("icon-heart");
+    }
     return svg;
   }
 
@@ -724,6 +729,18 @@
     });
   }
 
+  function appendSupportAction(container) {
+    const divider = document.createElement("span");
+    divider.className = "toolbar-divider";
+    divider.setAttribute("aria-hidden", "true");
+    container.appendChild(divider);
+    container.appendChild(
+      createIconBtn("heart", uiStrings.support || "Support the Author", () => {
+        vscode.postMessage({ type: "toolbarAction", action: "openSupport" });
+      })
+    );
+  }
+
   function renderToolbar() {
     toolbarEl.innerHTML = "";
     const leftGroup = document.createElement("div");
@@ -771,6 +788,7 @@
           vscode.postMessage({ type: "toolbarAction", action: "openSettings" });
         })
       );
+      appendSupportAction(rightGroup);
     } else if (tab === "gtd") {
       rightGroup.appendChild(createCollapseAllBtn());
       rightGroup.appendChild(
@@ -786,6 +804,7 @@
       if (uiStrings.helpGtd) {
         rightGroup.appendChild(createHelpBtn(uiStrings.helpGtd, "icon-btn"));
       }
+      appendSupportAction(rightGroup);
     } else if (tab === "notes") {
       const notesFilterText = (appState.notesTab && appState.notesTab.filterText) || "";
       const fBtn = createIconBtn("filter", uiStrings.filterNotes || "Filter Notes", () => {
@@ -833,6 +852,7 @@
           vscode.postMessage({ type: "toolbarAction", action: "openSettings" });
         })
       );
+      appendSupportAction(rightGroup);
     }
 
     toolbarEl.appendChild(leftGroup);
@@ -3310,6 +3330,9 @@
       if (whatsNewDismissEl) {
         whatsNewDismissEl.textContent = uiStrings.whatsNewDismiss || "Got it";
       }
+      if (whatsNewSupportEl) {
+        whatsNewSupportEl.textContent = uiStrings.whatsNewSupport || "Support the Author";
+      }
       if (whatsNewCloseEl) {
         whatsNewCloseEl.setAttribute("aria-label", uiStrings.whatsNewDismiss || "Got it");
       }
@@ -3523,6 +3546,11 @@
   }
   if (whatsNewDismissEl) {
     whatsNewDismissEl.addEventListener("click", dismissWhatsNew);
+  }
+  if (whatsNewSupportEl) {
+    whatsNewSupportEl.addEventListener("click", () => {
+      vscode.postMessage({ type: "toolbarAction", action: "openSupport" });
+    });
   }
   document.addEventListener("click", (e) => {
     if (!contextMenuEl.contains(e.target) && !contextSubmenuEl.contains(e.target)) {
