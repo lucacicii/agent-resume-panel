@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.46.2]
+
 #### 修复
 
 - **修复扩展打包时丢失 `sponsor` 元数据的问题**：重新保留 Ko-fi 赞助入口，VS Code Marketplace 与 Open VSX 扩展页恢复显示 Sponsor。
@@ -1106,6 +1108,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.46.2]
 
 #### Fixed
 
