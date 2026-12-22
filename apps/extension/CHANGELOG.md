@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.46.1]
+
 #### 变更
 
 - **收藏项目不再显示子目录**：Favorites 区只列出显式收藏的项目并始终平铺，收藏父目录后不再扫描、监听或列出子目录；同时收藏父目录和子目录时，两者各占一行顶层条目。
@@ -1100,6 +1102,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.46.1]
 
 #### Changed
 
