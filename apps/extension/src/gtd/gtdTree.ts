@@ -3,7 +3,7 @@ import { GtdStatus, GTD_STATUSES } from "../catalog/gtd";
 import { queryGtdCountsFromCatalog, queryGtdSessionsPage } from "../catalog/query";
 import { AgentSession } from "../history";
 import { t } from "../i18n";
-import { LlmOutputLanguage } from "../llm/languages";
+import type { LlmOutputLanguage } from "@agent-resume/core/extension";
 import { NoteRecord, NotesStore } from "../notes/notesStore";
 import { buildSessionTreeItem, SessionTreeItemOptions } from "../tree/sessionTree";
 import { matchesProjectScope, noteMatchesProjectScope, ProjectFilterScope } from "../filter/projectFilter";

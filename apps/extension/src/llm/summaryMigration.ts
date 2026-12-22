@@ -3,7 +3,7 @@ import { loadCatalogSettings } from "../catalog/config";
 import { ensureCatalogSchema } from "../catalog/db";
 import { setSessionSummaryInCatalog } from "../catalog/mutations";
 import { AgentProvider } from "../history";
-import { LlmOutputLanguage, normalizeOutputLanguage } from "./languages";
+import { normalizeOutputLanguage, type LlmOutputLanguage } from "@agent-resume/core/extension";
 
 const MIGRATION_FLAG = "agentResume.sessionSummaryMigratedToCatalog";
 const LEGACY_CACHE_PREFIX = "agentResume.sessionSummary.";

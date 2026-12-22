@@ -15,6 +15,7 @@ import {
   type SessionTurn
 } from "../search/extract";
 import { escapeSqlLiteral, runSqliteReadOnlyJson } from "../sqlite";
+import type { LlmOutputLanguage } from "../llm/languages";
 import {
   type AgentProvider,
   type AgentSession,
@@ -361,6 +362,30 @@ export async function getCatalogSessionDetail(
     transcriptKind: row.transcript_kind ?? undefined,
     transcriptRefsRaw: row.transcript_refs ?? undefined
   };
+}
+
+export async function getSessionSummaryFromCatalog(
+  dbPath: string,
+  provider: AgentProvider,
+  sessionId: string,
+  language: LlmOutputLanguage
+): Promise<string | undefined> {
+  const rows = await runSqliteReadOnlyJson<{
+    session_summary?: string | null;
+    session_summary_language?: string | null;
+  }>(
+    dbPath,
+    `SELECT session_summary, session_summary_language
+     FROM sessions
+     WHERE provider = '${escapeSqlLiteral(provider)}'
+       AND agent_session_id = '${escapeSqlLiteral(sessionId)}'
+     LIMIT 1;`
+  );
+  const row = rows[0];
+  if (!row?.session_summary?.trim() || row.session_summary_language !== language) {
+    return undefined;
+  }
+  return row.session_summary.trim();
 }
 
 async function loadSessionTurns(options: {

@@ -1,4 +1,4 @@
-import { PreviewMessage } from "../history/preview/types";
+import { PreviewMessage } from "../transcript/types";
 
 export function formatTranscript(messages: PreviewMessage[]): string {
   const lines: string[] = [];

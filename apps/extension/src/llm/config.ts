@@ -1,50 +1,22 @@
 import * as vscode from "vscode";
 import {
+  buildChatCompletionsUrl,
+  type LlmConfig,
+  type LlmConfigOverrides,
+  normalizeBaseUrl,
   normalizeOutputLanguagePreference,
   OUTPUT_LANGUAGE_AUTO,
   resolveEffectiveOutputLanguage,
   UI_LANGUAGE_AUTO,
-  UI_LANGUAGE_SETTING
+  UI_LANGUAGE_SETTING,
+  type LlmOutputLanguage
 } from "@agent-resume/core/extension";
-import { buildModelsUrl, isLocalLlmEndpoint } from "./models";
-import { LlmOutputLanguage } from "./languages";
-export { buildModelsUrl, isLocalLlmEndpoint };
 import { LLM_API_KEY_SECRET } from "../settings/settingsSchema";
 import {
   loadPanelSettingsFile,
   loadPanelSettingsFileSync,
   readLlmSettingWithPanelFallback
 } from "../settings/panelSettingsFile";
-
-export interface LlmConfig {
-  baseUrl: string;
-  model: string;
-  outputLanguage: LlmOutputLanguage;
-  maxContextChars: number;
-  requestTimeoutMs: number;
-  apiKey: string;
-}
-
-export interface LlmConfigOverrides {
-  baseUrl?: string;
-  model?: string;
-  outputLanguage?: string;
-  apiKey?: string;
-  maxContextChars?: number;
-  requestTimeoutMs?: number;
-}
-
-export function normalizeBaseUrl(baseUrl: string): string {
-  return baseUrl.trim().replace(/\/+$/, "");
-}
-
-export function buildChatCompletionsUrl(baseUrl: string): string {
-  const normalized = normalizeBaseUrl(baseUrl);
-  if (normalized.endsWith("/chat/completions")) {
-    return normalized;
-  }
-  return `${normalized}/chat/completions`;
-}
 
 function readStoredOutputLanguagePreference(panelValue?: string): string {
   try {

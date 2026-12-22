@@ -1,7 +1,10 @@
 import { t } from "../i18n";
-import { LlmConfig } from "../llm/config";
-import { chatCompletion } from "../llm/client";
-import { formatTranscript, truncateTranscript } from "../llm/transcript";
+import {
+  chatCompletion,
+  formatTranscript,
+  truncateTranscript,
+  type LlmConfig
+} from "@agent-resume/core/extension";
 import { buildHandoffSystemPrompt, buildHandoffUserPrompt } from "./prompts";
 import { HandoffBrief, HandoffSessionContext } from "./types";
 

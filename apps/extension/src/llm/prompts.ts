@@ -1,4 +1,4 @@
-import { languagePromptDirective, LlmOutputLanguage } from "./languages";
+import { languagePromptDirective, type LlmOutputLanguage } from "@agent-resume/core/extension";
 
 export function buildSummarizeSystemPrompt(language: LlmOutputLanguage): string {
   return `You summarize coding agent chat sessions for a developer.

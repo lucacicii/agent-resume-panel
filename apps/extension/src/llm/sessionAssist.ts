@@ -1,9 +1,17 @@
 import * as vscode from "vscode";
 import { AgentSession } from "../history";
 import { PreviewMessage } from "../history/preview/types";
-import { chatCompletion } from "./client";
-import { buildChatCompletionsUrl, getLlmConfig, getLlmEndpointConfig, LlmConfig, LlmConfigOverrides } from "./config";
-import { fetchAvailableModels, isLocalLlmEndpoint } from "./models";
+import {
+  buildChatCompletionsUrl,
+  chatCompletion,
+  fetchAvailableModels,
+  formatTranscript,
+  isLocalLlmEndpoint,
+  truncateTranscript,
+  type LlmConfig,
+  type LlmConfigOverrides
+} from "@agent-resume/core/extension";
+import { getLlmConfig, getLlmEndpointConfig } from "./config";
 import {
   buildRenameSystemPrompt,
   buildRenameUserPrompt,
@@ -11,7 +19,6 @@ import {
   buildSummarizeUserPrompt,
   normalizeSuggestedTitle
 } from "./prompts";
-import { formatTranscript, truncateTranscript } from "./transcript";
 
 async function requireLlmConfig(context: vscode.ExtensionContext) {
   const config = await getLlmConfig(context);

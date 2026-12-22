@@ -1,10 +1,9 @@
 import * as vscode from "vscode";
+import { getSessionSummaryFromCatalog, type LlmOutputLanguage } from "@agent-resume/core/extension";
 import { loadCatalogSettings } from "../catalog/config";
 import { ensureCatalogSchema } from "../catalog/db";
 import { setSessionSummaryInCatalog } from "../catalog/mutations";
-import { getSessionSummaryFromCatalog } from "../catalog/query";
 import { AgentSession } from "../history";
-import { LlmOutputLanguage } from "./languages";
 
 export async function getCachedSummary(
   _context: vscode.ExtensionContext,

@@ -16,7 +16,10 @@ import {
   rangeForPeriod,
   reportLevelForPeriod,
   viewMonthKey,
+  normalizeReportFormatConfig,
+  REPORT_FORMAT_TEMPLATES,
   type ReportEntry,
+  type ReportFormatConfig,
   type ReportPeriodType
 } from "@agent-resume/core/extension";
 import { AcpChatManager } from "../acp/acpChatManager";
@@ -32,11 +35,6 @@ import { loadPanelSettingsFile, upsertPanelReportFormat } from "../settings/pane
 import { SessionTreeProvider } from "../tree/sessionTree";
 import { relativeTime } from "../util/relativeTime";
 import { getReportViewerUiStrings } from "../webview/uiStrings";
-import {
-  normalizeReportFormatConfig,
-  REPORT_FORMAT_TEMPLATES,
-  type ReportFormatConfig
-} from "./reportFormat";
 import { generatePeriodReport } from "./reportGenerator";
 
 type Focus = { type: ReportPeriodType; key: string };

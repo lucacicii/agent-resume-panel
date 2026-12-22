@@ -1,4 +1,4 @@
-import { languagePromptDirective, LlmOutputLanguage } from "../llm/languages";
+import { languagePromptDirective, type LlmOutputLanguage } from "@agent-resume/core/extension";
 
 export function buildHandoffSystemPrompt(language: LlmOutputLanguage): string {
   return `You write structured session handoff briefs for coding agents continuing another agent's work.

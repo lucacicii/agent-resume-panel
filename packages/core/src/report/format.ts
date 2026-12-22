@@ -1,4 +1,4 @@
-import type { ReportPeriodType } from "@agent-resume/core/extension";
+import type { ReportPeriodType } from "./calendar";
 
 export type ReportFormatPreset = "default" | "concise" | "detailed" | "executive" | "custom";
 

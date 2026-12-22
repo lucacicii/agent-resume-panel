@@ -1,4 +1,4 @@
-const LLM_OUTPUT_LANGUAGES = [
+export const LLM_OUTPUT_LANGUAGES = [
   "English",
   "Chinese",
   "Japanese",

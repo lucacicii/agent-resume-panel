@@ -27,15 +27,19 @@ import {
   ensureTaskKnowledgeRegion,
   expandHome,
   fileMtimeMs,
+  entryIdForPeriod,
   findExistingCatalogSessionKeys,
+  generatePeriodReport,
   getCatalogSessionDetail,
   getNoteById,
+  getReportEntry,
   getNoteByRelPath,
   getNoteSubtree,
   getParentLink,
   getProjectById,
   isArchivableRelDir,
   isTaskFrontmatter,
+  legacyDesktopDbPath,
   listAllNoteDirectories,
   listAllNotes,
   listChildLinks,
@@ -43,17 +47,21 @@ import {
   listProjectNotes,
   listProjectPathVariants,
   listProjects,
+  listReportEntriesInRange,
   listSessionNotes,
   listTasks,
   normalizeNoteFilename,
   normalizeProjectPath,
   normalizeRelDir,
+  normalizeReportFormatConfig,
   normalizeTaskDocument,
   ownerRelDirWithSubPath,
   parseNoteDocument,
   queryCatalogSessions,
   queryUnifiedSearch,
   readNoteFile,
+  rangeForPeriod,
+  reportLevelForPeriod,
   readSessionTranscriptSlice,
   reconcileNotesIndex,
   resetSearchIndexSchemaCache,
@@ -3185,6 +3193,217 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         await syncSearchIndexAfterWrite();
         const project = await getProjectById(paths.catalogDbPath, resolvedProjectId);
         return jsonToolResult({ project });
+      } catch (error) {
+        return errorToolResult(error instanceof Error ? error.message : String(error));
+      }
+    }
+  );
+
+  server.registerTool(
+    "list_reports",
+    {
+      title: "List Reports",
+      description:
+        "List generated daily, weekly, or monthly reports stored in the panel catalog. Optionally filter by period type/key or a time window. Report content is omitted unless includeContent=true.",
+      inputSchema: {
+        type: z
+          .enum(["day", "week", "month"])
+          .optional()
+          .describe("Report period type; requires key. Used to select that period's exact report."),
+        key: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Period key matching type, e.g. 2026-12-22, 2026-W52, or 2026-12."),
+        level: z
+          .enum(["daily", "weekly", "monthly"])
+          .optional()
+          .describe("Optional report level filter when listing by time window."),
+        fromMs: z
+          .number()
+          .optional()
+          .describe("Window start (epoch ms, inclusive). Ignored when type+key are provided."),
+        toMs: z
+          .number()
+          .optional()
+          .describe("Window end (epoch ms, exclusive). Ignored when type+key are provided."),
+        includeContent: z
+          .boolean()
+          .optional()
+          .describe("Include full Markdown content in each report. Default false."),
+        limit: z.number().int().min(1).max(200).optional().describe("Max reports to return. Default 50.")
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => {
+      const type = input.type;
+      const key = input.key?.trim();
+      if (Boolean(type) !== Boolean(key)) {
+        return errorToolResult("Provide both type and key, or neither.");
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      try {
+        let fromMs = input.fromMs ?? 0;
+        let toMs = input.toMs ?? Date.now() + 24 * 60 * 60 * 1000;
+        let level = input.level;
+        if (type && key) {
+          const range = rangeForPeriod(type, key);
+          if (!range) {
+            return errorToolResult(`Invalid report period: ${type}:${key}`);
+          }
+          fromMs = range.fromMs;
+          toMs = range.toMs;
+          level = level ?? reportLevelForPeriod(type);
+        }
+        if (fromMs > toMs) {
+          return errorToolResult("fromMs must be less than or equal to toMs.");
+        }
+        const entries = await listReportEntriesInRange(paths.catalogDbPath, fromMs, toMs, {
+          ...(level ? { level } : {}),
+          legacyDesktopDbPath: legacyDesktopDbPath(paths.panelHome)
+        });
+        const limit = input.limit ?? 50;
+        const reports = entries.slice(0, limit).map((entry) => {
+          const { content, ...metadata } = entry;
+          return input.includeContent ? { ...metadata, content } : { ...metadata, contentLength: content.length };
+        });
+        return jsonToolResult({
+          total: entries.length,
+          limit,
+          reports
+        });
+      } catch (error) {
+        return errorToolResult(error instanceof Error ? error.message : String(error));
+      }
+    }
+  );
+
+  server.registerTool(
+    "get_report",
+    {
+      title: "Get Report",
+      description:
+        "Read one generated report's full Markdown content by report id (e.g. 'daily:2026-12-22') or by period type + key.",
+      inputSchema: {
+        id: z.string().min(1).optional().describe("Report id such as daily:2026-12-22 or weekly:2026-W52."),
+        type: z.enum(["day", "week", "month"]).optional().describe("Report period type; requires key."),
+        key: z.string().min(1).optional().describe("Period key matching type.")
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => {
+      const reportId = input.id?.trim();
+      const type = input.type;
+      const key = input.key?.trim();
+      if (!reportId && (!type || !key)) {
+        return errorToolResult("Provide either id or both type and key.");
+      }
+      if (reportId && (type || key)) {
+        return errorToolResult("Provide either id or type+key, not both.");
+      }
+      if (!(await fileExists(paths.catalogDbPath))) {
+        return errorToolResult(
+          `Catalog database not found at ${paths.catalogDbPath}. Open Agent Resume Panel once or verify panelHome.`
+        );
+      }
+      try {
+        let resolvedId = reportId;
+        if (!resolvedId && type && key) {
+          const range = rangeForPeriod(type, key);
+          if (!range) {
+            return errorToolResult(`Invalid report period: ${type}:${key}`);
+          }
+          resolvedId = entryIdForPeriod(type, key);
+        }
+        const report = await getReportEntry(
+          paths.catalogDbPath,
+          resolvedId!,
+          legacyDesktopDbPath(paths.panelHome)
+        );
+        if (!report) {
+          return errorToolResult(`Report not found: ${resolvedId}`);
+        }
+        return jsonToolResult({ report });
+      } catch (error) {
+        return errorToolResult(error instanceof Error ? error.message : String(error));
+      }
+    }
+  );
+
+  server.registerTool(
+    "generate_report",
+    {
+      title: "Generate Period Report",
+      description:
+        "Generate and store a daily, weekly, or monthly Markdown work report from catalog sessions and sub-reports using the configured panel LLM. Optionally runs an offline catalog sync first when provider homes are configured.",
+      inputSchema: {
+        type: z.enum(["day", "week", "month"]).describe("Report period type."),
+        key: z
+          .string()
+          .min(1)
+          .describe("Period key, e.g. 2026-12-22 (day), 2026-W52 (week), or 2026-12 (month)."),
+        format: z
+          .object({
+            preset: z.enum(["default", "concise", "detailed", "executive", "custom"]).optional(),
+            customFormat: z.string().optional()
+          })
+          .optional()
+          .describe("Optional report format overrides; defaults to panel settings."),
+        sync: z
+          .boolean()
+          .optional()
+          .describe("Sync catalog sessions from native homes before generating. Default true when sync options exist.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true
+      }
+    },
+    async (input) => {
+      const key = input.key.trim();
+      const range = rangeForPeriod(input.type, key);
+      if (!range) {
+        return errorToolResult(`Invalid report period: ${input.type}:${key}`);
+      }
+      let syncWarning: string | undefined;
+      if (input.sync !== false && paths.catalogSyncOptions) {
+        try {
+          await ensureExtensionCatalogSchema(paths.catalogDbPath);
+          await syncAgentSessions({
+            ...paths.catalogSyncOptions,
+            dbPath: paths.catalogDbPath,
+            panelHome: paths.panelHome,
+            stalePolicy: "off"
+          });
+        } catch (error) {
+          syncWarning = error instanceof Error ? error.message : String(error);
+        }
+      }
+      try {
+        const report = await generatePeriodReport({
+          catalogDbPath: paths.catalogDbPath,
+          panelHome: paths.panelHome,
+          focusType: input.type,
+          focusKey: key,
+          formatConfig: input.format ? normalizeReportFormatConfig(input.format) : undefined
+        });
+        return jsonToolResult({ report, ...(syncWarning ? { syncWarning } : {}) });
       } catch (error) {
         return errorToolResult(error instanceof Error ? error.message : String(error));
       }

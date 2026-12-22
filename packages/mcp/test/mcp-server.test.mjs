@@ -149,11 +149,14 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
         "create_note",
         "create_note_directory",
         "create_task",
+        "generate_report",
+        "get_report",
         "get_session",
         "import_notes",
         "list_note_directories",
         "list_notes",
         "list_projects",
+        "list_reports",
         "list_sessions",
         "move_note",
         "read_note",
@@ -612,7 +615,7 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
     await stdioClient.connect(stdioTransport);
     try {
       const stdioTools = await stdioClient.listTools();
-      assert.equal(stdioTools.tools.length, 30);
+      assert.equal(stdioTools.tools.length, 33);
       const stdioNotes = parseToolJson(
         await stdioClient.callTool({ name: "list_notes", arguments: { scope: "all" } })
       );

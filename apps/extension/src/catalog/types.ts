@@ -1,7 +1,7 @@
 import { AcpAgentProvider } from "../acp/types";
 import { AgentProvider, AgentSession } from "../history/types";
 import { summaryLanguagesMatch } from "@agent-resume/core/extension";
-import { LlmOutputLanguage } from "../llm/languages";
+import type { LlmOutputLanguage } from "@agent-resume/core/extension";
 
 export type CatalogStalePolicy = "off" | "purge";
 

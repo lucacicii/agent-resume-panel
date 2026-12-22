@@ -3,7 +3,7 @@ import { expandPortableKey, toPortableKey } from "@agent-resume/core/extension";
 import { isFavoriteProject } from "../favorites/projectFavorites";
 import { AgentSession } from "../history/types";
 import { runSqliteJson } from "../history/sqlite";
-import { LlmOutputLanguage } from "../llm/languages";
+import type { LlmOutputLanguage } from "@agent-resume/core/extension";
 import {
   buildProjectRootsSqlWhere,
   matchesProjectScope,
@@ -733,28 +733,6 @@ export async function querySessionById(
 
   const row = rows[0];
   return row ? toAgentSession(row) : undefined;
-}
-
-export async function getSessionSummaryFromCatalog(
-  dbPath: string,
-  provider: AgentSession["provider"],
-  sessionId: string,
-  language: LlmOutputLanguage
-): Promise<string | undefined> {
-  const rows = await runSqliteJson<Pick<CatalogSessionRow, "session_summary" | "session_summary_language">>(
-    dbPath,
-    `SELECT session_summary, session_summary_language
-     FROM sessions
-     WHERE provider = '${escapeSql(provider)}' AND agent_session_id = '${escapeSql(sessionId)}'
-     LIMIT 1;`
-  );
-
-  const row = rows[0];
-  if (!row?.session_summary?.trim() || row.session_summary_language !== language) {
-    return undefined;
-  }
-
-  return row.session_summary.trim();
 }
 
 function buildArchiveScopeClause(

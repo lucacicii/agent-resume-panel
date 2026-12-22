@@ -16,7 +16,7 @@ import {
 } from "../catalog/query";
 import { isFavoriteProject } from "../favorites/projectFavorites";
 import { buildProjectFilterScope, matchesProjectScope, ProjectFilterScope } from "../filter/projectFilter";
-import { LlmOutputLanguage } from "../llm/languages";
+import type { LlmOutputLanguage } from "@agent-resume/core/extension";
 import { formatProjectLabel, pickProjectDisplayPath, projectGroupKey } from "../projects/projectAliases";
 import { formatRuntimeStatusBadge, formatRuntimeStatusTooltip } from "../status/format";
 import type { SessionRuntimeStatus } from "../status/types";

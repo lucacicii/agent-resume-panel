@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { buildChatCompletionsUrl, LlmConfig } from "./config";
+import { buildChatCompletionsUrl, LlmConfig } from "./config.js";
 export { fetchAvailableModels } from "./models";
 
 export interface ChatMessage {

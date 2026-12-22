@@ -5,7 +5,7 @@ import {
 } from "@agent-resume/core/extension";
 import { AgentSession } from "../history/types";
 import { escapeSqlLiteral, runSqlite, runSqliteJson } from "../history/sqlite";
-import { LlmOutputLanguage } from "../llm/languages";
+import type { LlmOutputLanguage } from "@agent-resume/core/extension";
 
 /** Archive sessions in the panel catalog only; never modifies native agent storage. */
 export async function archiveSessionsInCatalog(

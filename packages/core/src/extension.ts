@@ -256,6 +256,34 @@ export {
   listSessionDayKeysInRange
 } from "./report/store";
 export {
+  REPORT_FORMAT_PRESETS,
+  REPORT_FORMAT_TEMPLATES,
+  normalizeReportFormatConfig,
+  resolveReportFormatInstructions,
+  buildReportSystemPrompt
+} from "./report/format";
+export type { ReportFormatPreset, ReportFormatConfig } from "./report/format";
+export { generatePeriodReport } from "./report/generator";
+export type { GeneratePeriodReportInput, SessionDigestResolver } from "./report/generator";
+export { getSessionSummaryFromCatalog } from "./catalog/queries";
+export {
+  buildChatCompletionsUrl,
+  normalizeBaseUrl,
+  readPanelSettingsSnapshot,
+  resolvePanelLlmConfig
+} from "./llm/config";
+export type { LlmConfig, LlmConfigOverrides, PanelLlmSettings, PanelSettingsSnapshot } from "./llm/config";
+export { LLM_OUTPUT_LANGUAGES, normalizeOutputLanguage, languagePromptDirective } from "./llm/languages";
+export type { LlmOutputLanguage } from "./llm/languages";
+export {
+  chatCompletion,
+  resolveRequestTimeoutMs,
+  fetchAvailableModels
+} from "./llm/client";
+export type { ChatMessage, ChatCompletionOptions } from "./llm/client";
+export { buildModelsUrl, isLocalLlmEndpoint, normalizeModelBaseUrl } from "./llm/models";
+export { formatTranscript, truncateTranscript } from "./llm/transcript";
+export {
   ProviderRegistry,
   providerRegistry,
   BUILTIN_AGENT_PLUGINS,
