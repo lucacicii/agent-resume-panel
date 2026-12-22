@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.46.0]
+
 #### 新增
 
 - **支持作者**：侧边栏工具栏在「设置」旁的分隔线后新增红色心形按钮（Sessions / GTD / Notes 标签页均显示），设置页页脚与「新功能」提示底部新增「支持作者」入口，`Agent Resume: Support the Author` 命令打开支持面板，提供 Ko-fi 与微信赞赏码；README 与 GitHub FUNDING 配置同步加入 Ko-fi 链接。
@@ -1094,6 +1096,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.46.0]
 
 #### Added
 
