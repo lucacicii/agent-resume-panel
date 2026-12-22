@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 变更
+
+- **收藏项目不再显示子目录**：Favorites 区只列出显式收藏的项目并始终平铺，收藏父目录后不再扫描、监听或列出子目录；同时收藏父目录和子目录时，两者各占一行顶层条目。
+
 ### [2.46.0]
 
 #### 新增
@@ -1096,6 +1100,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Changed
+
+- **Favorites no longer show subdirectories**: the Favorites section lists only explicitly favorited projects and is always flat. Favoriting a parent directory no longer scans, watches, or lists its subdirectories, and a favorited parent and child appear as separate top-level rows.
 
 ### [2.46.0]
 

@@ -1289,52 +1289,11 @@ function menuButtonLabels(menuEl) {
   assert.equal(submenu.style.maxWidth, "", "flipped submenu keeps its natural width");
 }
 
-// 13. Favorite and Projects sections render nested child projects like Current Project
+// 13. Projects section renders nested child projects like Current Project
 {
   const h = createSidebarHarness();
   const state = makeState();
-  state.sessionsTab.sectionOrder = ["favoritesRoot", "projectsRoot"];
-  state.sessionsTab.favorites = [
-    {
-      key: "fav-parent",
-      projectPath: "/tmp/fav-parent",
-      displayName: "fav-parent",
-      sessionCount: 0,
-      favorited: true,
-      hasNote: false,
-      tooltip: "",
-      sortMode: "updatedDesc",
-      expanded: true,
-      childProjects: [
-        {
-          key: "fav-child",
-          projectPath: "/tmp/fav-parent/child",
-          displayName: "fav-child",
-          sessionCount: 1,
-          favorited: false,
-          hasNote: false,
-          tooltip: "",
-          sortMode: "updatedDesc",
-          expanded: true,
-          sessions: [
-            {
-              provider: "codex",
-              id: "fav-child-s1",
-              projectPath: "/tmp/fav-parent/child",
-              label: "Favorite Child Session",
-              description: "1m",
-              tooltip: "",
-              hasNote: false,
-              canHandoff: true
-            }
-          ],
-          remaining: 0
-        }
-      ],
-      sessions: [],
-      remaining: 0
-    }
-  ];
+  state.sessionsTab.sectionOrder = ["projectsRoot"];
   state.sessionsTab.projects.items = [
     {
       key: "proj-parent",
@@ -1380,16 +1339,10 @@ function menuButtonLabels(menuEl) {
   const rows = h.elements.get("tree-root").querySelectorAll(".tree-row");
   const label = (row) => row.querySelectorAll(".row-label")[0]?.textContent;
   const rowFor = (text) => rows.find((row) => label(row) === text);
-  const favParent = rowFor("fav-parent");
-  const favChild = rowFor("fav-child");
-  const favChildSession = rowFor("Favorite Child Session");
   const projParent = rowFor("proj-parent");
   const projChild = rowFor("proj-child");
   const projChildSession = rowFor("Project Child Session");
-  assert.ok(favParent && favChild && favChildSession, "favorites section renders child project and its session");
   assert.ok(projParent && projChild && projChildSession, "projects section renders child project and its session");
-  assert.ok(parseInt(favChild.style.paddingLeft) > parseInt(favParent.style.paddingLeft));
-  assert.ok(parseInt(favChildSession.style.paddingLeft) > parseInt(favChild.style.paddingLeft));
   assert.ok(parseInt(projChild.style.paddingLeft) > parseInt(projParent.style.paddingLeft));
   assert.ok(parseInt(projChildSession.style.paddingLeft) > parseInt(projChild.style.paddingLeft));
 }

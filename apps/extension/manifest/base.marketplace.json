@@ -445,7 +445,7 @@
         "agentResume.nestProjectsByDirectory": {
           "type": "boolean",
           "default": true,
-          "description": "Nest child projects under ancestor directory nodes in the sidebar project tree. Disable to show all projects flat."
+          "description": "Nest child projects under ancestor directory nodes in the Current Project and Projects sections. Disable to show them flat."
         },
         "agentResume.enableVsCodeTerminalImagesHint": {
           "type": "boolean",
