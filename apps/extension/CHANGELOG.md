@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.47.0]
+
 #### 新增
 
 - **MCP 报告工具**：新增 `list_reports`、`get_report` 与 `generate_report` 工具，可通过 MCP 列出现有日报/周报/月报、读取完整内容，并按面板中配置的 LLM 生成并保存指定周期的报告。
@@ -1112,6 +1114,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.47.0]
 
 #### Added
 
