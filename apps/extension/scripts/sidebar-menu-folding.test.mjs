@@ -1372,6 +1372,37 @@ function menuButtonLabels(menuEl) {
   assert.equal(overlay.classList.contains("hidden"), false, "new notice reopens overlay");
   h.sendState({ ...state, whatsNew: null });
   assert.equal(overlay.classList.contains("hidden"), true, "clearing notice hides overlay");
+
+  h.sendState({
+    ...state,
+    whatsNew: {
+      id: 3,
+      version: "2.40.7",
+      releases: [{ version: "2.40.7", body: "新增", markdown: "#### 新增\n- 更新内容" }],
+      herdr: {
+        title: "推荐使用 Herdr：Agent 会话后台保活",
+        detail: "herdr-core 在后台托管终端会话",
+        actions: [
+          { id: "installCore", label: "安装 herdr-core" },
+          { id: "installBridge", label: "安装 Herdr Bridge" },
+          { id: "learnMore", label: "了解更多" }
+        ]
+      }
+    }
+  });
+  assert.equal(overlay.classList.contains("hidden"), false, "notice with Herdr warning opens");
+  const warning = h.elements.get("whats-new-body").querySelectorAll(".whats-new-herdr-warning");
+  assert.equal(warning.length, 1, "Herdr warning renders in the changelog overlay");
+  assert.equal(warning[0].attributes.role, "alert");
+  const herdrButtons = warning[0].querySelectorAll(".whats-new-herdr-action-btn");
+  assert.equal(herdrButtons.length, 3, "warning renders each Herdr action");
+  herdrButtons[0].dispatchEvent("click");
+  assert.ok(
+    h.postedMessages.some(
+      (msg) => msg.type === "herdrRecommendAction" && msg.action === "installCore"
+    ),
+    "clicking the Herdr install action notifies the extension host"
+  );
 }
 
 console.log("sidebar-menu-folding.test.mjs: all assertions passed");

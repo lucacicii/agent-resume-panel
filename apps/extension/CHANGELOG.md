@@ -17,6 +17,7 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 #### 新增
 
 - **Agent Terminal（macOS）支持 `Cmd+W` 关闭当前会话**：终端聚焦时拦截系统关闭快捷键，改为关闭当前会话而非编辑器标签；首次触发会提示该快捷键行为，焦点移出终端后恢复默认 `Cmd+W`。
+- **「新功能」弹窗提示安装 Herdr 以保持 Agent 会话后台运行**：启用 Herdr 且未安装 `herdr-core` 或 Herdr Bridge 时，更新日志弹窗展示提醒与一键安装/了解更多按钮。
 
 ### [2.47.0]
 
@@ -1130,6 +1131,7 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 #### Added
 
 - **Agent Terminal (macOS) closes the active session on `Cmd+W`**: while the terminal is focused, the shortcut closes the active terminal session instead of the editor tab; a one-time notice explains the behavior, and default `Cmd+W` resumes when focus leaves the terminal.
+- **What's New popup recommends Herdr for keeping agent sessions alive**: when Herdr is enabled and `herdr-core` or Herdr Bridge is not installed, the changelog popup shows an alert with install and learn-more actions.
 
 ### [2.47.0]
 

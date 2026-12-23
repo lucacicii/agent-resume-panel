@@ -1052,6 +1052,59 @@ body.vscode-high-contrast-light .provider-icon-dark {
   background: var(--vscode-scrollbarSlider-hoverBackground);
 }
 
+.whats-new-herdr-warning {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 10px;
+  border: 1px solid var(--vscode-inputValidation-warningBorder, #cca700);
+  border-left-width: 3px;
+  border-radius: 4px;
+  background: var(--vscode-inputValidation-warningBackground, rgba(204, 167, 0, 0.12));
+}
+
+.whats-new-herdr-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.whats-new-herdr-detail {
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.whats-new-herdr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.whats-new-herdr-action-btn {
+  appearance: none;
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: 4px;
+  background: var(--vscode-button-secondaryBackground, var(--vscode-button-background));
+  color: var(--vscode-button-secondaryForeground, var(--vscode-button-foreground));
+  font: inherit;
+  font-size: 11px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.whats-new-herdr-action-btn:hover {
+  background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-hoverBackground));
+}
+
+.whats-new-herdr-action-btn:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
+}
+
 .whats-new-release + .whats-new-release {
   margin-top: 14px;
   padding-top: 12px;

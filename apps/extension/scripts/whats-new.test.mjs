@@ -92,6 +92,9 @@ const state = new Map();
 const vscodeStub = {
   __esModule: true,
   env: { language: "zh-cn" },
+  extensions: {
+    getExtension: () => undefined
+  },
   workspace: {
     getConfiguration: () => ({
       get: (_key, fallback) => fallback,
@@ -99,6 +102,8 @@ const vscodeStub = {
     })
   }
 };
+const originalHcBin = process.env.HC_BIN;
+process.env.HC_BIN = process.execPath;
 const originalLoad = Module._load;
 Module._load = function (request, parent, isMain) {
   if (request === "vscode") {
@@ -146,7 +151,35 @@ try {
   assert.ok(current, "manual command still loads current release notes");
   assert.equal(current.version, pkg.version);
   assert.equal(current.releases.length, allReleases.length);
+  assert.ok(pending.notice.herdr, "missing Herdr Bridge adds a warning to the changelog");
+  assert.ok(
+    pending.notice.herdr.actions.some((action) => action.id === "installBridge"),
+    "missing bridge exposes its install action"
+  );
+  assert.equal(
+    pending.notice.herdr.actions.some((action) => action.id === "installCore"),
+    false,
+    "available herdr-core does not expose a core install action"
+  );
+
+  vscodeStub.extensions.getExtension = () => ({});
+  const installed = await loadCurrentWhatsNewNotice(context);
+  assert.equal(installed.herdr, undefined, "fully installed Herdr does not add a warning");
+
+  vscodeStub.extensions.getExtension = () => undefined;
+  process.env.HC_BIN = path.join(extRoot, "missing-hc-binary");
+  const missingBoth = await loadCurrentWhatsNewNotice(context);
+  assert.deepEqual(
+    missingBoth.herdr?.actions.map((action) => action.id),
+    ["installCore", "installBridge", "learnMore"],
+    "missing core and bridge expose both install actions"
+  );
   console.log("whats-new.test.mjs: all assertions passed");
 } finally {
+  if (originalHcBin === undefined) {
+    delete process.env.HC_BIN;
+  } else {
+    process.env.HC_BIN = originalHcBin;
+  }
   Module._load = originalLoad;
 }

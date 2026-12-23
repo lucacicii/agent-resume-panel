@@ -3338,6 +3338,42 @@
       }
       if (whatsNewBodyEl) {
         whatsNewBodyEl.innerHTML = "";
+        if (notice.herdr && typeof notice.herdr === "object") {
+          const warning = document.createElement("section");
+          warning.className = "whats-new-herdr-warning";
+          warning.setAttribute("role", "alert");
+
+          const title = document.createElement("div");
+          title.className = "whats-new-herdr-title";
+          title.textContent = typeof notice.herdr.title === "string" ? notice.herdr.title : "";
+          warning.appendChild(title);
+
+          const detail = document.createElement("div");
+          detail.className = "whats-new-herdr-detail";
+          detail.textContent = typeof notice.herdr.detail === "string" ? notice.herdr.detail : "";
+          warning.appendChild(detail);
+
+          const actions = Array.isArray(notice.herdr.actions) ? notice.herdr.actions : [];
+          if (actions.length > 0) {
+            const actionRow = document.createElement("div");
+            actionRow.className = "whats-new-herdr-actions";
+            for (const action of actions) {
+              if (!action || typeof action.id !== "string") {
+                continue;
+              }
+              const button = document.createElement("button");
+              button.type = "button";
+              button.className = "whats-new-herdr-action-btn";
+              button.textContent = typeof action.label === "string" ? action.label : "";
+              button.addEventListener("click", () => {
+                vscode.postMessage({ type: "herdrRecommendAction", action: action.id });
+              });
+              actionRow.appendChild(button);
+            }
+            warning.appendChild(actionRow);
+          }
+          whatsNewBodyEl.appendChild(warning);
+        }
         for (const release of notice.releases) {
           const section = document.createElement("section");
           section.className = "whats-new-release";

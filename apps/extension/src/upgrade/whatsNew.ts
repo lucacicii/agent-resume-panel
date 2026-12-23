@@ -1,5 +1,9 @@
 import type * as vscode from "vscode";
-import { resolveUiLocale } from "../i18n";
+import { resolveUiLocale, t } from "../i18n";
+import {
+  getHerdrInstallStatus,
+  type HerdrRecommendationAction
+} from "../herdr/herdrPrompts";
 import { getExtensionRoot } from "../util/extensionRoot";
 import {
   changelogBodyToPlainText,
@@ -19,9 +23,41 @@ export interface SidebarWhatsNewRelease {
   markdown: string;
 }
 
+export interface SidebarWhatsNewHerdrAction {
+  id: HerdrRecommendationAction;
+  label: string;
+}
+
+export interface SidebarWhatsNewHerdrWarning {
+  title: string;
+  detail: string;
+  actions: SidebarWhatsNewHerdrAction[];
+}
+
 export interface SidebarWhatsNewNotice {
   version: string;
   releases: SidebarWhatsNewRelease[];
+  herdr?: SidebarWhatsNewHerdrWarning;
+}
+
+function buildHerdrWarning(): SidebarWhatsNewHerdrWarning | undefined {
+  const status = getHerdrInstallStatus();
+  if (!status) {
+    return undefined;
+  }
+  const actions: SidebarWhatsNewHerdrAction[] = [];
+  if (status.missingCore) {
+    actions.push({ id: "installCore", label: t("action.installHerdrCore") });
+  }
+  if (status.missingBridge) {
+    actions.push({ id: "installBridge", label: t("action.installHerdrBridge") });
+  }
+  actions.push({ id: "learnMore", label: t("action.learnMore") });
+  return {
+    title: t("notification.recommendHerdrOnceTitle"),
+    detail: t("notification.recommendHerdrOnceDetail"),
+    actions
+  };
 }
 
 export interface PendingWhatsNewUpdate {
@@ -86,7 +122,9 @@ export async function loadUpdateNotice(
     return undefined;
   }
   const allReleases = parseAllReleases(changelog ?? "");
-  return { version, notice: toSidebarNotice(allReleases.length ? allReleases : releases, version) };
+  const notice = toSidebarNotice(allReleases.length ? allReleases : releases, version);
+  notice.herdr = buildHerdrWarning();
+  return { version, notice };
 }
 
 export async function markWhatsNewShown(
@@ -104,5 +142,10 @@ export async function loadCurrentWhatsNewNotice(
     return undefined;
   }
   const releases = parseAllReleases(changelog);
-  return releases.length ? toSidebarNotice(releases, extensionVersion(context)) : undefined;
+  if (!releases.length) {
+    return undefined;
+  }
+  const notice = toSidebarNotice(releases, extensionVersion(context));
+  notice.herdr = buildHerdrWarning();
+  return notice;
 }

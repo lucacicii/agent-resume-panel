@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { t } from "../i18n";
-import { buildInstallHerdrCoreCommand } from "./hcDaemon";
+import { buildInstallHerdrCoreCommand, findHcBinary } from "./hcDaemon";
 import { terminalLocation } from "../terminal/terminalLocation";
 import type { HerdrSessionTracker } from "./herdrSessionTracker";
 
@@ -12,6 +12,52 @@ const HERDR_BRIDGE_MARKETPLACE_URL =
   "https://marketplace.visualstudio.com/items?itemName=lucacicii.herdr-core-bridge";
 
 let recommendInFlight = false;
+
+export type HerdrRecommendationAction = "installCore" | "installBridge" | "learnMore";
+
+export interface HerdrInstallStatus {
+  missingCore: boolean;
+  missingBridge: boolean;
+}
+
+export function getHerdrInstallStatus(): HerdrInstallStatus | undefined {
+  const config = vscode.workspace.getConfiguration("agentResume");
+  if (!config.get<boolean>("herdrEnabled", true)) {
+    return undefined;
+  }
+  if (config.get<string>("herdrSocketPath", "").trim()) {
+    return undefined;
+  }
+  const missingCore = !findHcBinary();
+  const missingBridge = !isHerdrBridgeInstalled();
+  if (!missingCore && !missingBridge) {
+    return undefined;
+  }
+  return { missingCore, missingBridge };
+}
+
+export async function runHerdrRecommendationAction(
+  action: HerdrRecommendationAction,
+  tracker?: HerdrSessionTracker
+): Promise<void> {
+  if (action === "installCore") {
+    installHerdrCoreInTerminal(tracker);
+    return;
+  }
+  if (action === "installBridge") {
+    try {
+      await vscode.commands.executeCommand(
+        "workbench.extensions.installExtension",
+        HERDR_BRIDGE_PRIMARY_ID
+      );
+      await tracker?.reattachBridge();
+    } catch {
+      await vscode.env.openExternal(vscode.Uri.parse(HERDR_BRIDGE_MARKETPLACE_URL));
+    }
+    return;
+  }
+  await vscode.env.openExternal(vscode.Uri.parse(HERDR_BRIDGE_DOCS_URL));
+}
 
 export function isHerdrBridgeInstalled(): boolean {
   return HERDR_BRIDGE_EXTENSION_IDS.some((id) => Boolean(vscode.extensions.getExtension(id)));

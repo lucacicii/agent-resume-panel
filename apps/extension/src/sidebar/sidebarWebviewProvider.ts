@@ -55,6 +55,10 @@ import { ProjectNode, SessionNode, SessionTreeProvider } from "../tree/sessionTr
 import { relativeTime } from "../util/relativeTime";
 import { promptReloadWindow } from "../upgrade/contributionSync";
 import type { SidebarWhatsNewNotice } from "../upgrade/whatsNew";
+import {
+  runHerdrRecommendationAction,
+  type HerdrRecommendationAction
+} from "../herdr/herdrPrompts";
 import { getSidebarPanelUiStrings } from "../webview/uiStrings";
 
 export type SidebarTabId = "sessions" | "gtd" | "notes";
@@ -68,6 +72,10 @@ const MCP_PROMO_DISMISSED_KEY = "agentResume.sidebar.mcpPromoDismissed";
 /** Hard stop for the Projects name filter; keeps huge workspaces responsive. */
 const PROJECT_NAME_FILTER_LIMIT = 200;
 const WEBVIEW_ASSET_VERSION = "21";
+
+function isHerdrRecommendationAction(value: unknown): value is HerdrRecommendationAction {
+  return value === "installCore" || value === "installBridge" || value === "learnMore";
+}
 
 function buildWebviewProviderMeta() {
   const actionToProvider: Record<string, string> = {};
@@ -856,7 +864,8 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         ? {
             id: visibleWhatsNew.id,
             version: visibleWhatsNew.notice.version,
-            releases: visibleWhatsNew.notice.releases
+            releases: visibleWhatsNew.notice.releases,
+            ...(visibleWhatsNew.notice.herdr ? { herdr: visibleWhatsNew.notice.herdr } : {})
           }
         : null,
       sessionsTab,
@@ -1220,6 +1229,18 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
           await this.postState();
         }
         return;
+
+      case "herdrRecommendAction": {
+        if (!isHerdrRecommendationAction(message.action)) {
+          return;
+        }
+        if (message.action !== "learnMore" && this.pendingWhatsNew) {
+          this.pendingWhatsNew = undefined;
+          await this.postState();
+        }
+        await runHerdrRecommendationAction(message.action, getHerdrSessionTracker());
+        return;
+      }
 
       case "openActiveSessions": {
         const filterState = isActiveRuntimeStateFilter(message.status) ? message.status : undefined;
