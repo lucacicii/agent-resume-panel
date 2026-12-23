@@ -206,13 +206,20 @@ export function disposeBuiltInHerdrTerminals(): void {
 
 export async function restoreHerdrWebviewTerminalPanel(
   panel: vscode.WebviewPanel,
-  state: unknown
+  state: unknown,
+  options: { skipPersisted?: boolean } = {}
 ): Promise<void> {
   // Always keep restored panels alive even if herdr-core is transiently offline at startup;
   // EditorWebviewTerminalHost keeps tabs in detached state and auto-attaches once the daemon is online.
-  editorWebviewTerminalHost.restorePanel(panel, state, activeTracker, (tracker, address, title) => () => {
-    nativeHerdrHost.open(tracker, address, title);
-  });
+  editorWebviewTerminalHost.restorePanel(
+    panel,
+    state,
+    activeTracker,
+    (tracker, address, title) => () => {
+      nativeHerdrHost.open(tracker, address, title);
+    },
+    options
+  );
 }
 
 function persistAttachedTerminals(): void {
@@ -436,7 +443,10 @@ function openBuiltInHerdrPseudoterminal(
   terminal.show(options.preserveFocus === true);
 }
 
-export async function restoreBuiltInHerdrTerminals(): Promise<void> {
+export async function restoreBuiltInHerdrTerminals(options: { skipPersisted?: boolean } = {}): Promise<void> {
+  if (options.skipPersisted) {
+    return;
+  }
   if (!activeTracker || !activeTracker.isDaemonAvailable() || !workspaceState || isDisposing) {
     return;
   }
@@ -653,6 +663,15 @@ export function canHostBuiltInHerdrTerminal(_address: string): boolean {
       vscode.workspace.getConfiguration("agentResume").get<boolean>("herdrEnabled", true) &&
       activeTracker.isDaemonAvailable()
   );
+}
+
+export function openBuiltInHerdrTerminalFallback(
+  tracker: HerdrSessionTracker,
+  address: string,
+  title: string,
+  location: "panel" | "editorBeside"
+): void {
+  openBuiltInHerdrPseudoterminal(tracker, address, title, { location });
 }
 
 export async function openBuiltInHerdrTerminal(

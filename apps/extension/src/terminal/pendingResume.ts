@@ -69,7 +69,7 @@ async function resumePendingSession(pending: PendingResume, context: vscode.Exte
   openSessionResume(pending.session, context);
 }
 
-function isCurrentWorkspace(projectPath: string): boolean {
+export function isCurrentWorkspace(projectPath: string): boolean {
   const target = normalize(projectPath);
   return vscode.workspace.workspaceFolders?.some((folder) => normalize(folder.uri.fsPath) === target) ?? false;
 }

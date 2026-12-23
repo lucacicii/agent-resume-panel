@@ -100,6 +100,17 @@ import {
 
 import type { HerdrLinkOutcome, HerdrUnlinkOutcome } from "./terminal/herdrTerminal";
 import { consumePendingResumeForWorkspace, storePendingResume } from "./terminal/pendingResume";
+import {
+  consumePendingTerminalTransfer,
+  discardPendingTerminalTransfer,
+  hasPendingTerminalTransferForWindow,
+  storePendingTerminalTransfer,
+  watchTerminalTransferAck
+} from "./terminal/terminalTransfer";
+import {
+  explicitTerminalTransferGroupKey,
+  resolveTerminalProjectGroup
+} from "./terminal/terminalProjectGroup";
 import { openClaudeCodePanelResumeFlow, shouldResumeClaudeInPanel } from "./terminal/claudeCodePanel";
 import {
   applyCodexIdePanelContext,
@@ -619,10 +630,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
       herdrTracker.isDaemonAvailable()
     );
   };
+  const pendingTerminalTransferForWindow = hasPendingTerminalTransferForWindow(context);
   if (initialConfig.get<boolean>("herdrEnabled", true)) {
     void herdrTracker.initialize().then(() => {
       applyHerdrAvailability();
-      return restoreBuiltInHerdrTerminals();
+      return restoreBuiltInHerdrTerminals({
+        skipPersisted: pendingTerminalTransferForWindow
+      });
     });
   }
 
@@ -820,7 +834,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
     }),
     vscode.window.registerWebviewPanelSerializer(HERDR_WEBVIEW_VIEW_TYPE, {
       async deserializeWebviewPanel(panel, state) {
-        await restoreHerdrWebviewTerminalPanel(panel, state);
+        await restoreHerdrWebviewTerminalPanel(panel, state, {
+          skipPersisted: pendingTerminalTransferForWindow
+        });
       }
     }),
     vscode.window.registerWebviewViewProvider(TERMINAL_PANEL_VIEW_ID, terminalPanelViewProvider, {
@@ -1365,7 +1381,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
       void refresh(tree, false);
       void refreshAcpChats(acpTree, false);
     });
-  void consumePendingResumeForWorkspace(context);
+  void consumePendingTerminalTransfer(context)
+    .catch((error) => {
+      console.error("[agent-resume] Failed to consume pending terminal transfer:", error);
+    })
+    .then(() => consumePendingResumeForWorkspace(context));
 
   const notesWatcher = vscode.workspace.createFileSystemWatcher(
     new vscode.RelativePattern(vscode.Uri.file(notesRoot(panelHomeFromConfig())), "**/*.md")
@@ -2169,12 +2189,12 @@ async function pickWorkspaceProject(): Promise<string | undefined> {
 }
 
 async function openSessionInGhostty(tree: SessionTreeProvider, nodeOrSession: unknown): Promise<void> {
-  const session = await resolveOpenFolderSession(tree, nodeOrSession);
-  if (!session) {
+  const resolution = await resolveOpenFolderSession(tree, nodeOrSession);
+  if (resolution.kind !== "session") {
     return;
   }
 
-  await openInGhostty(session);
+  await openInGhostty(resolution.session);
 }
 
 async function openSessionInHerdr(
@@ -2292,25 +2312,51 @@ function openProjectInTerminal(tree: SessionTreeProvider, node: unknown): void {
   openNative();
 }
 
+type OpenFolderResumeStatus = "opened" | "empty" | "cancelled";
+
 async function openFolderAndResume(
   context: vscode.ExtensionContext,
   tree: SessionTreeProvider,
   nodeOrSession: unknown
-): Promise<void> {
-  const session = await resolveOpenFolderSession(tree, nodeOrSession);
-  if (!session) {
-    return;
+): Promise<OpenFolderResumeStatus> {
+  const resolution = await resolveOpenFolderSession(tree, nodeOrSession);
+  if (resolution.kind === "empty") {
+    return "empty";
   }
+  if (resolution.kind === "cancelled") {
+    return "cancelled";
+  }
+  const session = resolution.kind === "session" ? resolution.session : undefined;
+  const projectPath =
+    resolution.kind === "session" ? resolution.session.projectPath : resolution.projectPath;
 
   let pendingOptions: { claudePanel?: boolean; codexPanel?: boolean } | undefined;
-  if (session.provider === "claude" && shouldResumeClaudeInPanel()) {
+  if (session?.provider === "claude" && shouldResumeClaudeInPanel()) {
     pendingOptions = { claudePanel: true };
-  } else if (session.provider === "codex" && shouldResumeCodexInIdePanel()) {
+  } else if (session?.provider === "codex" && shouldResumeCodexInIdePanel()) {
     pendingOptions = { codexPanel: true };
   }
 
-  await storePendingResume(context, session, pendingOptions);
-  await vscode.commands.executeCommand("vscode.openFolder", projectUri(session.projectPath), true);
+  if (session) {
+    await storePendingResume(context, session, pendingOptions);
+  }
+  const transferGroupKey =
+    explicitTerminalTransferGroupKey(nodeOrSession) ??
+    (await resolveTerminalProjectGroup(loadCatalogSettings().dbPath, projectPath))?.key;
+  const terminalTransfer = transferGroupKey
+    ? await storePendingTerminalTransfer(context, projectPath, transferGroupKey)
+    : undefined;
+  const transferWatcher = terminalTransfer ? watchTerminalTransferAck(context, terminalTransfer) : undefined;
+  try {
+    await vscode.commands.executeCommand("vscode.openFolder", projectUri(projectPath), true);
+  } catch (error) {
+    transferWatcher?.dispose();
+    if (terminalTransfer) {
+      await discardPendingTerminalTransfer(context, terminalTransfer.id);
+    }
+    throw error;
+  }
+  return "opened";
 }
 
 function openNewSession(
@@ -2336,32 +2382,30 @@ function openNewCodexAppSession(tree: SessionTreeProvider, node: unknown): void 
   openCodexAppProject(projectPath);
 }
 
+type OpenFolderSessionResolution =
+  | { kind: "session"; session: AgentSession }
+  | { kind: "project"; projectPath: string }
+  | { kind: "empty" }
+  | { kind: "cancelled" };
+
 async function resolveOpenFolderSession(
   tree: SessionTreeProvider,
   nodeOrSession: unknown
-): Promise<AgentSession | undefined> {
+): Promise<OpenFolderSessionResolution> {
   const session = resolveSession(tree, nodeOrSession);
   if (session) {
-    return session;
+    return { kind: "session", session };
   }
 
   const projectSessions = await tree.loadProjectSessionsFromNode(nodeOrSession, 200);
   if (!projectSessions.length) {
-    return undefined;
+    const projectPath = tree.getProjectFromNode(nodeOrSession);
+    return projectPath ? { kind: "project", projectPath } : { kind: "empty" };
   }
-
-  const extensionUri = tree.getSessionTreeItemOptions().extensionUri;
-  const picked = await vscode.window.showQuickPick(
-    projectSessions.map((session) => sessionQuickPickLabel(session, { extensionUri })),
-    {
-      title: t("quickpick.selectSessionToResumeTitle"),
-      matchOnDescription: true,
-      matchOnDetail: true,
-      placeHolder: t("quickpick.selectSessionToResumePlaceHolder")
-    }
+  const latest = projectSessions.reduce((best, current) =>
+    current.updatedAt > best.updatedAt ? current : best
   );
-
-  return picked?.session;
+  return { kind: "session", session: latest };
 }
 
 function applyProjectAndGtdResolvers(

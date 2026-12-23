@@ -38,8 +38,12 @@ let maxScrollbackBytes =
 
 /** @type {Map<string, any>} */
 const tabs = new Map();
+/** @type {Map<string, { el: HTMLElement, labelEl: HTMLElement, tabsHost: HTMLElement }>} */
+const tabGroupElements = new Map();
+const UNGROUPED_GROUP_KEY = "\u0000ungrouped";
 
 let contextMenuEl = null;
+let menuReturnFocus = null;
 let mouseHintEl = null;
 let mouseHintDismissed = false;
 
@@ -224,6 +228,150 @@ function updateChrome() {
   persistHerdrTabsState();
 }
 
+function applyTabProject(record, source) {
+  const projectKey = typeof source?.projectKey === "string" ? source.projectKey : "";
+  const projectLabel = typeof source?.projectLabel === "string" ? source.projectLabel : "";
+  const projectPath = typeof source?.projectPath === "string" ? source.projectPath : "";
+  if (
+    record.projectKey === projectKey &&
+    record.projectLabel === projectLabel &&
+    record.projectPath === projectPath
+  ) {
+    return false;
+  }
+  record.projectKey = projectKey;
+  record.projectLabel = projectLabel;
+  record.projectPath = projectPath;
+  return true;
+}
+
+function renderTabGroups() {
+  if (!tabsEl) {
+    return;
+  }
+  const grouped = new Map();
+  for (const record of tabs.values()) {
+    const ungrouped = !record.projectKey;
+    const key = ungrouped ? UNGROUPED_GROUP_KEY : record.projectKey;
+    let group = grouped.get(key);
+    if (!group) {
+      group = {
+        key,
+        ungrouped,
+        label: ungrouped ? (uiText.ungrouped || "Ungrouped") : (record.projectLabel || record.projectKey),
+        path: record.projectPath || "",
+        records: []
+      };
+      grouped.set(key, group);
+    }
+    group.records.push(record);
+  }
+
+  const desired = Array.from(grouped.values()).filter((group) => !group.ungrouped);
+  const ungrouped = grouped.get(UNGROUPED_GROUP_KEY);
+  if (ungrouped) {
+    desired.push(ungrouped);
+  }
+
+  const seen = new Set();
+  let cursor = tabsEl.firstElementChild;
+  for (const group of desired) {
+    seen.add(group.key);
+    let host = tabGroupElements.get(group.key);
+    if (!host) {
+      const el = document.createElement("div");
+      el.className = "tab-group";
+      el.setAttribute("role", "group");
+      const labelEl = document.createElement("span");
+      labelEl.className = "tab-group-label";
+      const tabsHost = document.createElement("div");
+      tabsHost.className = "tab-group-tabs";
+      el.append(labelEl, tabsHost);
+      const groupKey = group.key;
+      el.addEventListener("contextmenu", (event) => {
+        if (event.target instanceof Element && event.target.closest(".tab-item")) {
+          return;
+        }
+        openGroupProjectMenu(event, groupKey);
+      });
+      host = { el, labelEl, tabsHost };
+      tabGroupElements.set(groupKey, host);
+    }
+
+    host.el.classList.toggle("ungrouped", group.ungrouped);
+    if (host.labelEl.textContent !== group.label) {
+      host.labelEl.textContent = group.label;
+    }
+    const labelTitle = group.path || group.label;
+    if (host.labelEl.title !== labelTitle) {
+      host.labelEl.title = labelTitle;
+    }
+    if (host.el.getAttribute("aria-label") !== group.label) {
+      host.el.setAttribute("aria-label", group.label);
+    }
+
+    if (cursor === host.el) {
+      cursor = cursor.nextElementSibling;
+    } else {
+      tabsEl.insertBefore(host.el, cursor);
+    }
+
+    for (let index = 0; index < group.records.length; index += 1) {
+      const tabEl = group.records[index].tabEl;
+      const current = host.tabsHost.children[index] || null;
+      if (current !== tabEl) {
+        host.tabsHost.insertBefore(tabEl, current);
+      }
+    }
+  }
+
+  for (const [key, host] of tabGroupElements) {
+    if (!seen.has(key)) {
+      host.el.remove();
+      tabGroupElements.delete(key);
+    }
+  }
+}
+
+function openGroupProjectMenu(event, groupKey) {
+  if (!event || typeof event.preventDefault !== "function" || groupKey === UNGROUPED_GROUP_KEY) {
+    return;
+  }
+  const record = Array.from(tabs.values()).find((rec) => rec.projectKey === groupKey);
+  if (!record || !record.projectPath) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  closeContextMenu();
+  const label = uiText.openProject || "Open Folder and Resume";
+  openActionMenu(event.clientX, event.clientY, [
+    {
+      label,
+      title: record.projectPath,
+      action: () => vscode.postMessage({ type: "openGroupProject", tabId: record.tabId })
+    }
+  ]);
+}
+
+function openTabProjectMenu(event, record) {
+  if (!event || typeof event.preventDefault !== "function" || !record || !record.projectKey || !record.projectPath) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  closeContextMenu();
+  const name = record.projectLabel || record.projectPath;
+  const template = uiText.openInProject || "Open in “{0}”";
+  openActionMenu(event.clientX, event.clientY, [
+    {
+      label: template.replace("{0}", name),
+      title: record.projectPath,
+      action: () => vscode.postMessage({ type: "openTabProject", tabId: record.tabId })
+    }
+  ]);
+}
+
 function renderTabElement(record) {
   const item = document.createElement("div");
   item.className = "tab-item";
@@ -249,6 +397,9 @@ function renderTabElement(record) {
   item.append(dot, label, closeBtn);
   item.addEventListener("click", () => {
     setActiveTab(record.tabId, true);
+  });
+  item.addEventListener("contextmenu", (event) => {
+    openTabProjectMenu(event, record);
   });
   return item;
 }
@@ -441,12 +592,15 @@ async function mountTabRestty(record) {
   }
 }
 
-function ensureTab(tab, activate) {
+function ensureTab(tab, activate, deferRender = false) {
   if (!tab || !tab.tabId) {
     return;
   }
   const existing = tabs.get(tab.tabId);
   if (existing) {
+    if (applyTabProject(existing, tab) && !deferRender) {
+      renderTabGroups();
+    }
     if (activate) {
       setActiveTab(tab.tabId, false);
     }
@@ -471,12 +625,18 @@ function ensureTab(tab, activate) {
     hibernated: false,
     lastActiveAt: Date.now(),
     backend: "",
+    projectKey: "",
+    projectLabel: "",
+    projectPath: "",
     mountSeq: 0,
     disposed: false
   };
+  applyTabProject(record, tab);
   record.tabEl = renderTabElement(record);
-  tabsEl?.appendChild(record.tabEl);
   tabs.set(tab.tabId, record);
+  if (!deferRender) {
+    renderTabGroups();
+  }
   enforceGpuTabPool(tab.tabId);
 
   if (activate || !activeTabId) {
@@ -498,14 +658,115 @@ function removeTab(tabId, nextActiveTabId) {
   record.tabEl?.remove();
   record.stageEl?.remove();
   tabs.delete(tabId);
+  renderTabGroups();
   setActiveTab(nextActiveTabId ?? (tabs.keys().next().value || null), false);
 }
 
-function closeContextMenu() {
-  if (contextMenuEl) {
-    contextMenuEl.remove();
-    contextMenuEl = null;
+function closeContextMenu(restoreFocus = false) {
+  const menu = contextMenuEl;
+  const returnFocus = menuReturnFocus;
+  contextMenuEl = null;
+  menuReturnFocus = null;
+  menu?.remove();
+  if (!restoreFocus) {
+    return;
   }
+  if (returnFocus?.isConnected && typeof returnFocus.focus === "function") {
+    returnFocus.focus();
+    return;
+  }
+  const active = activeTabId ? tabs.get(activeTabId) : null;
+  active?.restty?.focus?.();
+}
+
+function createContextMenu() {
+  const menu = document.createElement("div");
+  menu.className = "terminal-context-menu";
+  menu.setAttribute("role", "menu");
+  menu.addEventListener("contextmenu", (event) => event.preventDefault());
+  menu.addEventListener("keydown", (event) => {
+    const items = Array.from(menu.querySelectorAll(".terminal-context-menu-item"));
+    if (!items.length) {
+      return;
+    }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeContextMenu(true);
+      return;
+    }
+    const current = items.indexOf(document.activeElement);
+    let next = null;
+    if (event.key === "ArrowDown") {
+      next = current < 0 ? items[0] : items[(current + 1) % items.length];
+    } else if (event.key === "ArrowUp") {
+      next = current < 0 ? items[items.length - 1] : items[(current - 1 + items.length) % items.length];
+    } else if (event.key === "Home") {
+      next = items[0];
+    } else if (event.key === "End") {
+      next = items[items.length - 1];
+    }
+    if (next) {
+      event.preventDefault();
+      event.stopPropagation();
+      next.focus();
+    }
+  });
+  return menu;
+}
+
+function appendContextMenuItem(menu, entry) {
+  const item = document.createElement("button");
+  item.type = "button";
+  item.className = "terminal-context-menu-item";
+  item.setAttribute("role", "menuitem");
+  item.title = entry.title || entry.label;
+  const labelEl = document.createElement("span");
+  labelEl.className = "terminal-context-menu-label";
+  labelEl.textContent = entry.label;
+  item.append(labelEl);
+  if (entry.shortcut) {
+    const shortcutEl = document.createElement("span");
+    shortcutEl.className = "terminal-context-menu-shortcut";
+    shortcutEl.textContent = entry.shortcut;
+    item.append(shortcutEl);
+  }
+  item.addEventListener("click", () => {
+    closeContextMenu();
+    entry.action();
+  });
+  menu.append(item);
+}
+
+function positionContextMenu(menu, clientX, clientY, minY) {
+  document.body.append(menu);
+  const rect = menu.getBoundingClientRect();
+  const x = Math.max(6, Math.min(clientX, window.innerWidth - rect.width - 6));
+  const preferredY = Math.max(clientY, minY ?? 6);
+  const y = Math.max(6, Math.min(preferredY, window.innerHeight - rect.height - 6));
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+  contextMenuEl = menu;
+  menuReturnFocus =
+    document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+      ? document.activeElement
+      : null;
+  menu.querySelector(".terminal-context-menu-item")?.focus?.();
+}
+
+function openActionMenu(clientX, clientY, entries) {
+  if (!entries.length) {
+    return;
+  }
+  closeContextMenu();
+  const menu = createContextMenu();
+  for (const entry of entries) {
+    appendContextMenuItem(menu, entry);
+  }
+  const anchor = tabsEl?.parentElement ?? tabsEl;
+  const anchorRect = anchor?.getBoundingClientRect?.();
+  const minY = anchorRect && anchorRect.height > 0 ? anchorRect.bottom + 4 : undefined;
+  positionContextMenu(menu, clientX, clientY, minY);
 }
 
 function openContextMenu(clientX, clientY, record) {
@@ -515,30 +776,9 @@ function openContextMenu(clientX, clientY, record) {
   }
   closeContextMenu();
 
-  const menu = document.createElement("div");
-  menu.className = "terminal-context-menu";
-  menu.setAttribute("role", "menu");
-  menu.addEventListener("contextmenu", (event) => event.preventDefault());
-
+  const menu = createContextMenu();
   const addItem = (label, shortcut, action) => {
-    const item = document.createElement("button");
-    item.type = "button";
-    item.className = "terminal-context-menu-item";
-    item.setAttribute("role", "menuitem");
-    const labelEl = document.createElement("span");
-    labelEl.textContent = label;
-    item.append(labelEl);
-    if (shortcut) {
-      const shortcutEl = document.createElement("span");
-      shortcutEl.className = "terminal-context-menu-shortcut";
-      shortcutEl.textContent = shortcut;
-      item.append(shortcutEl);
-    }
-    item.addEventListener("click", () => {
-      closeContextMenu();
-      action();
-    });
-    menu.append(item);
+    appendContextMenuItem(menu, { label, shortcut, action });
   };
 
   const addSeparator = () => {
@@ -575,13 +815,7 @@ function openContextMenu(clientX, clientY, record) {
     menu.append(hint);
   }
 
-  document.body.append(menu);
-  const rect = menu.getBoundingClientRect();
-  const x = Math.max(6, Math.min(clientX, window.innerWidth - rect.width - 6));
-  const y = Math.max(6, Math.min(clientY, window.innerHeight - rect.height - 6));
-  menu.style.left = `${x}px`;
-  menu.style.top = `${y}px`;
-  contextMenuEl = menu;
+  positionContextMenu(menu, clientX, clientY);
 }
 
 function updateMouseHint() {
@@ -637,8 +871,9 @@ window.addEventListener("message", (event) => {
     case "syncTabs": {
       const list = Array.isArray(msg.tabs) ? msg.tabs : [];
       for (const tab of list) {
-        ensureTab(tab, tab.tabId === msg.activeTabId);
+        ensureTab(tab, tab.tabId === msg.activeTabId, true);
       }
+      renderTabGroups();
       if (msg.activeTabId) {
         setActiveTab(msg.activeTabId, false);
       } else {
@@ -648,6 +883,13 @@ window.addEventListener("message", (event) => {
     }
     case "openTab": {
       ensureTab(msg.tab, Boolean(msg.activate));
+      break;
+    }
+    case "updateTabProject": {
+      const rec = typeof msg.tabId === "string" ? tabs.get(msg.tabId) : null;
+      if (rec && applyTabProject(rec, msg)) {
+        renderTabGroups();
+      }
       break;
     }
     case "activateTab": {
@@ -886,16 +1128,14 @@ document.addEventListener(
     if (event.key === "Escape" && contextMenuEl) {
       event.preventDefault();
       event.stopPropagation();
-      closeContextMenu();
-      const active = activeTabId ? tabs.get(activeTabId) : null;
-      active?.restty?.focus?.();
+      closeContextMenu(true);
     }
   },
   true
 );
 
-window.addEventListener("resize", closeContextMenu);
-window.addEventListener("blur", closeContextMenu);
+window.addEventListener("resize", () => closeContextMenu());
+window.addEventListener("blur", () => closeContextMenu());
 window.addEventListener("focus", () => {
   vscode.postMessage({ type: "surfaceFocus" });
 });

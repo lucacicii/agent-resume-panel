@@ -218,7 +218,7 @@ function openFallbackNewSessionTerminal(
 
   if (resumeTerminalSetting() === "webview") {
     const options = {
-      key: `new:${provider}:${++localNewSessionSeq}`,
+      key: `new:${provider}:${Date.now().toString(36)}:${++localNewSessionSeq}`,
       title: t("terminal.nameNewSession", providerRegistry.labelOf(provider)),
       cwd: projectPath || undefined,
       command,

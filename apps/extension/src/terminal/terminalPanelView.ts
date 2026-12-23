@@ -1,6 +1,7 @@
 import * as crypto from "node:crypto";
 import { TextDecoder } from "node:util";
 import * as vscode from "vscode";
+import { loadCatalogSettings } from "../catalog/config";
 import type { HcAttachStream } from "../herdr/hcClient";
 import type { HerdrSessionTracker } from "../herdr/herdrSessionTracker";
 import { t } from "../i18n";
@@ -18,6 +19,7 @@ import {
   rewriteKittyFileMediaToDirect
 } from "./herdrTerminalHost";
 import { type LocalPtyProcess, spawnLocalPty } from "./localPty";
+import { resolveTerminalProjectGroup } from "./terminalProjectGroup";
 import {
   onDidChangeWebviewTerminalConfig,
   readWebviewTerminalConfig,
@@ -56,6 +58,37 @@ export interface OpenLocalWebviewTerminalOptions {
   onFallbackToNative: () => void;
 }
 
+export type TransferredTerminalLocation = "panel" | "editorBeside";
+
+export interface TransferredLocalTab {
+  kind: "local";
+  key: string;
+  title: string;
+  cwd?: string;
+  command?: string;
+  initialText?: string;
+  provider?: string;
+  projectPath?: string;
+  projectKey: string;
+  active: boolean;
+}
+
+export interface TransferredHerdrTab {
+  kind: "herdr";
+  address: string;
+  title: string;
+  projectKey: string;
+  active: boolean;
+}
+
+export type TransferredTerminalTab = TransferredLocalTab | TransferredHerdrTab;
+
+export interface OpenLocalTerminalBehavior {
+  activate?: boolean;
+  revealSurface?: boolean;
+  preserveFocus?: boolean;
+}
+
 export interface LocalWebviewNoteTarget {
   id: string;
   label: string;
@@ -91,6 +124,12 @@ interface BasePanelSession {
   connectionState: ConnectionState;
   seq: number;
   dims: { cols: number; rows: number };
+  projectKey: string;
+  projectLabel: string;
+  projectPath: string;
+  projectSourcePath: string;
+  projectLoaded: boolean;
+  projectSeq: number;
   batcher?: OutputBatcher;
   kittyState?: KittyMediaRewriteState;
   bracketedPaste: BracketedPasteTracker;
@@ -179,7 +218,10 @@ function buildMultiTabWebviewHtml(
       paste: t("webview.terminalPanel.paste"),
       mouseHint: t("webview.terminalPanel.mouseHint"),
       mouseMenuHint: t("webview.terminalPanel.mouseMenuHint"),
-      mouseHintDismiss: t("webview.terminalPanel.mouseHintDismiss")
+      mouseHintDismiss: t("webview.terminalPanel.mouseHintDismiss"),
+      ungrouped: t("webview.terminalPanel.ungrouped"),
+      openProject: t("menu.project.openProject"),
+      openInProject: t("webview.terminalPanel.openInProject")
     }
   }).replace(/</g, "\\u003c");
 
@@ -290,6 +332,11 @@ class MultiTabWebviewTerminalHost {
       return;
     }
     this.trackerListener = tracker.onDidChange(() => {
+      for (const session of this.sessions.values()) {
+        if (session.kind === "herdr") {
+          this.refreshProjectGroup(session);
+        }
+      }
       if (!tracker.isDaemonAvailable()) {
         return;
       }
@@ -300,6 +347,11 @@ class MultiTabWebviewTerminalHost {
         }
       }
     });
+    for (const session of this.sessions.values()) {
+      if (session.kind === "herdr") {
+        this.refreshProjectGroup(session);
+      }
+    }
   }
 
   attachWebview(webview: vscode.Webview, fontResourceRoots?: vscode.Uri[]): void {
@@ -412,6 +464,73 @@ class MultiTabWebviewTerminalHost {
     return addresses;
   }
 
+  snapshotTransferredTabs(): TransferredTerminalTab[] {
+    const tabs: TransferredTerminalTab[] = [];
+    for (const session of this.sessions.values()) {
+      const active = session.tabId === this.activeTabId;
+      if (session.kind === "herdr") {
+        tabs.push({
+          kind: "herdr",
+          address: session.address,
+          title: session.shortTitle,
+          projectKey: session.projectKey,
+          active
+        });
+      } else {
+        const options = session.options;
+        tabs.push({
+          kind: "local",
+          key: options.key,
+          title: session.title,
+          cwd: options.cwd,
+          command: options.command,
+          initialText: options.initialText,
+          provider: options.provider,
+          projectPath: options.projectPath,
+          projectKey: session.projectKey,
+          active
+        });
+      }
+    }
+    return tabs;
+  }
+
+  async closeTransferredTabs(tabs: TransferredTerminalTab[]): Promise<void> {
+    const exits: Promise<void>[] = [];
+    for (const tab of tabs) {
+      const tabId = tab.kind === "herdr" ? this.herdrTabId(tab.address) : this.localTabId(tab.key);
+      const session = this.sessions.get(tabId);
+      if (!session) {
+        continue;
+      }
+      if (session.kind === "local" && session.pty) {
+        const pty = session.pty;
+        exits.push(
+          new Promise<void>((resolve) => {
+            let settled = false;
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const finish = (): void => {
+              if (settled) {
+                return;
+              }
+              settled = true;
+              clearTimeout(timer);
+              resolve();
+            };
+            timer = setTimeout(finish, 1000);
+            pty.onExit(finish);
+          })
+        );
+      }
+      this.closeSession(tabId, false);
+    }
+    await Promise.all(exits);
+  }
+
+  showSurface(preserveFocus = false): void {
+    this.surface.ensureSurfaceVisible(preserveFocus);
+  }
+
   closeFocusedSession(): boolean {
     if (!this.isEffectivelyFocused()) {
       return false;
@@ -475,7 +594,9 @@ class MultiTabWebviewTerminalHost {
     preserveFocus = false
   ): void {
     const tabId = this.herdrTabId(address);
-    if (this.sessions.has(tabId)) {
+    const existing = this.sessions.get(tabId);
+    if (existing) {
+      this.refreshProjectGroup(existing);
       if (activate) {
         this.activateTab(tabId);
         if (revealSurface) {
@@ -495,6 +616,12 @@ class MultiTabWebviewTerminalHost {
       connectionState: "connecting",
       seq: 0,
       dims: { cols: 120, rows: this.surface.defaultRows },
+      projectKey: "",
+      projectLabel: "",
+      projectPath: "",
+      projectSourcePath: "",
+      projectLoaded: false,
+      projectSeq: 0,
       bracketedPaste: new BracketedPasteTracker(),
       pendingPrefill: [],
       waitingForDaemon: false,
@@ -506,17 +633,27 @@ class MultiTabWebviewTerminalHost {
     }
     this.notifyHerdrTabsChanged();
     this.notifyWebviewTabOpened(session, activate);
+    this.refreshProjectGroup(session);
     if (activate && revealSurface) {
       this.surface.ensureSurfaceVisible(preserveFocus);
     }
     this.notifyHerdrStateChanged();
   }
 
-  openLocal(options: OpenLocalWebviewTerminalOptions): void {
+  openLocal(options: OpenLocalWebviewTerminalOptions, behavior?: OpenLocalTerminalBehavior): void {
+    const activate = behavior?.activate !== false;
+    const revealSurface = behavior?.revealSurface !== false;
+    const preserveFocus = behavior?.preserveFocus === true;
     const tabId = this.localTabId(options.key);
-    if (this.sessions.has(tabId)) {
-      this.activateTab(tabId);
-      this.surface.ensureSurfaceVisible();
+    const existing = this.sessions.get(tabId);
+    if (existing) {
+      this.refreshProjectGroup(existing);
+      if (activate) {
+        this.activateTab(tabId);
+        if (revealSurface) {
+          this.surface.ensureSurfaceVisible(preserveFocus);
+        }
+      }
       return;
     }
 
@@ -529,19 +666,33 @@ class MultiTabWebviewTerminalHost {
       connectionState: "connecting",
       seq: 0,
       dims: { cols: 120, rows: this.surface.defaultRows },
+      projectKey: "",
+      projectLabel: "",
+      projectPath: "",
+      projectSourcePath: "",
+      projectLoaded: false,
+      projectSeq: 0,
       bracketedPaste: new BracketedPasteTracker(),
       hibernated: false,
       replayBuffer: "",
       onFallbackToNative: options.onFallbackToNative
     };
     this.sessions.set(tabId, session);
-    this.activeTabId = tabId;
-    this.notifyWebviewTabOpened(session, true);
-    this.surface.ensureSurfaceVisible();
+    if (activate || !this.activeTabId) {
+      this.activeTabId = tabId;
+    }
+    this.notifyWebviewTabOpened(session, activate);
+    this.refreshProjectGroup(session);
+    if (activate && revealSurface) {
+      this.surface.ensureSurfaceVisible(preserveFocus);
+    }
   }
 
   private openNewLocalTerminal(): void {
-    const index = ++this.localShellTerminalSeq;
+    let index = ++this.localShellTerminalSeq;
+    while (this.sessions.has(this.localTabId(`shell:${index}`))) {
+      index = ++this.localShellTerminalSeq;
+    }
     const title = t("terminal.nameLocal", index);
     const cwd = resolveNewTerminalCwd();
     const openNative = (): void => {
@@ -656,20 +807,127 @@ class MultiTabWebviewTerminalHost {
     }
     void this.webview.postMessage({
       type: "openTab",
-      tab: { tabId: session.tabId, title: session.title, shortTitle: session.shortTitle },
+      tab: this.tabPayload(session),
       activate
     });
+  }
+
+  private tabPayload(session: PanelSession): {
+    tabId: string;
+    title: string;
+    shortTitle: string;
+    projectKey: string;
+    projectLabel: string;
+    projectPath: string;
+  } {
+    return {
+      tabId: session.tabId,
+      title: session.title,
+      shortTitle: session.shortTitle,
+      projectKey: session.projectKey,
+      projectLabel: session.projectLabel,
+      projectPath: session.projectPath
+    };
+  }
+
+  private projectSourcePathFor(session: PanelSession): string {
+    if (session.kind === "local") {
+      return session.options.projectPath?.trim() || session.options.cwd?.trim() || "";
+    }
+    const tracker = this.tracker ?? session.tracker;
+    const term = tracker?.getTerminalByAddress(session.address);
+    if (!term) {
+      return "";
+    }
+    return term.labels?.workspace?.trim() || term.foreground?.cwd?.trim() || term.cwd?.trim() || "";
+  }
+
+  private refreshProjectGroup(session: PanelSession): void {
+    const sourcePath = this.projectSourcePathFor(session);
+    if (session.projectLoaded && session.projectSourcePath === sourcePath) {
+      return;
+    }
+    session.projectSourcePath = sourcePath;
+    const seq = ++session.projectSeq;
+    if (!sourcePath) {
+      session.projectLoaded = true;
+      this.applyProjectGroup(session, undefined);
+      return;
+    }
+    void resolveTerminalProjectGroup(loadCatalogSettings().dbPath, sourcePath)
+      .then((group) => {
+        if (seq !== session.projectSeq || this.sessions.get(session.tabId) !== session) {
+          return;
+        }
+        session.projectLoaded = true;
+        this.applyProjectGroup(session, group);
+      })
+      .catch(() => {
+        if (seq !== session.projectSeq || this.sessions.get(session.tabId) !== session) {
+          return;
+        }
+        session.projectLoaded = false;
+        this.applyProjectGroup(session, undefined);
+      });
+  }
+
+  private applyProjectGroup(session: PanelSession, group: { key: string; label: string; path: string } | undefined): void {
+    const projectKey = group?.key ?? "";
+    const projectLabel = group?.label ?? "";
+    const projectPath = group?.path ?? "";
+    if (
+      session.projectKey === projectKey &&
+      session.projectLabel === projectLabel &&
+      session.projectPath === projectPath
+    ) {
+      return;
+    }
+    session.projectKey = projectKey;
+    session.projectLabel = projectLabel;
+    session.projectPath = projectPath;
+    if (!this.webview || !this.viewReady) {
+      return;
+    }
+    void this.webview.postMessage({
+      type: "updateTabProject",
+      tabId: session.tabId,
+      projectKey,
+      projectLabel,
+      projectPath
+    });
+  }
+
+  private async openSessionProject(session: PanelSession, resume: boolean): Promise<void> {
+    if (!session.projectKey || !session.projectPath) {
+      return;
+    }
+    const projectId = session.projectKey.startsWith("id:") ? session.projectKey.slice(3) : undefined;
+    const node = {
+      kind: "project",
+      projectPath: session.projectPath,
+      projectId,
+      groupKey: session.projectKey,
+      terminalGroupKey: session.projectKey,
+      sessions: []
+    };
+    if (!resume) {
+      await vscode.commands.executeCommand("agentResume.openFolder", node);
+      return;
+    }
+    const status = await vscode.commands.executeCommand<"opened" | "empty" | "cancelled">(
+      "agentResume.openProject",
+      node
+    );
+    if (status === "empty") {
+      await vscode.commands.executeCommand("agentResume.openFolder", node);
+    }
   }
 
   private handleMessage(msg: IncomingPanelMessage): void {
     switch (msg.type) {
       case "viewReady": {
         this.viewReady = true;
-        const tabs = Array.from(this.sessions.values()).map((s) => ({
-          tabId: s.tabId,
-          title: s.title,
-          shortTitle: s.shortTitle
-        }));
+        const tabs = Array.from(this.sessions.values()).map((s) => this.tabPayload(s));
         void this.webview?.postMessage({
           type: "syncTabs",
           tabs,
@@ -704,6 +962,20 @@ class MultiTabWebviewTerminalHost {
       case "closeTab": {
         if (typeof msg.tabId === "string") {
           this.closeSession(msg.tabId, false);
+        }
+        return;
+      }
+      case "openTabProject": {
+        const session = typeof msg.tabId === "string" ? this.sessions.get(msg.tabId) : undefined;
+        if (session) {
+          void this.openSessionProject(session, false);
+        }
+        return;
+      }
+      case "openGroupProject": {
+        const session = typeof msg.tabId === "string" ? this.sessions.get(msg.tabId) : undefined;
+        if (session) {
+          void this.openSessionProject(session, true);
         }
         return;
       }
@@ -1362,8 +1634,20 @@ export class TerminalPanelViewProvider implements vscode.WebviewViewProvider {
     );
   }
 
-  openLocal(options: OpenLocalWebviewTerminalOptions): void {
-    this.host.openLocal(options);
+  openLocal(options: OpenLocalWebviewTerminalOptions, behavior?: OpenLocalTerminalBehavior): void {
+    this.host.openLocal(options, behavior);
+  }
+
+  snapshotTransferredTabs(): TransferredTerminalTab[] {
+    return this.host.snapshotTransferredTabs();
+  }
+
+  closeTransferredTabs(tabs: TransferredTerminalTab[]): Promise<void> {
+    return this.host.closeTransferredTabs(tabs);
+  }
+
+  showTransferredTabsSurface(): void {
+    this.host.showSurface(false);
   }
 
   listLocalNoteTargets(): LocalWebviewNoteTarget[] {
@@ -1473,12 +1757,24 @@ export class EditorWebviewTerminalHost {
     );
   }
 
-  openLocal(options: OpenLocalWebviewTerminalOptions): void {
+  openLocal(options: OpenLocalWebviewTerminalOptions, behavior?: OpenLocalTerminalBehavior): void {
     if (!this.extensionUri) {
       options.onFallbackToNative();
       return;
     }
-    this.host.openLocal(options);
+    this.host.openLocal(options, behavior);
+  }
+
+  snapshotTransferredTabs(): TransferredTerminalTab[] {
+    return this.host.snapshotTransferredTabs();
+  }
+
+  closeTransferredTabs(tabs: TransferredTerminalTab[]): Promise<void> {
+    return this.host.closeTransferredTabs(tabs);
+  }
+
+  showTransferredTabsSurface(): void {
+    this.host.showSurface(true);
   }
 
   restorePanel(
@@ -1489,8 +1785,13 @@ export class EditorWebviewTerminalHost {
       tracker: HerdrSessionTracker,
       address: string,
       title: string
-    ) => () => void
+    ) => () => void,
+    options: { skipPersisted?: boolean } = {}
   ): void {
+    if (options.skipPersisted) {
+      deserializedPanel.dispose();
+      return;
+    }
     const resolvedTracker = tracker ?? this.tracker;
     const parsed = state as PersistedEditorState | undefined;
     const restoredTabs: Array<{ address: string; title: string }> = [];
