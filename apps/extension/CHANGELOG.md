@@ -19,6 +19,7 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 #### 新增
 
 - **Agent Terminal（macOS）支持 `Cmd+W` 关闭当前会话**：终端聚焦时拦截系统关闭快捷键，改为关闭当前会话而非编辑器标签；首次触发会提示该快捷键行为，焦点移出终端后恢复默认 `Cmd+W`。
+- **Agent Terminal 标签按项目分组并支持整组迁移**：终端标签按所属项目分组展示，未归属项目的标签归入「未分组」并排在最后；点击分组标题可折叠或展开，分组右键支持「打开文件夹并恢复」，标签右键可打开所属项目文件夹；「打开文件夹并恢复」只迁移当前项目分组的终端，并等待旧窗口关闭相关标签后再恢复新窗口中的终端。
 - **「新功能」弹窗提示安装 Herdr 以保持 Agent 会话后台运行**：启用 Herdr 且未安装 `herdr-core` 或 Herdr Bridge 时，更新日志弹窗展示提醒与一键安装/了解更多按钮。
 
 ### [2.47.0]
@@ -1135,6 +1136,7 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 #### Added
 
 - **Agent Terminal (macOS) closes the active session on `Cmd+W`**: while the terminal is focused, the shortcut closes the active terminal session instead of the editor tab; a one-time notice explains the behavior, and default `Cmd+W` resumes when focus leaves the terminal.
+- **Agent Terminal tabs grouped by project with scoped transfer**: open terminal tabs are grouped by project in the tab bar, with ungrouped tabs shown last; click a group label to collapse or expand it, right-click a group to "Open Folder and Resume", or a tab to open its project folder; Open Folder and Resume transfers only that project group's terminals and waits for the old tabs to close before restoring sessions in the new window.
 - **What's New popup recommends Herdr for keeping agent sessions alive**: when Herdr is enabled and `herdr-core` or Herdr Bridge is not installed, the changelog popup shows an alert with install and learn-more actions.
 
 ### [2.47.0]
