@@ -1466,6 +1466,11 @@
         "command": "agentResume.reportIssue",
         "title": "Report Issue",
         "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.closeActiveTerminalSession",
+        "title": "Close Active Terminal Session",
+        "category": "Agent Resume"
       }
     ],
     "menus": {
@@ -1629,6 +1634,10 @@
         {
           "command": "agentResume.quickSwitchToggleScope",
           "when": "false"
+        },
+        {
+          "command": "agentResume.closeActiveTerminalSession",
+          "when": "false"
         }
       ]
     },
@@ -1684,6 +1693,11 @@
         "command": "agentResume.quickSwitchToggleScope",
         "key": "alt+right",
         "when": "agentResume.quickSwitchActive"
+      },
+      {
+        "command": "agentResume.closeActiveTerminalSession",
+        "mac": "cmd+w",
+        "when": "agentResume.terminalFocused"
       }
     ]
   }

@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **Agent Terminal（macOS）支持 `Cmd+W` 关闭当前会话**：终端聚焦时拦截系统关闭快捷键，改为关闭当前会话而非编辑器标签；首次触发会提示该快捷键行为，焦点移出终端后恢复默认 `Cmd+W`。
+
 ### [2.47.0]
 
 #### 新增
@@ -1114,6 +1118,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **Agent Terminal (macOS) closes the active session on `Cmd+W`**: while the terminal is focused, the shortcut closes the active terminal session instead of the editor tab; a one-time notice explains the behavior, and default `Cmd+W` resumes when focus leaves the terminal.
 
 ### [2.47.0]
 

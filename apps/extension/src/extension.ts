@@ -50,7 +50,11 @@ import { truncateText } from "./util/dialogText";
 import { agentIconPath } from "./icons/agentIcons";
 import { openCodexAppProject } from "./terminal/codexApp";
 import { openInGhostty, openProjectInGhostty } from "./terminal/ghosttyTerminal";
-import { TERMINAL_PANEL_VIEW_ID, terminalPanelViewProvider } from "./terminal/terminalPanelView";
+import {
+  editorWebviewTerminalHost,
+  TERMINAL_PANEL_VIEW_ID,
+  terminalPanelViewProvider
+} from "./terminal/terminalPanelView";
 import { resumeTerminalSetting } from "./terminal/terminalLocation";
 import { HerdrSessionTracker } from "./herdr/herdrSessionTracker";
 import {
@@ -367,6 +371,11 @@ function normalizePathForMatch(dir?: string): string {
 
 export async function activate(context: vscode.ExtensionContext): Promise<AgentResumePanelApi> {
   extensionContext = context;
+  const terminalCloseShortcutNoticeKey = "agentResume.cmdWCloseSessionNoticeShown";
+  let terminalCloseShortcutNoticeShown = context.globalState.get<boolean>(
+    terminalCloseShortcutNoticeKey,
+    false
+  );
   const pluginHost = new ExtensionPluginHost(panelHomeFromConfig());
   context.subscriptions.push(pluginHost);
   await pluginHost.initialize();
@@ -835,6 +844,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
         }
       }
     },
+    vscode.commands.registerCommand("agentResume.closeActiveTerminalSession", () => {
+      const closed =
+        editorWebviewTerminalHost.closeFocusedSession() ||
+        terminalPanelViewProvider.closeFocusedSession();
+      if (!closed || terminalCloseShortcutNoticeShown) {
+        return;
+      }
+      terminalCloseShortcutNoticeShown = true;
+      void context.globalState.update(terminalCloseShortcutNoticeKey, true);
+      void vscode.window.showInformationMessage(
+        t("notification.terminalCloseSessionShortcut", "Cmd+W")
+      );
+    }),
     vscode.commands.registerCommand("agentResume.refresh", () => refresh(tree, true)),
     vscode.commands.registerCommand("agentResume.refreshGtd", () => refresh(tree, true)),
     vscode.commands.registerCommand("agentResume.refreshAcpChats", () => refreshAcpChats(acpTree, true)),

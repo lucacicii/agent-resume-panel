@@ -26,6 +26,24 @@ import {
 
 export const TERMINAL_PANEL_VIEW_ID = "agentResume.terminalPanelView";
 export const HERDR_WEBVIEW_VIEW_TYPE = "agentResume.herdrTerminal";
+export const TERMINAL_FOCUSED_CONTEXT = "agentResume.terminalFocused";
+
+const focusedTerminalHosts = new Set<MultiTabWebviewTerminalHost>();
+let terminalFocusedContextPublished: boolean | undefined;
+
+function publishTerminalHostFocus(host: MultiTabWebviewTerminalHost, focused: boolean): void {
+  if (focused) {
+    focusedTerminalHosts.add(host);
+  } else {
+    focusedTerminalHosts.delete(host);
+  }
+  const anyFocused = focusedTerminalHosts.size > 0;
+  if (terminalFocusedContextPublished === anyFocused) {
+    return;
+  }
+  terminalFocusedContextPublished = anyFocused;
+  void vscode.commands.executeCommand("setContext", TERMINAL_FOCUSED_CONTEXT, anyFocused);
+}
 
 export interface OpenLocalWebviewTerminalOptions {
   key: string;
@@ -294,6 +312,7 @@ class MultiTabWebviewTerminalHost {
     this.webview = webview;
     this.viewReady = false;
     this.webviewFocused = false;
+    publishTerminalHostFocus(this, false);
 
     const config = readWebviewTerminalConfig();
     const fonts = resolveLocalTerminalFonts(config.fontFamily);
@@ -331,6 +350,7 @@ class MultiTabWebviewTerminalHost {
     this.webview = undefined;
     this.viewReady = false;
     this.webviewFocused = false;
+    publishTerminalHostFocus(this, false);
     if (closeAllSessions) {
       for (const session of this.sessions.values()) {
         session.seq += 1;
@@ -392,8 +412,24 @@ class MultiTabWebviewTerminalHost {
     return addresses;
   }
 
+  closeFocusedSession(): boolean {
+    if (!this.isEffectivelyFocused()) {
+      return false;
+    }
+    const tabId = this.activeTabId;
+    if (!tabId || !this.sessions.has(tabId)) {
+      return false;
+    }
+    this.closeSession(tabId, false);
+    return true;
+  }
+
+  private isEffectivelyFocused(): boolean {
+    return this.webviewFocused && this.surface.isSurfaceVisible();
+  }
+
   getActiveHerdrAddress(): string | undefined {
-    if (!this.webviewFocused || !this.surface.isSurfaceVisible()) {
+    if (!this.isEffectivelyFocused()) {
       return undefined;
     }
     const session = this.activeTabId ? this.sessions.get(this.activeTabId) : undefined;
@@ -554,7 +590,8 @@ class MultiTabWebviewTerminalHost {
   }
 
   syncHerdrFocus(): void {
-    const focused = this.webviewFocused && this.surface.isSurfaceVisible();
+    const focused = this.isEffectivelyFocused();
+    publishTerminalHostFocus(this, focused);
     for (const session of this.sessions.values()) {
       if (session.kind === "herdr") {
         const isActiveFocused = focused && session.tabId === this.activeTabId;
@@ -1297,6 +1334,10 @@ export class TerminalPanelViewProvider implements vscode.WebviewViewProvider {
     return this.host.closeHerdr(address);
   }
 
+  closeFocusedSession(): boolean {
+    return this.host.closeFocusedSession();
+  }
+
   sendHerdrInput(address: string, text: string, preserveFocus = false): Promise<boolean> {
     return this.host.sendHerdrInput(address, text, preserveFocus);
   }
@@ -1361,6 +1402,7 @@ export class EditorWebviewTerminalHost {
       onLastTabClosed: () => {
         const panel = this.panel;
         this.panel = undefined;
+        this.host.syncHerdrFocus();
         panel?.dispose();
         refreshHerdrWindowState();
       },
@@ -1397,6 +1439,10 @@ export class EditorWebviewTerminalHost {
 
   closeHerdr(address: string): boolean {
     return this.host.closeHerdr(address);
+  }
+
+  closeFocusedSession(): boolean {
+    return this.host.closeFocusedSession();
   }
 
   sendHerdrInput(address: string, text: string, preserveFocus = false): Promise<boolean> {
