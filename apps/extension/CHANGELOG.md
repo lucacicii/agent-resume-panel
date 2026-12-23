@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.48.0]
+
 #### 变更
 
 - **恢复会话默认终端改为高性能 Webview**：`agentResume.resumeTerminal` 的默认值由 `vscode` 改为 `webview`（Herdr 的 `auto` 默认展示也会跟随为 Webview）；已显式保存过设置的用户不受影响，仍可在设置中切回原生终端或 Ghostty。
@@ -1123,6 +1125,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.48.0]
 
 #### Changed
 
