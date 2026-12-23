@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 变更
+
+- **恢复会话默认终端改为高性能 Webview**：`agentResume.resumeTerminal` 的默认值由 `vscode` 改为 `webview`（Herdr 的 `auto` 默认展示也会跟随为 Webview）；已显式保存过设置的用户不受影响，仍可在设置中切回原生终端或 Ghostty。
+
 #### 新增
 
 - **Agent Terminal（macOS）支持 `Cmd+W` 关闭当前会话**：终端聚焦时拦截系统关闭快捷键，改为关闭当前会话而非编辑器标签；首次触发会提示该快捷键行为，焦点移出终端后恢复默认 `Cmd+W`。
@@ -1118,6 +1122,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Changed
+
+- **Default resume terminal is now the high-performance Webview**: `agentResume.resumeTerminal` now defaults to `webview` instead of `vscode` (Herdr's `auto` display follows it and therefore becomes Webview by default). Explicitly saved user settings are unchanged, and native terminal or Ghostty remain selectable in Settings.
 
 #### Added
 

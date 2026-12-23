@@ -439,7 +439,7 @@
             "High-performance GPU Webview terminal (restty, Kitty graphics)",
             "External Ghostty terminal"
           ],
-          "default": "vscode",
+          "default": "webview",
           "description": "Terminal used by default when clicking a session or choosing Resume Session. Webview uses a high-performance GPU/WASM terminal with Kitty graphics; Ghostty uses the Ghostty launch mode and executable settings; VS Code terminals follow terminalLocation."
         },
         "agentResume.nestProjectsByDirectory": {

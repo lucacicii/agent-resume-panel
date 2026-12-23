@@ -17,7 +17,7 @@ export type ResumeTerminalSetting = "vscode" | "webview" | "ghostty";
 
 /** Which terminal runs the default resume action, from `agentResume.resumeTerminal`. */
 export function resumeTerminalSetting(): ResumeTerminalSetting {
-  const raw = vscode.workspace.getConfiguration("agentResume").get<string>("resumeTerminal", "vscode");
+  const raw = vscode.workspace.getConfiguration("agentResume").get<string>("resumeTerminal", "webview");
   if (raw === "ghostty" || raw === "webview") {
     return raw;
   }

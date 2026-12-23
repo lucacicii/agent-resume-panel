@@ -342,7 +342,7 @@ export function getSettingSections(): SettingSection[] {
               label: t("settings.fieldResumeTerminalLabel"),
               description: t("settings.fieldResumeTerminalDescription"),
               type: "enum",
-              default: "vscode",
+              default: "webview",
               enum: ["vscode", "webview", "ghostty"],
               enumLabels: {
                 vscode: t("settings.enum.resumeTerminalVscode"),
