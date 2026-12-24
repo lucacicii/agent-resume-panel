@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.49.0]
+
 #### 新增
 
 - **Agent Terminal 支持 `Cmd+T` / `Ctrl+T` 新建会话，`+` 按钮行为可配置**：新增设置 `agentResume.agentTerminalNewSession`，默认复用「编辑器新建会话提供商」启动默认 Agent（ACP 提供商打开 ACP 聊天面板，CLI 提供商沿用默认启动流程），也可切换为新建普通终端会话。
@@ -1130,6 +1132,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.49.0]
 
 #### Added
 
