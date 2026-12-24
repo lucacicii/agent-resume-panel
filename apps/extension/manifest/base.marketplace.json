@@ -656,6 +656,19 @@
           "type": "string",
           "description": "Agent provider id (CLI or ACP Chat, including approved plugin ids) started by the editor title bar New Session button. Unset or invalid values fall back to the default registered provider."
         },
+        "agentResume.agentTerminalNewSession": {
+          "type": "string",
+          "enum": [
+            "terminal",
+            "defaultAgent"
+          ],
+          "enumDescriptions": [
+            "Open a new plain terminal session.",
+            "Start a new default agent session configured by Editor New Session Provider."
+          ],
+          "default": "defaultAgent",
+          "description": "What Agent Terminal Cmd/Ctrl+T and the + button create: the default agent session configured by Editor New Session Provider, or a plain terminal session."
+        },
         "agentResume.claudeResumeMode": {
           "type": "string",
           "enum": [
@@ -1471,6 +1484,11 @@
         "command": "agentResume.closeActiveTerminalSession",
         "title": "Close Active Terminal Session",
         "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.newActiveTerminalSession",
+        "title": "New Terminal Session",
+        "category": "Agent Resume"
       }
     ],
     "menus": {
@@ -1638,6 +1656,10 @@
         {
           "command": "agentResume.closeActiveTerminalSession",
           "when": "false"
+        },
+        {
+          "command": "agentResume.newActiveTerminalSession",
+          "when": "false"
         }
       ]
     },
@@ -1697,6 +1719,12 @@
       {
         "command": "agentResume.closeActiveTerminalSession",
         "mac": "cmd+w",
+        "when": "agentResume.terminalFocused"
+      },
+      {
+        "command": "agentResume.newActiveTerminalSession",
+        "key": "ctrl+t",
+        "mac": "cmd+t",
         "when": "agentResume.terminalFocused"
       }
     ]

@@ -51,6 +51,7 @@ import { agentIconPath } from "./icons/agentIcons";
 import { openCodexAppProject } from "./terminal/codexApp";
 import { openInGhostty, openProjectInGhostty } from "./terminal/ghosttyTerminal";
 import {
+  agentTerminalNewSessionAction,
   editorWebviewTerminalHost,
   TERMINAL_PANEL_VIEW_ID,
   terminalPanelViewProvider
@@ -872,6 +873,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
       void vscode.window.showInformationMessage(
         t("notification.terminalCloseSessionShortcut", "Cmd+W")
       );
+    }),
+    vscode.commands.registerCommand("agentResume.newActiveTerminalSession", async (arg?: unknown) => {
+      const fromPanel = arg === "panel";
+      if (!fromPanel && !editorWebviewTerminalHost.isFocused() && !terminalPanelViewProvider.isFocused()) {
+        return;
+      }
+      if (agentTerminalNewSessionAction() === "defaultAgent") {
+        await newSessionFromEditor(context, tree, acpTree, acpChatManager);
+        return;
+      }
+      if (fromPanel) {
+        return;
+      }
+      editorWebviewTerminalHost.newFocusedSession() || terminalPanelViewProvider.newFocusedSession();
     }),
     vscode.commands.registerCommand("agentResume.refresh", () => refresh(tree, true)),
     vscode.commands.registerCommand("agentResume.refreshGtd", () => refresh(tree, true)),

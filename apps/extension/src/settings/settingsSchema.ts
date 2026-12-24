@@ -212,6 +212,18 @@ export function getSettingSections(): SettingSection[] {
               providerRegistry.acpPlugins().map((p) => [`acp:${p.manifest.id}`, `ACP · ${p.manifest.label}`])
             )
           }
+        },
+        {
+          key: "agentTerminalNewSession",
+          label: t("settings.fieldAgentTerminalNewSessionLabel"),
+          description: t("settings.fieldAgentTerminalNewSessionDescription"),
+          type: "enum",
+          default: "defaultAgent",
+          enum: ["terminal", "defaultAgent"],
+          enumLabels: {
+            terminal: t("settings.enum.agentTerminalNewSessionTerminal"),
+            defaultAgent: t("settings.enum.agentTerminalNewSessionDefaultAgent")
+          }
         }
       ]
     },

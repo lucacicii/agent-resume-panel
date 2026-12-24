@@ -270,6 +270,15 @@ function resolveNewTerminalCwd(): string | undefined {
   return folder?.uri.fsPath;
 }
 
+export type AgentTerminalNewSessionAction = "terminal" | "defaultAgent";
+
+export function agentTerminalNewSessionAction(): AgentTerminalNewSessionAction {
+  const value = vscode.workspace
+    .getConfiguration("agentResume")
+    .get<string>("agentTerminalNewSession");
+  return value === "terminal" ? "terminal" : "defaultAgent";
+}
+
 class MultiTabWebviewTerminalHost {
   readonly sessions = new Map<string, PanelSession>();
   activeTabId: string | undefined;
@@ -541,6 +550,18 @@ class MultiTabWebviewTerminalHost {
     }
     this.closeSession(tabId, false);
     return true;
+  }
+
+  newFocusedSession(): boolean {
+    if (!this.isEffectivelyFocused()) {
+      return false;
+    }
+    this.openNewLocalTerminal();
+    return true;
+  }
+
+  isFocused(): boolean {
+    return this.isEffectivelyFocused();
   }
 
   private isEffectivelyFocused(): boolean {
@@ -936,7 +957,11 @@ class MultiTabWebviewTerminalHost {
         return;
       }
       case "newTerminal": {
-        this.openNewLocalTerminal();
+        if (agentTerminalNewSessionAction() === "defaultAgent") {
+          void vscode.commands.executeCommand("agentResume.newActiveTerminalSession", "panel");
+        } else {
+          this.openNewLocalTerminal();
+        }
         return;
       }
       case "selectTab": {
@@ -1610,6 +1635,14 @@ export class TerminalPanelViewProvider implements vscode.WebviewViewProvider {
     return this.host.closeFocusedSession();
   }
 
+  newFocusedSession(): boolean {
+    return this.host.newFocusedSession();
+  }
+
+  isFocused(): boolean {
+    return this.host.isFocused();
+  }
+
   sendHerdrInput(address: string, text: string, preserveFocus = false): Promise<boolean> {
     return this.host.sendHerdrInput(address, text, preserveFocus);
   }
@@ -1727,6 +1760,14 @@ export class EditorWebviewTerminalHost {
 
   closeFocusedSession(): boolean {
     return this.host.closeFocusedSession();
+  }
+
+  newFocusedSession(): boolean {
+    return this.host.newFocusedSession();
+  }
+
+  isFocused(): boolean {
+    return this.host.isFocused();
   }
 
   sendHerdrInput(address: string, text: string, preserveFocus = false): Promise<boolean> {
