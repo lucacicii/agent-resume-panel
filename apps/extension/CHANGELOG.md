@@ -10,6 +10,14 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **Agent Terminal 支持 `Cmd+←/→` 切换终端标签（macOS）**：在当前终端窗口按视觉顺序切换标签并首尾循环；仅一个标签时保持终端默认行为，输入框和搜索框内不拦截。
+
+#### 修复
+
+- **修复 `Cmd+Shift+F` 被终端搜索拦截的问题**：Agent Terminal 聚焦时 `Cmd+Shift+F` 现在交由 VS Code 全局搜索，`Cmd+F` 仍用于终端内查找。
+
 ### [2.49.0]
 
 #### 新增
@@ -1132,6 +1140,14 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **Agent Terminal tab switching with `Cmd+←/→` (macOS)**: cycles tabs in visual order with wrap-around in the current terminal window; single-tab terminals keep default behavior, and inputs/search boxes are not intercepted.
+
+#### Fixed
+
+- **`Cmd+Shift+F` is no longer captured by terminal search**: while Agent Terminal is focused, `Cmd+Shift+F` now reaches VS Code Find in Files, while `Cmd+F` still opens in-terminal search.
 
 ### [2.49.0]
 

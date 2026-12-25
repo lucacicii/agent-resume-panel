@@ -460,6 +460,45 @@ function setActiveTab(tabId, notifyHost) {
   }
 }
 
+function orderedTabRecords() {
+  const byElement = new Map();
+  for (const record of tabs.values()) {
+    if (record.tabEl) {
+      byElement.set(record.tabEl, record);
+    }
+  }
+  const ordered = [];
+  for (const el of tabsEl?.querySelectorAll(".tab-item") ?? []) {
+    const record = byElement.get(el);
+    if (record) {
+      ordered.push(record);
+    }
+  }
+  return ordered;
+}
+
+function canCycleTabs() {
+  const ordered = orderedTabRecords();
+  return (
+    ordered.length > 1 &&
+    ordered.some((record) => record.tabId === activeTabId)
+  );
+}
+
+function switchActiveTab(direction) {
+  const ordered = orderedTabRecords();
+  if (ordered.length < 2) {
+    return false;
+  }
+  const currentIndex = ordered.findIndex((record) => record.tabId === activeTabId);
+  if (currentIndex < 0) {
+    return false;
+  }
+  const nextIndex = (currentIndex + direction + ordered.length) % ordered.length;
+  setActiveTab(ordered[nextIndex].tabId, true);
+  return true;
+}
+
 async function mountTabRestty(record) {
   const seq = ++record.mountSeq;
   let localInstance = null;
@@ -524,7 +563,10 @@ async function mountTabRestty(record) {
         searchUi: {
           enabled: true,
           placeholder: uiText.searchPlaceholder || "Find in scrollback",
-          clearButtonText: uiText.searchClear || "Clear"
+          clearButtonText: uiText.searchClear || "Clear",
+          shortcut: {
+            canOpen: (event) => !event.shiftKey
+          }
         }
       },
       terminal: {
@@ -1002,15 +1044,31 @@ window.addEventListener("focus", () => {
 window.addEventListener(
   "keydown",
   (event) => {
-    const active = activeTabId ? tabs.get(activeTabId) : null;
-    if (!active?.restty) {
-      return;
-    }
     const mod = isMacPlatform ? event.metaKey : event.ctrlKey;
     if (!mod || event.altKey) {
       return;
     }
     const key = event.key.toLowerCase();
+
+    if (
+      isMacPlatform &&
+      event.metaKey &&
+      (key === "arrowleft" || key === "arrowright") &&
+      !event.shiftKey &&
+      !isEditableNonTerminalTarget(event.target) &&
+      (event.repeat
+        ? canCycleTabs()
+        : switchActiveTab(key === "arrowleft" ? -1 : 1))
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+
+    const active = activeTabId ? tabs.get(activeTabId) : null;
+    if (!active?.restty) {
+      return;
+    }
 
     if (key === "f" && !event.shiftKey) {
       event.preventDefault();
