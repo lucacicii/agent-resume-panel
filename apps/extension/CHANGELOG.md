@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.50.0]
+
 #### 新增
 
 - **Agent Terminal 支持 `Cmd+←/→` 切换终端标签（macOS）**：在当前终端窗口按视觉顺序切换标签并首尾循环；仅一个标签时保持终端默认行为，输入框和搜索框内不拦截。
@@ -1140,6 +1142,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.50.0]
 
 #### Added
 
