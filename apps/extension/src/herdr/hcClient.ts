@@ -141,8 +141,8 @@ export class HcClient {
     return this.call<HcListResult>("terminal.list", { all: includeFinished });
   }
 
-  getTerminal(terminal: string): Promise<HcTerminal> {
-    return this.call<HcTerminal>("terminal.get", { terminal });
+  getTerminal(terminal: string, timeoutMs?: number): Promise<HcTerminal> {
+    return this.call<HcTerminal>("terminal.get", { terminal }, timeoutMs);
   }
 
   async runTerminal(params: HcRunParams): Promise<HcTerminal> {

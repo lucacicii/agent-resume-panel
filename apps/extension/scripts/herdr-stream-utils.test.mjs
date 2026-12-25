@@ -11,8 +11,14 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const {
   BracketedPasteTracker,
+  HERDR_EXIT_CHECK_TIMEOUT_MS,
   OutputBatcher,
+  classifyHerdrTabSnapshot,
   formatTerminalPaste,
+  isHcTerminalNotFoundError,
+  isHerdrTerminalEnded,
+  resolveHerdrMissingSnapshotClose,
+  resolveHerdrRemoteCloseAction,
   rewriteKittyFileMediaToDirect
 } = require("../out/terminal/herdrStreamUtils.js");
 const { buildCleanLocalPtyEnv, spawnPythonPty } = require("../out/terminal/pythonPtyBridge.js");
@@ -610,6 +616,366 @@ test("HcClient.subscribeEvents preserves bundled events with deferred credit and
       });
     });
     assert.equal(closeReason, "remote_close");
+  } finally {
+    for (const s of sockets) {
+      s.destroy();
+    }
+    await new Promise((resolve) => server.close(resolve));
+    await fs.promises.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("resolveHerdrRemoteCloseAction closes only when a live terminal ends or disappears while daemon is up", async () => {
+  assert.equal(isHerdrTerminalEnded({ state: "live" }), false);
+  assert.equal(isHerdrTerminalEnded({ state: "finished" }), true);
+  assert.equal(isHerdrTerminalEnded(undefined), false);
+
+  assert.equal(isHcTerminalNotFoundError(new Error('hc rpc error (-32000): no terminal "t1"')), true);
+  assert.equal(isHcTerminalNotFoundError(new Error("hc rpc error (-32000): terminal not found")), true);
+  assert.equal(isHcTerminalNotFoundError(new Error("dial hc socket /tmp/hc.sock: ENOENT")), false);
+  assert.equal(isHcTerminalNotFoundError(new Error('hc RPC "terminal.get" timed out after 6000ms')), false);
+
+  // Ctrl+C / /exit -> FRAME_CLOSE ("remote_close") and terminal is now finished
+  assert.equal(
+    await resolveHerdrRemoteCloseAction({
+      reason: "remote_close",
+      wasLive: true,
+      daemonAvailable: true,
+      lookupTerminal: async () => ({ state: "finished" })
+    }),
+    "close"
+  );
+
+  // Terminal removed (--rm / hc rm) while daemon is online
+  assert.equal(
+    await resolveHerdrRemoteCloseAction({
+      reason: "remote_close",
+      wasLive: true,
+      daemonAvailable: true,
+      lookupTerminal: async () => {
+        throw new Error('hc rpc error (-32000): no terminal "t1"');
+      }
+    }),
+    "close"
+  );
+
+  // Stream closed remotely while terminal is still live -> keep tab detached
+  assert.equal(
+    await resolveHerdrRemoteCloseAction({
+      reason: "remote_close",
+      wasLive: true,
+      daemonAvailable: true,
+      lookupTerminal: async () => ({ state: "live" })
+    }),
+    "detach"
+  );
+
+  // Daemon offline on remote_close -> must never invoke lookupTerminal or close
+  let offlineLookupCalled = false;
+  assert.equal(
+    await resolveHerdrRemoteCloseAction({
+      reason: "remote_close",
+      wasLive: true,
+      daemonAvailable: false,
+      lookupTerminal: async () => {
+        offlineLookupCalled = true;
+        return { state: "finished" };
+      }
+    }),
+    "detach"
+  );
+  assert.equal(offlineLookupCalled, false);
+
+  // Daemon dropped / restarted -> socket closed (must never look up or close)
+  let lookupCalled = false;
+  assert.equal(
+    await resolveHerdrRemoteCloseAction({
+      reason: "socket closed",
+      wasLive: true,
+      daemonAvailable: false,
+      lookupTerminal: async () => {
+        lookupCalled = true;
+        return { state: "finished" };
+      }
+    }),
+    "detach"
+  );
+  assert.equal(lookupCalled, false);
+
+  // Lookup fails because daemon socket dropped or timed out -> keep tab detached
+  assert.equal(
+    await resolveHerdrRemoteCloseAction({
+      reason: "remote_close",
+      wasLive: true,
+      daemonAvailable: true,
+      lookupTerminal: async () => {
+        throw new Error("dial hc socket /tmp/hc.sock: ECONNREFUSED");
+      }
+    }),
+    "detach"
+  );
+
+  // Already-finished terminal opened for inspection -> keep detached
+  assert.equal(
+    await resolveHerdrRemoteCloseAction({
+      reason: "remote_close",
+      wasLive: false,
+      daemonAvailable: true,
+      lookupTerminal: async () => ({ state: "finished" })
+    }),
+    "detach"
+  );
+});
+
+test("classifyHerdrTabSnapshot and resolveHerdrMissingSnapshotClose protect against stale or transient empty snapshots", async () => {
+  // Brand-new terminal not yet seen live -> never close or verify
+  assert.equal(
+    classifyHerdrTabSnapshot({
+      seenLive: false,
+      daemonAvailable: true,
+      terminal: undefined
+    }),
+    "keep"
+  );
+  assert.equal(
+    classifyHerdrTabSnapshot({
+      seenLive: false,
+      daemonAvailable: true,
+      terminal: { state: "finished" }
+    }),
+    "keep"
+  );
+
+  // Daemon offline -> keep
+  assert.equal(
+    classifyHerdrTabSnapshot({
+      seenLive: true,
+      daemonAvailable: false,
+      terminal: undefined
+    }),
+    "keep"
+  );
+
+  // Live terminal -> keep
+  assert.equal(
+    classifyHerdrTabSnapshot({
+      seenLive: true,
+      daemonAvailable: true,
+      terminal: { state: "live" }
+    }),
+    "keep"
+  );
+
+  // Explicitly finished in snapshot -> close immediately without RPC
+  assert.equal(
+    classifyHerdrTabSnapshot({
+      seenLive: true,
+      daemonAvailable: true,
+      terminal: { state: "finished" }
+    }),
+    "close"
+  );
+
+  // Missing from snapshot (e.g. herdr-bridge transient empty refresh or listTerminals(false)) -> verify via RPC
+  assert.equal(
+    classifyHerdrTabSnapshot({
+      seenLive: true,
+      daemonAvailable: true,
+      terminal: undefined
+    }),
+    "verify"
+  );
+
+  // Transient empty snapshot while terminal is actually still live -> do NOT close
+  assert.equal(
+    await resolveHerdrMissingSnapshotClose({
+      seenLive: true,
+      daemonAvailable: true,
+      lookupTerminal: async () => ({ state: "live" })
+    }),
+    false
+  );
+
+  // Transient empty snapshot while daemon hiccups -> do NOT close
+  assert.equal(
+    await resolveHerdrMissingSnapshotClose({
+      seenLive: true,
+      daemonAvailable: true,
+      lookupTerminal: async () => {
+        throw new Error("dial hc socket /tmp/hc.sock: ECONNREFUSED");
+      }
+    }),
+    false
+  );
+
+  // Missing from snapshot and confirmed finished or removed -> close
+  assert.equal(
+    await resolveHerdrMissingSnapshotClose({
+      seenLive: true,
+      daemonAvailable: true,
+      lookupTerminal: async () => ({ state: "finished" })
+    }),
+    true
+  );
+  assert.equal(
+    await resolveHerdrMissingSnapshotClose({
+      seenLive: true,
+      daemonAvailable: true,
+      lookupTerminal: async () => {
+        throw new Error('hc rpc error (-32000): no terminal "t1"');
+      }
+    }),
+    true
+  );
+
+  // Daemon offline during missing-snapshot verification -> short-circuit without RPC
+  let missingOfflineCalled = false;
+  assert.equal(
+    await resolveHerdrMissingSnapshotClose({
+      seenLive: true,
+      daemonAvailable: false,
+      lookupTerminal: async () => {
+        missingOfflineCalled = true;
+        return { state: "finished" };
+      }
+    }),
+    false
+  );
+  assert.equal(missingOfflineCalled, false);
+});
+
+test("HcClient end-to-end FRAME_CLOSE + getTerminal resolves finished, removed, live, and short-timeout hangs", async () => {
+  if (process.platform === "win32") {
+    return;
+  }
+
+  assert.equal(HERDR_EXIT_CHECK_TIMEOUT_MS, 1000);
+
+  const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "hc-exit-close-test-"));
+  const sockPath = path.join(tmpDir, "hc.sock");
+  const sockets = new Set();
+  const modeByAddress = new Map([
+    ["t-finished", "finished"],
+    ["t-removed", "removed"],
+    ["t-live", "live"],
+    ["t-hang", "hang"]
+  ]);
+
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+
+    let buf = Buffer.alloc(0);
+    let framed = false;
+
+    socket.on("data", (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (!framed) {
+        const nl = buf.indexOf(0x0a);
+        if (nl === -1) {
+          return;
+        }
+        const msg = JSON.parse(buf.subarray(0, nl).toString("utf8"));
+        buf = buf.subarray(nl + 1);
+        if (msg.method === "hello") {
+          framed = true;
+          socket.write(
+            JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { framed: true } }) + "\n"
+          );
+        } else if (msg.method === "terminal.get") {
+          const addr = msg.params?.terminal;
+          const mode = modeByAddress.get(addr);
+          if (mode === "hang") {
+            return;
+          }
+          if (mode === "removed") {
+            socket.write(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: `no terminal "${addr}"` }
+              }) + "\n"
+            );
+            return;
+          }
+          socket.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                address: addr,
+                state: mode === "finished" ? "finished" : "live",
+                cols: 80,
+                rows: 24
+              }
+            }) + "\n"
+          );
+          return;
+        }
+      }
+
+      while (framed && buf.length >= 9) {
+        const channel = buf.readUInt32LE(0);
+        const kind = buf.readUInt8(4);
+        const len = buf.readUInt32LE(5);
+        if (buf.length < 9 + len) {
+          break;
+        }
+        const payload = Buffer.from(buf.subarray(9, 9 + len));
+        buf = buf.subarray(9 + len);
+
+        if (channel === 0 && kind === FRAME_DATA) {
+          const req = JSON.parse(payload.toString("utf8"));
+          const addr = req.params?.terminal;
+          const rpcResp = Buffer.from(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: req.id,
+              result: {
+                channel: 1,
+                terminal: { address: addr, state: "live", cols: 80, rows: 24 },
+                resize_notifications: true,
+                automatic_input: false
+              }
+            }),
+            "utf8"
+          );
+          socket.write(Buffer.concat([encodeFrame(0, FRAME_DATA, rpcResp), encodeFrame(1, FRAME_CLOSE)]));
+        }
+      }
+    });
+  });
+
+  await new Promise((resolve) => server.listen(sockPath, resolve));
+  try {
+    const client = new HcClient(sockPath);
+
+    const runCase = async (address, timeoutMs = HERDR_EXIT_CHECK_TIMEOUT_MS) => {
+      const stream = await client.attach({ terminal: address, cols: 80, rows: 24 });
+      const wasLive = stream.meta.terminal.state === "live";
+      const reason = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`Timed out waiting for close on ${address}`)), 1000);
+        stream.on("close", (r) => {
+          clearTimeout(timer);
+          resolve(r);
+        });
+      });
+      return resolveHerdrRemoteCloseAction({
+        reason,
+        wasLive,
+        daemonAvailable: true,
+        lookupTerminal: () => client.getTerminal(address, timeoutMs)
+      });
+    };
+
+    assert.equal(await runCase("t-finished"), "close");
+    assert.equal(await runCase("t-removed"), "close");
+    assert.equal(await runCase("t-live"), "detach");
+
+    const startedAt = Date.now();
+    assert.equal(await runCase("t-hang", 120), "detach");
+    const elapsedMs = Date.now() - startedAt;
+    assert.ok(elapsedMs < 1000, `expected short timeout to resolve promptly, took ${elapsedMs}ms`);
   } finally {
     for (const s of sockets) {
       s.destroy();

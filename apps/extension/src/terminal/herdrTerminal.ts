@@ -28,9 +28,13 @@ import { buildResumeCommand } from "./commandBuilder";
 import { openHerdrInGhostty } from "./ghosttyTerminal";
 import {
   BracketedPasteTracker,
+  classifyHerdrTabSnapshot,
   formatTerminalPaste,
+  HERDR_EXIT_CHECK_TIMEOUT_MS,
   type HerdrTerminalHost,
-  OutputBatcher
+  OutputBatcher,
+  resolveHerdrMissingSnapshotClose,
+  resolveHerdrRemoteCloseAction
 } from "./herdrTerminalHost";
 import {
   editorWebviewTerminalHost,
@@ -334,6 +338,53 @@ function openBuiltInHerdrPseudoterminal(
   let stream: HcAttachStream | undefined;
   const pendingInput: string[] = [];
   let disposed = false;
+  let closeFired = false;
+  let verifyingExit = false;
+  let seenLive = tracker.getTerminalByAddress(address)?.state === "live";
+
+  const closeTerminal = (): void => {
+    if (disposed || closeFired) {
+      return;
+    }
+    closeFired = true;
+    closeEmitter.fire();
+  };
+
+  const trackerSub = tracker.onDidChange(() => {
+    if (disposed || closeFired) {
+      return;
+    }
+    const daemonAvailable = tracker.isDaemonAvailable();
+    const term = daemonAvailable ? tracker.getTerminalByAddress(address) : undefined;
+    if (term?.state === "live") {
+      seenLive = true;
+    }
+    const decision = classifyHerdrTabSnapshot({
+      seenLive,
+      daemonAvailable,
+      terminal: term
+    });
+    if (decision === "close") {
+      closeTerminal();
+      return;
+    }
+    if (decision === "verify" && !verifyingExit) {
+      verifyingExit = true;
+      void resolveHerdrMissingSnapshotClose({
+        seenLive,
+        daemonAvailable,
+        lookupTerminal: () => tracker.client.getTerminal(address, HERDR_EXIT_CHECK_TIMEOUT_MS)
+      })
+        .then((shouldClose) => {
+          if (shouldClose && !disposed && !closeFired && tracker.isDaemonAvailable()) {
+            closeTerminal();
+          }
+        })
+        .finally(() => {
+          verifyingExit = false;
+        });
+    }
+  });
 
   const pty: vscode.Pseudoterminal = {
     onDidWrite: writeEmitter.event,
@@ -355,6 +406,9 @@ function openBuiltInHerdrPseudoterminal(
             return;
           }
           stream = attached;
+          if (attached.meta.terminal.state === "live") {
+            seenLive = true;
+          }
           const bracketedPaste = new BracketedPasteTracker();
           attachedTerminalStreams.set(address, { stream: attached, bracketedPaste });
           attached.focus(true);
@@ -379,17 +433,36 @@ function openBuiltInHerdrPseudoterminal(
             }
           });
           attached.on("close", (reason: string) => {
-            const tail = decoder.decode();
-            if (tail) {
-              bracketedPaste.feed(tail);
-              batcher.push(tail);
-            }
-            batcher.flush();
-            writeEmitter.fire(`\r\n\x1b[90m[herdr-core detached: ${reason}]\x1b[0m\r\n`);
             if (attachedTerminalStreams.get(address)?.stream === attached) {
               attachedTerminalStreams.delete(address);
             }
-            stream = undefined;
+            if (stream === attached) {
+              stream = undefined;
+            }
+            const wasLive = seenLive;
+            void (async () => {
+              const action = await resolveHerdrRemoteCloseAction({
+                reason,
+                wasLive,
+                daemonAvailable: tracker.isDaemonAvailable(),
+                lookupTerminal: () =>
+                  tracker.client.getTerminal(address, HERDR_EXIT_CHECK_TIMEOUT_MS)
+              });
+              if (disposed || stream) {
+                return;
+              }
+              if (action === "close") {
+                closeTerminal();
+                return;
+              }
+              const tail = decoder.decode();
+              if (tail) {
+                bracketedPaste.feed(tail);
+                batcher.push(tail);
+              }
+              batcher.flush();
+              writeEmitter.fire(`\r\n\x1b[90m[herdr-core detached: ${reason}]\x1b[0m\r\n`);
+            })();
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -399,6 +472,7 @@ function openBuiltInHerdrPseudoterminal(
     },
     close: () => {
       disposed = true;
+      trackerSub.dispose();
       batcher.dispose();
       attachedTerminals.delete(address);
       attachedTerminalStreams.delete(address);

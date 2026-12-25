@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **Herdr 终端会话结束时自动关闭对应标签页**：在底部面板 Webview、编辑器侧边 Webview 或原生 VS Code 终端中通过 Herdr 打开 Agent TUI 时，用户通过 `Ctrl+C`、`/exit` 等方式结束会话后，将同步自动关闭对应标签页（效果与 `Cmd+W` 一致，含后台/休眠标签）；daemon 断连或重启时仍保留 detached 状态等待重连。
+
 #### 变更
 
 - **重命名改为插件专用名称，外部 Agent 原始记录 100% 只读**：所有第三方 Agent（OMP / Pi / Prime / Codex / Claude / Antigravity / Grok / OpenCode / Cursor / Alma 及自定义插件）的重命名与后台自动重命名现在仅写入插件 Catalog 数据库的 `user_title`，不再修改外部 Agent 原始文件或数据库；原始名称始终保留在 `sessions.title` 中，Tooltip 与预览页会在已重命名时展示原始名称并支持一键恢复（或重命名弹窗留空恢复），搜索（含全文搜索 FTS）同时支持按插件名和原始名命中，MCP `update_session_metadata` 亦支持传空字符串 / `null` 清除覆盖并回退到当前同步的 `sessions.title`（注：历史版本经旧原生改名器改写过的会话，恢复后将回到当时已写入原生记录的标题；插件自管的 ACP Chat 仍同步更新 `acp/sessions.jsonl`）。
@@ -1156,6 +1160,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **Auto-close Herdr terminal tabs when the session exits**: when an Agent TUI opened via Herdr exits (e.g. `Ctrl+C`, `/exit`, or external termination), its tab now automatically closes across the bottom-panel Webview, editor-beside Webview, and native VS Code Herdr terminal (matching `Cmd+W`, including background/hibernated tabs), while daemon disconnects or restarts stay detached for reconnection.
 
 #### Changed
 

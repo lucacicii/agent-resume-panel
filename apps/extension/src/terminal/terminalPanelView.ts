@@ -23,9 +23,13 @@ import {
 } from "./herdrWindowEvents";
 import {
   BracketedPasteTracker,
+  classifyHerdrTabSnapshot,
   formatTerminalPaste,
+  HERDR_EXIT_CHECK_TIMEOUT_MS,
   type KittyMediaRewriteState,
   OutputBatcher,
+  resolveHerdrMissingSnapshotClose,
+  resolveHerdrRemoteCloseAction,
   resolveLocalTerminalFonts,
   rewriteKittyFileMediaToDirect
 } from "./herdrTerminalHost";
@@ -157,6 +161,8 @@ interface HerdrPanelSession extends BasePanelSession {
   pendingPrefill: string[];
   prefillTimer?: ReturnType<typeof setTimeout>;
   waitingForDaemon: boolean;
+  seenLive: boolean;
+  verifyingExit: boolean;
 }
 
 interface LocalPanelSession extends BasePanelSession {
@@ -473,16 +479,49 @@ class MultiTabWebviewTerminalHost {
       return;
     }
     this.trackerListener = tracker.onDidChange(() => {
-      for (const session of this.sessions.values()) {
-        if (session.kind === "herdr") {
-          this.refreshProjectGroup(session);
+      const daemonAvailable = tracker.isDaemonAvailable();
+      for (const session of Array.from(this.sessions.values())) {
+        if (session.kind !== "herdr") {
+          continue;
         }
-      }
-      if (!tracker.isDaemonAvailable()) {
-        return;
-      }
-      for (const session of this.sessions.values()) {
-        if (session.kind === "herdr" && session.waitingForDaemon && !session.stream) {
+        const term = daemonAvailable ? tracker.getTerminalByAddress(session.address) : undefined;
+        if (term?.state === "live") {
+          session.seenLive = true;
+        }
+        const decision = classifyHerdrTabSnapshot({
+          seenLive: session.seenLive,
+          daemonAvailable,
+          terminal: term
+        });
+        if (decision === "close") {
+          this.closeSession(session.tabId, false);
+          continue;
+        }
+        if (decision === "verify" && !session.verifyingExit) {
+          session.verifyingExit = true;
+          const verifySeq = session.seq;
+          void resolveHerdrMissingSnapshotClose({
+            seenLive: session.seenLive,
+            daemonAvailable,
+            lookupTerminal: () =>
+              tracker.client.getTerminal(session.address, HERDR_EXIT_CHECK_TIMEOUT_MS)
+          })
+            .then((shouldClose) => {
+              if (
+                shouldClose &&
+                session.seq === verifySeq &&
+                this.sessions.has(session.tabId) &&
+                tracker.isDaemonAvailable()
+              ) {
+                this.closeSession(session.tabId, false);
+              }
+            })
+            .finally(() => {
+              session.verifyingExit = false;
+            });
+        }
+        this.refreshProjectGroup(session);
+        if (daemonAvailable && session.waitingForDaemon && !session.stream) {
           session.waitingForDaemon = false;
           void this.attachHerdrSession(session);
         }
@@ -795,6 +834,8 @@ class MultiTabWebviewTerminalHost {
       bracketedPaste: new BracketedPasteTracker(),
       pendingPrefill: [],
       waitingForDaemon: false,
+      seenLive: (this.tracker ?? tracker).getTerminalByAddress(address)?.state === "live",
+      verifyingExit: false,
       onFallbackToNative
     };
     this.sessions.set(tabId, session);
@@ -1398,7 +1439,8 @@ class MultiTabWebviewTerminalHost {
       this.notifyHerdrTabsChanged();
     }
 
-    if (this.activeTabId === tabId) {
+    const activeChanged = this.activeTabId === tabId;
+    if (activeChanged) {
       const remaining = orderedKeys.filter((k) => k !== tabId);
       this.activeTabId =
         remaining.length > 0 ? remaining[Math.min(Math.max(0, closedIdx), remaining.length - 1)] : undefined;
@@ -1411,6 +1453,9 @@ class MultiTabWebviewTerminalHost {
       });
     }
     this.notifyAcpSurfaceActive();
+    if (activeChanged) {
+      this.syncHerdrFocus();
+    }
     this.notifyHerdrStateChanged();
     if (this.sessions.size === 0 && this.surface.closeContainerOnLastTab) {
       this.surface.onLastTabClosed?.();
@@ -1533,6 +1578,9 @@ class MultiTabWebviewTerminalHost {
         return;
       }
       session.stream = attached;
+      if (attached.meta.terminal.state === "live") {
+        session.seenLive = true;
+      }
       // Re-apply dims that changed while attach was in flight.
       attached.resize(session.dims.cols, session.dims.rows);
       session.connectionState = "connected";
@@ -1606,25 +1654,42 @@ class MultiTabWebviewTerminalHost {
         }
         session.stream = undefined;
         session.connectionState = "detached";
-        const tail = decoder.decode();
-        chunkQueue = chunkQueue
-          .then(() => {
-            if (session.seq !== seq || !this.sessions.has(session.tabId)) {
-              return;
-            }
-            const remaining = kittyState.remainder ? `${kittyState.remainder}${tail}` : tail;
-            kittyState.remainder = "";
-            if (remaining) {
-              batcher.push(remaining);
-            }
-            batcher.flush();
-            void this.webview?.postMessage({
-              type: "detached",
-              tabId: session.tabId,
-              reason
-            });
-          })
-          .catch(() => undefined);
+        const wasLive = session.seenLive;
+        void (async () => {
+          const action = await resolveHerdrRemoteCloseAction({
+            reason,
+            wasLive,
+            daemonAvailable: tracker.isDaemonAvailable(),
+            lookupTerminal: () =>
+              tracker.client.getTerminal(session.address, HERDR_EXIT_CHECK_TIMEOUT_MS)
+          });
+          if (session.seq !== seq || !this.sessions.has(session.tabId)) {
+            return;
+          }
+          if (action === "close") {
+            this.closeSession(session.tabId, false);
+            return;
+          }
+          const tail = decoder.decode();
+          chunkQueue = chunkQueue
+            .then(() => {
+              if (session.seq !== seq || !this.sessions.has(session.tabId)) {
+                return;
+              }
+              const remaining = kittyState.remainder ? `${kittyState.remainder}${tail}` : tail;
+              kittyState.remainder = "";
+              if (remaining) {
+                batcher.push(remaining);
+              }
+              batcher.flush();
+              void this.webview?.postMessage({
+                type: "detached",
+                tabId: session.tabId,
+                reason
+              });
+            })
+            .catch(() => undefined);
+        })();
       });
 
       if (session.pendingPrefill.length > 0) {

@@ -352,3 +352,78 @@ export async function rewriteKittyFileMediaToDirect(
 
   return out;
 }
+
+export const HERDR_EXIT_CHECK_TIMEOUT_MS = 1000;
+
+export interface HerdrTerminalStateSnapshot {
+  state?: string;
+}
+
+export function isHerdrTerminalEnded(term: HerdrTerminalStateSnapshot | undefined): boolean {
+  return Boolean(term && term.state !== "live");
+}
+
+const HC_TERMINAL_NOT_FOUND_PATTERN =
+  /^hc rpc error \([^)]+\):.*\b(no terminal|not found|unknown terminal|no such terminal)\b/i;
+
+export function isHcTerminalNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return HC_TERMINAL_NOT_FOUND_PATTERN.test(msg);
+}
+
+async function confirmHerdrTerminalEnded(options: {
+  daemonAvailable: boolean;
+  lookupTerminal: () => Promise<HerdrTerminalStateSnapshot | undefined>;
+}): Promise<boolean> {
+  if (!options.daemonAvailable) {
+    return false;
+  }
+  try {
+    const term = await options.lookupTerminal();
+    if (!term) {
+      return true;
+    }
+    return isHerdrTerminalEnded(term);
+  } catch (err) {
+    return isHcTerminalNotFoundError(err);
+  }
+}
+
+export async function resolveHerdrRemoteCloseAction(options: {
+  reason: string;
+  wasLive: boolean;
+  daemonAvailable: boolean;
+  lookupTerminal: () => Promise<HerdrTerminalStateSnapshot | undefined>;
+}): Promise<"close" | "detach"> {
+  if (options.reason !== "remote_close" || !options.wasLive || !options.daemonAvailable) {
+    return "detach";
+  }
+  return (await confirmHerdrTerminalEnded(options)) ? "close" : "detach";
+}
+
+export type HerdrSnapshotCloseDecision = "keep" | "close" | "verify";
+
+export function classifyHerdrTabSnapshot(options: {
+  seenLive: boolean;
+  daemonAvailable: boolean;
+  terminal: HerdrTerminalStateSnapshot | undefined;
+}): HerdrSnapshotCloseDecision {
+  if (!options.daemonAvailable || !options.seenLive) {
+    return "keep";
+  }
+  if (!options.terminal) {
+    return "verify";
+  }
+  return isHerdrTerminalEnded(options.terminal) ? "close" : "keep";
+}
+
+export async function resolveHerdrMissingSnapshotClose(options: {
+  seenLive: boolean;
+  daemonAvailable: boolean;
+  lookupTerminal: () => Promise<HerdrTerminalStateSnapshot | undefined>;
+}): Promise<boolean> {
+  if (!options.seenLive || !options.daemonAvailable) {
+    return false;
+  }
+  return confirmHerdrTerminalEnded(options);
+}

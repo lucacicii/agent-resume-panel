@@ -6,9 +6,13 @@ import type { HerdrSessionTracker } from "../herdr/herdrSessionTracker";
 
 export {
   BracketedPasteTracker,
+  classifyHerdrTabSnapshot,
   formatTerminalPaste,
+  HERDR_EXIT_CHECK_TIMEOUT_MS,
   type KittyMediaRewriteState,
   OutputBatcher,
+  resolveHerdrMissingSnapshotClose,
+  resolveHerdrRemoteCloseAction,
   rewriteKittyFileMediaToDirect
 } from "./herdrStreamUtils";
 
