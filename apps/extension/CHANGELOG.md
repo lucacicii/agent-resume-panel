@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.52.0]
+
 #### 新增
 
 - **Herdr 终端会话结束时自动关闭对应标签页**：在底部面板 Webview、编辑器侧边 Webview 或原生 VS Code 终端中通过 Herdr 打开 Agent TUI 时，用户通过 `Ctrl+C`、`/exit` 等方式结束会话后，将同步自动关闭对应标签页（效果与 `Cmd+W` 一致，含后台/休眠标签）；daemon 断连或重启时仍保留 detached 状态等待重连。
@@ -1160,6 +1162,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.52.0]
 
 #### Added
 
