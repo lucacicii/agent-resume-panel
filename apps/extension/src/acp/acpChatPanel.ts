@@ -20,6 +20,9 @@ import { agentUriIconPath, buildWebviewAgentIconMap } from "../icons/agentIcons"
 import type { AcpStatusTracker } from "../status/acpStatusTracker";
 import { getAcpChatUiStrings } from "../webview/uiStrings";
 import { autoApprovePermissions, loadAcpAgentLaunch } from "./config";
+import type { AcpChatHostSurface, AcpWebviewChatMessage } from "./acpChatSurface";
+import { acpWebviewAssetUris, acpWebviewResourceRoots } from "./acpWebviewAssets";
+import { ACP_CHAT_MARKUP } from "./acpChatMarkup";
 import { parseFileReference, resolveTargetFilePath, isPathInWorkspace } from "./fileNavigation";
 import { ensureHerdrAcpHost } from "./herdrAcpHost";
 import {
@@ -39,11 +42,7 @@ import {
   AcpUsageInfo
 } from "./types";
 
-type WebviewImageAttachment = AcpImageAttachment & { previewUrl: string };
-
-type WebviewChatMessage = Omit<AcpChatMessage, "images"> & {
-  images?: WebviewImageAttachment[];
-};
+type WebviewChatMessage = AcpWebviewChatMessage;
 
 interface WebviewSendPayload {
   type: string;
@@ -81,7 +80,7 @@ interface AcpPanelHostBridge {
 }
 
 export class AcpChatPanel {
-  private readonly panel: vscode.WebviewPanel;
+  private readonly surface: AcpChatHostSurface;
   private readonly panelHome: string;
   private record: AcpSessionRecord;
   private messages: AcpChatMessage[] = [];
@@ -120,6 +119,7 @@ export class AcpChatPanel {
       initialPrompt?: string;
       existingPanel?: vscode.WebviewPanel;
       statusTracker?: AcpStatusTracker;
+      surface?: AcpChatHostSurface;
     }
   ) {
     this.initialPrompt = options?.initialPrompt?.trim() || undefined;
@@ -129,51 +129,67 @@ export class AcpChatPanel {
       vscode.workspace.getConfiguration("agentResume").get<string>("panelHome", "~/.agent-resume-panel")
     );
 
-    const localResourceRoots = [
-      vscode.Uri.joinPath(context.extensionUri, "media"),
-      vscode.Uri.joinPath(context.extensionUri, "resources"),
-      vscode.Uri.joinPath(context.extensionUri, "vendor"),
-      vscode.Uri.joinPath(context.extensionUri, "node_modules", "marked"),
-      vscode.Uri.joinPath(context.extensionUri, "node_modules", "dompurify"),
-      vscode.Uri.file(path.join(this.panelHome, "acp", "attachments"))
-    ];
-
-    if (options?.existingPanel) {
-      this.panel = options.existingPanel;
-      this.panel.title = this.title();
-      this.panel.webview.options = {
-        enableScripts: true,
-        localResourceRoots
-      };
+    if (options?.surface) {
+      this.surface = options.surface;
     } else {
-      this.panel = vscode.window.createWebviewPanel(
-        "agentResume.acpChatPanel",
-        this.title(),
-        vscode.ViewColumn.Beside,
-        {
+      const localResourceRoots = acpWebviewResourceRoots(context.extensionUri, this.panelHome);
+      let panel: vscode.WebviewPanel;
+      if (options?.existingPanel) {
+        panel = options.existingPanel;
+        panel.title = this.title();
+        panel.webview.options = {
           enableScripts: true,
-          retainContextWhenHidden: true,
           localResourceRoots
-        }
-      );
+        };
+      } else {
+        panel = vscode.window.createWebviewPanel(
+          "agentResume.acpChatPanel",
+          this.title(),
+          vscode.ViewColumn.Beside,
+          {
+            enableScripts: true,
+            retainContextWhenHidden: true,
+            localResourceRoots
+          }
+        );
+      }
+      panel.iconPath =
+        agentUriIconPath(this.context.extensionUri, this.record.provider) ??
+        vscode.Uri.joinPath(this.context.extensionUri, "resources", "agent-resume.svg");
+      panel.webview.html = this.renderHtml(panel.webview);
+      this.surface = {
+        kind: "panel",
+        webview: panel.webview,
+        get active() {
+          return panel.active;
+        },
+        get viewColumn() {
+          return panel.viewColumn;
+        },
+        postMessage: (payload) => panel.webview.postMessage(payload),
+        reveal: () => panel.reveal(vscode.ViewColumn.Beside),
+        setTitle: (title) => {
+          panel.title = title;
+        },
+        onDidReceiveMessage: (listener) => panel.webview.onDidReceiveMessage(listener),
+        onDidChangeActive: (listener) =>
+          panel.onDidChangeViewState((event) => listener(event.webviewPanel.active)),
+        onDidDispose: (listener) => panel.onDidDispose(() => listener())
+      };
     }
 
-    this.panel.iconPath =
-      agentUriIconPath(this.context.extensionUri, this.record.provider) ??
-      vscode.Uri.joinPath(this.context.extensionUri, "resources", "agent-resume.svg");
-    this.panel.webview.html = this.renderHtml();
-    this.panel.webview.onDidReceiveMessage((message) => void this.handleMessage(message));
-    this.panel.onDidChangeViewState((event) => {
-      this.statusTracker?.setPanelActive(this.record.id, event.webviewPanel.active);
+    this.surface.onDidReceiveMessage((message) => void this.handleMessage(message as WebviewSendPayload));
+    this.surface.onDidChangeActive((active) => {
+      this.statusTracker?.setPanelActive(this.record.id, active);
     });
-    this.panel.onDidDispose(() => this.dispose());
+    this.surface.onDidDispose(() => this.dispose());
     this.statusTracker?.registerPanel({
       chatId: this.record.id,
       title: this.record.title,
       provider: this.record.provider,
       projectPath: this.record.projectPath,
       acpSessionId: this.record.acpSessionId,
-      panelVisible: this.panel.active
+      panelVisible: this.surface.active
     });
     this.statusTrackerSub = this.statusTracker?.onDidChange(() => {
       this.syncPermissionStatusToWebview();
@@ -202,7 +218,7 @@ export class AcpChatPanel {
   }
 
   reveal(): void {
-    this.panel.reveal(vscode.ViewColumn.Beside);
+    this.surface.reveal();
   }
 
   refreshLocalizedUi(): void {
@@ -558,7 +574,7 @@ export class AcpChatPanel {
       }
 
       const viewColumn =
-        this.panel.viewColumn === vscode.ViewColumn.One
+        this.surface.viewColumn === vscode.ViewColumn.One
           ? vscode.ViewColumn.Beside
           : vscode.ViewColumn.One;
 
@@ -638,7 +654,7 @@ export class AcpChatPanel {
     if (!text || this.disposed) {
       return false;
     }
-    this.panel.reveal();
+    this.surface.reveal();
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         if (await this.post({ type: "insertDraft", text })) {
@@ -682,7 +698,7 @@ export class AcpChatPanel {
   }
 
   private postInit(): void {
-    const iconMap = buildWebviewAgentIconMap(this.panel.webview, this.context.extensionUri);
+    const iconMap = buildWebviewAgentIconMap(this.surface.webview, this.context.extensionUri);
     this.post({
       type: "init",
       init: {
@@ -706,7 +722,7 @@ export class AcpChatPanel {
         uiStrings: getAcpChatUiStrings()
       }
     });
-    this.panel.title = this.title();
+    this.surface.setTitle(this.title());
   }
 
   private async attachToHerdrHost(socketPath: string): Promise<boolean> {
@@ -1072,7 +1088,7 @@ export class AcpChatPanel {
 
     enriched.images = images.map((image) => ({
       ...image,
-      previewUrl: this.panel.webview
+      previewUrl: this.surface.webview
         .asWebviewUri(vscode.Uri.file(path.join(this.panelHome, image.storagePath)))
         .toString()
     }));
@@ -1086,53 +1102,22 @@ export class AcpChatPanel {
   }
 
   private post(payload: unknown): Thenable<boolean> {
-    return this.panel.webview.postMessage(payload);
+    return this.surface.postMessage(payload);
   }
 
-  private renderHtml(): string {
+  private renderHtml(webview: vscode.Webview): string {
     const nonce = crypto.randomBytes(16).toString("base64");
-    const markedUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, "node_modules", "marked", "lib", "marked.umd.js")
-    );
-    const purifyUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, "node_modules", "dompurify", "dist", "purify.min.js")
-    );
-    const katexCssUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, "vendor", "katex.min.css")
-    );
-    const katexJsUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, "vendor", "katex.min.js")
-    );
-    const hljsUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, "vendor", "highlight.min.js")
-    );
-    const mermaidUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, "vendor", "mermaid.min.js")
-    );
-    const chartUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, "vendor", "chart.umd.min.js")
-    );
-    const panzoomUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, "vendor", "panzoom.min.js")
-    );
-    const markdownScriptUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, "media", "acpMarkdown.js")
-    );
-    const artifactsScriptUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, "media", "acpArtifacts.js")
-    );
-    const scriptUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, "media", "acpChat.js")
-    );
-    const styleUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, "media", "acpChat.css")
-    );
+    const assets = acpWebviewAssetUris(webview, this.context.extensionUri);
+    const katexCssUri = assets.katexCss;
+    const katexJsUri = assets.katexJs;
+    const scriptUri = assets.chat;
+    const styleUri = assets.style;
     const csp = [
       "default-src 'none'",
-      `style-src ${this.panel.webview.cspSource} 'unsafe-inline'`,
-      `script-src 'nonce-${nonce}' ${this.panel.webview.cspSource}`,
-      `font-src ${this.panel.webview.cspSource} data:`,
-      `img-src ${this.panel.webview.cspSource} https: data:`
+      `style-src ${webview.cspSource} 'unsafe-inline'`,
+      `script-src 'nonce-${nonce}' ${webview.cspSource}`,
+      `font-src ${webview.cspSource} data:`,
+      `img-src ${webview.cspSource} https: data:`
     ].join("; ");
 
     return `<!DOCTYPE html>
@@ -1146,104 +1131,17 @@ export class AcpChatPanel {
   <title>ACP Chat</title>
 </head>
 <body class="chat-shell">
-  <div id="chat-workspace" class="chat-workspace">
-    <div class="chat-pane">
-      <header id="header">
-        <div class="header-main">
-          <img id="header-icon" class="header-icon" alt="" hidden>
-          <div class="header-text">
-            <div class="header-title-row">
-              <div id="header-title">ACP Chat</div>
-              <span id="status-pill" class="status-pill connecting">
-                <span id="status-dot" class="status-dot connecting" aria-hidden="true"></span>
-                <span id="status-label">connecting</span>
-              </span>
-            </div>
-            <div id="header-meta"></div>
-          </div>
-        </div>
-        <div class="header-actions">
-          <span id="header-usage" class="header-usage" hidden></span>
-          <button id="reconnect" class="icon-btn" type="button" title="Reconnect" aria-label="Reconnect">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 2v4h-4l1.45-1.45A4.5 4.5 0 1 0 12.4 9.5h1.53A6 6 0 1 1 12 3.5L13.5 2z"/></svg>
-          </button>
-        </div>
-      </header>
-      <main id="messages" class="chat-messages">
-        <div id="empty-state" class="empty-state" hidden></div>
-        <div id="messages-inner" class="chat-thread"></div>
-      </main>
-      <button id="scroll-bottom" class="scroll-bottom-btn" type="button" hidden title="Scroll to bottom" aria-label="Scroll to bottom">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.2 2.8 7l1.06-1.06L7.25 9.33V2h1.5v7.33l3.39-3.39L13.2 7 8 12.2z"/></svg>
-      </button>
-      <footer id="composer" class="composer-wrap">
-        <div id="composer-card" class="composer-card">
-          <div id="slash-menu" class="slash-menu" hidden role="listbox"></div>
-          <div id="pending-images" class="pending-images" hidden></div>
-          <textarea id="input" rows="1" placeholder="Message the agent…" aria-label="Message"></textarea>
-          <div class="composer-toolbar">
-            <div class="composer-controls">
-              <button id="attach" type="button" class="toolbar-icon-btn" hidden title="Attach image" aria-label="Attach image">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6v11.5a4 4 0 0 1-8 0V5a2.5 2.5 0 0 1 5 0v10.5a1 1 0 0 1-2 0V6h-1.5v9.5a2.5 2.5 0 0 0 5 0V5a4 4 0 0 0-8 0v12.5a5.5 5.5 0 0 0 11 0V6z"/></svg>
-              </button>
-              <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
-              <button id="slash-trigger" type="button" class="toolbar-icon-btn" hidden title="Slash commands" aria-label="Slash commands">/</button>
-              <div id="config-controls" class="config-controls"></div>
-            </div>
-            <div class="composer-actions">
-              <button id="send-stop" type="button" class="send-stop-btn" aria-label="Send" title="Send">
-                <svg class="icon-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2z"/></svg>
-                <svg class="icon-stop" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>
-              </button>
-            </div>
-          </div>
-        </div>
-      </footer>
-    </div>
-    <div id="artifact-resizer" class="artifact-resizer" hidden role="separator" aria-orientation="vertical"></div>
-    <aside id="artifact-drawer" class="artifact-drawer" hidden aria-label="Artifact preview">
-      <div class="artifact-drawer-header">
-        <div class="artifact-drawer-title-wrap">
-          <span id="artifact-drawer-badge" class="artifact-type-badge"></span>
-          <select id="artifact-select" class="artifact-select" aria-label="Select artifact"></select>
-        </div>
-        <div class="artifact-drawer-controls">
-          <div class="artifact-mode-group" role="group">
-            <button id="artifact-mode-preview" type="button" class="artifact-btn active" data-mode="preview">Preview</button>
-            <button id="artifact-mode-source" type="button" class="artifact-btn" data-mode="source">Source</button>
-          </div>
-          <div id="artifact-zoom-group" class="artifact-zoom-group">
-            <button id="artifact-zoom-out" type="button" class="artifact-btn" title="Zoom out">−</button>
-            <button id="artifact-zoom-reset" type="button" class="artifact-btn" title="Reset zoom">100%</button>
-            <button id="artifact-zoom-in" type="button" class="artifact-btn" title="Zoom in">+</button>
-          </div>
-          <button id="artifact-copy" type="button" class="artifact-btn">Copy</button>
-          <button id="artifact-export-svg" type="button" class="artifact-btn" hidden>SVG</button>
-          <button id="artifact-export-png" type="button" class="artifact-btn">PNG</button>
-          <button id="artifact-export-csv" type="button" class="artifact-btn" hidden>CSV</button>
-          <button id="artifact-export-md" type="button" class="artifact-btn" hidden>MD</button>
-          <button id="artifact-close" type="button" class="artifact-btn artifact-close-btn" title="Close" aria-label="Close">×</button>
-        </div>
-      </div>
-      <div class="artifact-drawer-body">
-        <div id="artifact-stage" class="artifact-stage"></div>
-        <pre id="artifact-source" class="artifact-source" hidden><code id="artifact-source-code"></code></pre>
-      </div>
-    </aside>
-  </div>
-  <div id="image-lightbox" class="image-lightbox" hidden role="dialog" aria-modal="true">
-    <img id="image-lightbox-img" alt="">
-  </div>
-  <script nonce="${nonce}" src="${markedUri}"></script>
-  <script nonce="${nonce}" src="${purifyUri}"></script>
-  <script nonce="${nonce}" src="${katexJsUri}"></script>
-  <script nonce="${nonce}" src="${hljsUri}"></script>
-  <script nonce="${nonce}" src="${mermaidUri}"></script>
-  <script nonce="${nonce}" src="${chartUri}"></script>
-  <script nonce="${nonce}" src="${panzoomUri}"></script>
-  <script nonce="${nonce}" src="${markdownScriptUri}"></script>
-  <script nonce="${nonce}" src="${artifactsScriptUri}"></script>
-  <script nonce="${nonce}" src="${scriptUri}"></script>
+  ${ACP_CHAT_MARKUP}
+  <script nonce="${nonce}" src="${assets.marked}"></script>
+  <script nonce="${nonce}" src="${assets.purify}"></script>
+  <script nonce="${nonce}" src="${assets.katexJs}"></script>
+  <script nonce="${nonce}" src="${assets.highlight}"></script>
+  <script nonce="${nonce}" src="${assets.mermaid}"></script>
+  <script nonce="${nonce}" src="${assets.chart}"></script>
+  <script nonce="${nonce}" src="${assets.panzoom}"></script>
+  <script nonce="${nonce}" src="${assets.markdown}"></script>
+  <script nonce="${nonce}" src="${assets.artifacts}"></script>
+  <script nonce="${nonce}" src="${assets.chat}"></script>
 </body>
 </html>`;
   }

@@ -26,6 +26,14 @@ export function loadAcpAgentLaunch(provider: AcpAgentProvider): AcpAgentLaunchCo
   };
 }
 
+export type AcpChatLocationSetting = "webviewTab" | "editorPanel";
+
+/** Where new ACP chats open, from `agentResume.acpChatLocation`. */
+export function acpChatLocationSetting(): AcpChatLocationSetting {
+  const raw = vscode.workspace.getConfiguration("agentResume").get<string>("acpChatLocation", "webviewTab");
+  return raw === "editorPanel" ? "editorPanel" : "webviewTab";
+}
+
 export function autoApprovePermissions(): boolean {
   return vscode.workspace.getConfiguration("agentResume").get<string>("acp.autoApprovePermissions", "ask") === "allowAll";
 }

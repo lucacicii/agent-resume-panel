@@ -1,6 +1,47 @@
 (function (root) {
   "use strict";
 
+  function createScopedDocument(rawDocument, scopeRoot, classTarget) {
+    if (!scopeRoot || scopeRoot === rawDocument) {
+      return rawDocument;
+    }
+    const eventTarget = scopeRoot;
+    return new Proxy(rawDocument, {
+      get(target, prop) {
+        if (prop === "getElementById") {
+          return (id) =>
+            typeof scopeRoot.getElementById === "function"
+              ? scopeRoot.getElementById(id)
+              : scopeRoot.querySelector?.(`#${id}`) || null;
+        }
+        if (prop === "body") {
+          return classTarget || target.body;
+        }
+        if (prop === "addEventListener") {
+          return (type, fn, opts) => eventTarget.addEventListener(type, fn, opts);
+        }
+        if (prop === "removeEventListener") {
+          return (type, fn, opts) => eventTarget.removeEventListener(type, fn, opts);
+        }
+        const value = target[prop];
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+    });
+  }
+
+  function createAcpArtifactsView(options) {
+  const rawDocument =
+    options?.ownerDocument ||
+    (options?.root && typeof options.root.createElement === "function" ? options.root : undefined) ||
+    root.document ||
+    (typeof document !== "undefined" ? document : undefined);
+  const scopeRoot = options?.root || rawDocument;
+  const classTarget = options?.classTarget || scopeRoot?.body || null;
+  const document =
+    scopeRoot && rawDocument
+      ? createScopedDocument(rawDocument, scopeRoot, classTarget)
+      : undefined;
+
   const ALLOWED_CHART_TYPES = new Set([
     "bar",
     "bubble",
@@ -1381,7 +1422,7 @@
     applyDrawerUiStrings();
   }
 
-  root.AcpArtifacts = {
+  return {
     detectArtifactType,
     extractArtifactTitle,
     parseAndSanitizeChartConfig,
@@ -1397,4 +1438,13 @@
     resetSessionArtifacts,
     setUiStrings
   };
+  }
+
+  const standaloneDocument =
+    root.document || (typeof document !== "undefined" ? document : undefined);
+  root.AcpArtifacts = createAcpArtifactsView({
+    root: standaloneDocument,
+    ownerDocument: standaloneDocument
+  });
+  root.AcpArtifacts.create = createAcpArtifactsView;
 })(typeof window !== "undefined" ? window : globalThis);

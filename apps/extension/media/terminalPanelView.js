@@ -23,6 +23,8 @@ function copyPasteShortcut(key) {
 }
 
 let resttyModule = null;
+let acpRuntimePromise = null;
+const loadedAcpScripts = new Set();
 let activeTabId = null;
 let baseFontSize = typeof bootstrap.fontSize === "number" ? bootstrap.fontSize : 14;
 let fontSizeOffset = 0;
@@ -41,6 +43,17 @@ const tabs = new Map();
 /** @type {Map<string, { el: HTMLElement, labelEl: HTMLElement, tabsHost: HTMLElement }>} */
 const tabGroupElements = new Map();
 const UNGROUPED_GROUP_KEY = "\u0000ungrouped";
+const acpDraftStore = {
+  get(viewId) {
+    const state = vscode.getState();
+    return state?.acpDrafts?.[viewId] || null;
+  },
+  set(viewId, draft) {
+    const state = vscode.getState() || {};
+    const acpDrafts = { ...(state.acpDrafts || {}), [viewId]: draft };
+    vscode.setState({ ...state, acpDrafts });
+  }
+};
 
 let contextMenuEl = null;
 let menuReturnFocus = null;
@@ -201,6 +214,7 @@ function persistHerdrTabsState() {
     }
   }
   vscode.setState({
+    ...(vscode.getState() || {}),
     herdrTabs,
     activeTabId
   });
@@ -222,7 +236,7 @@ function updateChrome() {
     findBtn.disabled = !active || !active.restty;
   }
   if (nativeBtn) {
-    nativeBtn.disabled = !active;
+    nativeBtn.disabled = !active || active.kind === "acp";
   }
   updateMouseHint();
   persistHerdrTabsState();
@@ -445,6 +459,9 @@ function setActiveTab(tabId, notifyHost) {
         enforceGpuTabPool(rec.tabId);
         void mountTabRestty(rec);
       }
+      if (rec.kind === "acp") {
+        focusAcpRecord(rec);
+      }
     }
     if (rec.restty) {
       rec.restty.setPaused?.(!isActive);
@@ -652,14 +669,20 @@ function ensureTab(tab, activate, deferRender = false) {
   const stage = document.createElement("div");
   stage.className = "tab-stage";
   stageEl?.appendChild(stage);
+  const kind = tab.kind === "acp" ? "acp" : "terminal";
 
   const record = {
     tabId: tab.tabId,
+    kind,
+    chatId: typeof tab.chatId === "string" ? tab.chatId : null,
     title: tab.title || tab.tabId,
     shortTitle: tab.shortTitle || tab.title || tab.tabId,
     stageEl: stage,
     tabEl: null,
     restty: null,
+    acpView: null,
+    acpShadow: null,
+    acpEl: null,
     unsub: null,
     transportCallbacks: null,
     connected: false,
@@ -686,7 +709,125 @@ function ensureTab(tab, activate, deferRender = false) {
   } else {
     updateChrome();
   }
-  void mountTabRestty(record);
+  if (record.kind === "acp") {
+    void mountAcpTab(record);
+  } else {
+    void mountTabRestty(record);
+  }
+}
+
+function focusAcpRecord(record) {
+  const input = record.acpShadow?.getElementById("input");
+  if (input && typeof input.focus === "function") {
+    input.focus({ preventScroll: true });
+  }
+}
+
+function loadAcpScriptOnce(src) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = src;
+    script.async = false;
+    script.addEventListener("load", () => {
+      loadedAcpScripts.add(src);
+      resolve();
+    });
+    script.addEventListener("error", () => reject(new Error(`Failed to load ACP script: ${src}`)));
+    document.head.appendChild(script);
+  });
+}
+
+function ensureAcpRuntime() {
+  if (acpRuntimePromise) {
+    return acpRuntimePromise;
+  }
+  const assets = bootstrap.acpAssets || {};
+  const order = Array.isArray(bootstrap.acpScriptOrder) ? bootstrap.acpScriptOrder : [];
+  acpRuntimePromise = (async () => {
+    for (const key of order) {
+      const src = assets[key];
+      if (typeof src !== "string" || !src) {
+        throw new Error(`Missing ACP asset: ${key}`);
+      }
+      if (!loadedAcpScripts.has(src)) {
+        await loadAcpScriptOnce(src);
+      }
+    }
+    if (!window.AcpChatView?.create) {
+      throw new Error("ACP chat view factory unavailable");
+    }
+    if (!window.AcpArtifacts?.create) {
+      throw new Error("ACP artifacts factory unavailable");
+    }
+  })().catch((error) => {
+    acpRuntimePromise = null;
+    throw error;
+  });
+  return acpRuntimePromise;
+}
+
+async function mountAcpTab(record) {
+  const seq = ++record.mountSeq;
+  const host = document.createElement("div");
+  host.className = "acp-tab-host";
+  record.stageEl.appendChild(host);
+  record.acpEl = host;
+
+  try {
+    await ensureAcpRuntime();
+    if (record.disposed || record.mountSeq !== seq) {
+      host.remove();
+      return;
+    }
+
+    const shadow = host.attachShadow({ mode: "open" });
+    const assets = bootstrap.acpAssets || {};
+    const katexLink = document.createElement("link");
+    katexLink.rel = "stylesheet";
+    katexLink.href = assets.katexCss;
+    const styleLink = document.createElement("link");
+    styleLink.rel = "stylesheet";
+    styleLink.href = assets.style;
+    const wrapper = document.createElement("div");
+    wrapper.className = "acp-chat-root chat-shell";
+    if (typeof bootstrap.acpMarkup === "string" && bootstrap.acpMarkup) {
+      const parsed = new DOMParser().parseFromString(bootstrap.acpMarkup, "text/html");
+      for (const node of Array.from(parsed.body.childNodes)) {
+        wrapper.appendChild(document.importNode(node, true));
+      }
+    }
+    shadow.append(katexLink, styleLink, wrapper);
+
+    const artifacts = window.AcpArtifacts.create({
+      root: shadow,
+      classTarget: wrapper,
+      ownerDocument: document
+    });
+    const view = window.AcpChatView.create({
+      root: shadow,
+      classTarget: wrapper,
+      ownerDocument: document,
+      viewId: record.tabId,
+      artifacts,
+      vscode: {
+        postMessage: (message) => vscode.postMessage(message)
+      },
+      stateStore: acpDraftStore
+    });
+    record.acpShadow = shadow;
+    record.acpView = view;
+    updateChrome();
+    if (record.tabId === activeTabId) {
+      focusAcpRecord(record);
+    }
+  } catch (error) {
+    if (record.disposed || record.mountSeq !== seq) {
+      return;
+    }
+    const reason = error instanceof Error ? error.message : String(error);
+    host.textContent = reason;
+    host.classList.add("acp-tab-error");
+  }
 }
 
 function removeTab(tabId, nextActiveTabId) {
@@ -697,6 +838,14 @@ function removeTab(tabId, nextActiveTabId) {
   record.disposed = true;
   record.mountSeq += 1;
   safeDestroy(record.restty, record.unsub);
+  if (record.acpView) {
+    try {
+      record.acpView.dispose();
+    } catch {
+      // Ignore view cleanup failures.
+    }
+    record.acpView = null;
+  }
   record.tabEl?.remove();
   record.stageEl?.remove();
   tabs.delete(tabId);
@@ -925,6 +1074,20 @@ window.addEventListener("message", (event) => {
     }
     case "openTab": {
       ensureTab(msg.tab, Boolean(msg.activate));
+      break;
+    }
+    case "updateTabTitle": {
+      const rec = typeof msg.tabId === "string" ? tabs.get(msg.tabId) : null;
+      if (rec && typeof msg.title === "string" && msg.title) {
+        rec.title = msg.title;
+        if (rec.tabEl) {
+          rec.tabEl.title = msg.title;
+          const label = rec.tabEl.querySelector(".tab-title");
+          if (label) {
+            label.textContent = msg.title;
+          }
+        }
+      }
       break;
     }
     case "updateTabProject": {

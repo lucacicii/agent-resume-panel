@@ -446,6 +446,19 @@
           "default": "editorBeside",
           "description": "Where VS Code integrated resume terminals should open. Does not affect Open in Terminal, which always opens in the bottom panel."
         },
+        "agentResume.acpChatLocation": {
+          "type": "string",
+          "enum": [
+            "webviewTab",
+            "editorPanel"
+          ],
+          "enumDescriptions": [
+            "Shared terminal webview tab, following terminalLocation.",
+            "Standalone editor panel."
+          ],
+          "default": "webviewTab",
+          "description": "Where new ACP chats open. Webview tab shares the terminal webview tab bar, project groups and Cmd+T / Cmd+W handling."
+        },
         "agentResume.resumeTerminal": {
           "type": "string",
           "enum": [

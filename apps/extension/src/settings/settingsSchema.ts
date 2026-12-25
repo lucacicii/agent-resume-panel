@@ -363,6 +363,18 @@ export function getSettingSections(): SettingSection[] {
               }
             },
             {
+              key: "acpChatLocation",
+              label: t("settings.fieldAcpChatLocationLabel"),
+              description: t("settings.fieldAcpChatLocationDescription"),
+              type: "enum",
+              default: "webviewTab",
+              enum: ["webviewTab", "editorPanel"],
+              enumLabels: {
+                webviewTab: t("settings.enum.acpChatLocationWebviewTab"),
+                editorPanel: t("settings.enum.acpChatLocationEditorPanel")
+              }
+            },
+            {
               key: "enableVsCodeTerminalImagesHint",
               label: t("settings.fieldEnableVsCodeTerminalImagesHintLabel"),
               description: t("settings.fieldEnableVsCodeTerminalImagesHintDescription"),

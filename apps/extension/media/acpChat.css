@@ -1,4 +1,5 @@
-:root {
+:root,
+.acp-chat-root {
   color: var(--vscode-foreground);
   font-family: var(--vscode-font-family);
   font-size: var(--vscode-font-size);
@@ -21,7 +22,8 @@ body {
   height: 100%;
 }
 
-body.chat-shell {
+body.chat-shell,
+.acp-chat-root.chat-shell {
   display: flex;
   flex-direction: column;
   height: 100vh;
@@ -29,6 +31,13 @@ body.chat-shell {
   color: var(--vscode-foreground);
   overflow: hidden;
   position: relative;
+}
+
+.acp-chat-root.chat-shell {
+  width: 100%;
+  height: 100%;
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
 }
 
 /* Header */
@@ -813,34 +822,49 @@ body.chat-shell {
 
 body.vscode-light .hljs-keyword,
 body.vscode-light .hljs-selector-tag,
-body.vscode-light .hljs-subst {
+body.vscode-light .hljs-subst,
+.acp-chat-root.vscode-light .hljs-keyword,
+.acp-chat-root.vscode-light .hljs-selector-tag,
+.acp-chat-root.vscode-light .hljs-subst {
   color: #af00db;
 }
 
 body.vscode-light .hljs-string,
 body.vscode-light .hljs-doctag,
-body.vscode-light .hljs-regexp {
+body.vscode-light .hljs-regexp,
+.acp-chat-root.vscode-light .hljs-string,
+.acp-chat-root.vscode-light .hljs-doctag,
+.acp-chat-root.vscode-light .hljs-regexp {
   color: #a31515;
 }
 
 body.vscode-light .hljs-number,
-body.vscode-light .hljs-literal {
+body.vscode-light .hljs-literal,
+.acp-chat-root.vscode-light .hljs-number,
+.acp-chat-root.vscode-light .hljs-literal {
   color: #098658;
 }
 
 body.vscode-light .hljs-title,
-body.vscode-light .hljs-section {
+body.vscode-light .hljs-section,
+.acp-chat-root.vscode-light .hljs-title,
+.acp-chat-root.vscode-light .hljs-section {
   color: #795e26;
 }
 
 body.vscode-light .hljs-type,
-body.vscode-light .hljs-built_in {
+body.vscode-light .hljs-built_in,
+.acp-chat-root.vscode-light .hljs-type,
+.acp-chat-root.vscode-light .hljs-built_in {
   color: #267f99;
 }
 
 body.vscode-light .hljs-attr,
 body.vscode-light .hljs-attribute,
-body.vscode-light .hljs-property {
+body.vscode-light .hljs-property,
+.acp-chat-root.vscode-light .hljs-attr,
+.acp-chat-root.vscode-light .hljs-attribute,
+.acp-chat-root.vscode-light .hljs-property {
   color: #001080;
 }
 
@@ -1598,6 +1622,15 @@ body.vscode-light .hljs-property {
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
 }
 
+.acp-chat-root .image-lightbox {
+  position: absolute;
+}
+
+.acp-chat-root .image-lightbox img {
+  max-width: 92%;
+  max-height: 90%;
+}
+
 /* Workspace split + Artifact drawer */
 .chat-workspace {
   display: flex;
@@ -1627,7 +1660,8 @@ body.vscode-light .hljs-property {
 }
 
 .artifact-resizer:hover,
-body.artifact-resizing .artifact-resizer {
+body.artifact-resizing .artifact-resizer,
+.acp-chat-root.artifact-resizing .artifact-resizer {
   background: var(--vscode-focusBorder, #007fd4);
 }
 
@@ -1636,7 +1670,8 @@ body.artifact-resizing .artifact-resizer {
   display: none;
 }
 
-body.artifact-resizing {
+body.artifact-resizing,
+.acp-chat-root.artifact-resizing {
   user-select: none;
   cursor: col-resize;
 }
@@ -2031,5 +2066,8 @@ body.artifact-resizing {
     width: 100% !important;
     max-width: 100%;
     z-index: 80;
+  }
+  .acp-chat-root .artifact-drawer {
+    position: absolute;
   }
 }

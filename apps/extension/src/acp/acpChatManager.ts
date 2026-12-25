@@ -1,6 +1,13 @@
 import * as vscode from "vscode";
 import type { AcpStatusTracker } from "../status/acpStatusTracker";
+import {
+  editorWebviewTerminalHost,
+  terminalPanelViewProvider
+} from "../terminal/terminalPanelView";
+import { terminalLocationSetting } from "../terminal/terminalLocation";
 import { AcpChatPanel } from "./acpChatPanel";
+import type { AcpChatTabController } from "./acpChatSurface";
+import { acpChatLocationSetting } from "./config";
 import { AcpSessionRecord } from "./types";
 
 let activeAcpChatManager: AcpChatManager | undefined;
@@ -18,7 +25,7 @@ export function listOpenAcpChatNoteTargets(): AcpNoteTarget[] {
 }
 
 export class AcpChatManager {
-  private readonly panels = new Map<string, AcpChatPanel>();
+  private readonly panels = new Map<string, AcpChatTabController>();
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -35,13 +42,39 @@ export class AcpChatManager {
       return;
     }
 
+    const onDispose = (): void => {
+      this.panels.delete(record.id);
+    };
+
+    if (acpChatLocationSetting() === "webviewTab") {
+      const target = terminalLocationSetting() === "panel"
+        ? terminalPanelViewProvider
+        : editorWebviewTerminalHost;
+      target.openAcpTab({
+        chatId: record.id,
+        title: `ACP: ${record.title}`,
+        shortTitle: record.title,
+        projectPath: record.projectPath,
+        create: (surface) => {
+          const panel = new AcpChatPanel(
+            this.context,
+            record,
+            this.reloadTree,
+            onDispose,
+            { ...options, statusTracker: this.statusTracker, surface }
+          );
+          this.panels.set(record.id, panel);
+          return panel;
+        }
+      });
+      return;
+    }
+
     const panel = new AcpChatPanel(
       this.context,
       record,
       this.reloadTree,
-      () => {
-        this.panels.delete(record.id);
-      },
+      onDispose,
       { ...options, statusTracker: this.statusTracker }
     );
     this.panels.set(record.id, panel);

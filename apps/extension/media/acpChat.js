@@ -1,5 +1,94 @@
-(function () {
-  const vscode = acquireVsCodeApi();
+(function (root) {
+  function createScopedDocument(rawDocument, scopeRoot, listeners) {
+    if (!scopeRoot || scopeRoot === rawDocument) {
+      const trackedRaw = {
+        addEventListener(type, fn, opts) {
+          rawDocument.addEventListener(type, fn, opts);
+          listeners.push(() => rawDocument.removeEventListener(type, fn, opts));
+        }
+      };
+      return new Proxy(rawDocument, {
+        get(target, prop) {
+          if (prop === "addEventListener") {
+            return trackedRaw.addEventListener;
+          }
+          const value = target[prop];
+          return typeof value === "function" ? value.bind(target) : value;
+        }
+      });
+    }
+    const eventTarget = scopeRoot;
+    return new Proxy(rawDocument, {
+      get(target, prop) {
+        if (prop === "getElementById") {
+          return (id) => (typeof scopeRoot.getElementById === "function"
+            ? scopeRoot.getElementById(id)
+            : scopeRoot.querySelector?.(`#${id}`) || null);
+        }
+        if (prop === "addEventListener") {
+          return (type, fn, opts) => {
+            eventTarget.addEventListener(type, fn, opts);
+            listeners.push(() => eventTarget.removeEventListener(type, fn, opts));
+          };
+        }
+        if (prop === "removeEventListener") {
+          return (type, fn, opts) => eventTarget.removeEventListener(type, fn, opts);
+        }
+        const value = target[prop];
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+    });
+  }
+
+  function createScopedWindow(realWindow, artifacts, listeners) {
+    return new Proxy(realWindow, {
+      get(target, prop) {
+        if (prop === "AcpArtifacts" && artifacts) {
+          return artifacts;
+        }
+        if (prop === "addEventListener") {
+          return (type, fn, opts) => {
+            target.addEventListener(type, fn, opts);
+            listeners.push(() => target.removeEventListener(type, fn, opts));
+          };
+        }
+        const value = target[prop];
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+    });
+  }
+
+  function createScopedVscode(api, viewId, stateStore) {
+    if (!viewId && !stateStore) {
+      return api;
+    }
+    return {
+      postMessage(message) {
+        return api.postMessage(viewId ? { ...message, __acpViewId: viewId } : message);
+      },
+      getState() {
+        return stateStore ? stateStore.get(viewId) : api.getState();
+      },
+      setState(state) {
+        if (stateStore) {
+          stateStore.set(viewId, state);
+        } else {
+          api.setState(state);
+        }
+      }
+    };
+  }
+
+  function createAcpChatView(options) {
+  const viewId = options?.viewId || null;
+  const realDocument = options?.ownerDocument || options?.document || root.document;
+  const listeners = [];
+  const disposeFns = [];
+  const document = createScopedDocument(realDocument, options?.root, listeners);
+  const window = createScopedWindow(root, options?.artifacts, listeners);
+  const vscode = createScopedVscode(options?.vscode || acquireVsCodeApi(), viewId, options?.stateStore);
+  const realBody = realDocument?.body || null;
+  const rootClassEl = options?.classTarget || realBody;
   const headerIcon = document.getElementById("header-icon");
   const headerTitle = document.getElementById("header-title");
   const headerMeta = document.getElementById("header-meta");
@@ -59,9 +148,21 @@
   let historyGen = 0;
 
   function isLightTheme() {
-    return (
-      document.body.classList.contains("vscode-light") ||
-      document.body.classList.contains("vscode-high-contrast-light")
+    const hasLightClass = (el) =>
+      Boolean(el?.classList?.contains("vscode-light") || el?.classList?.contains("vscode-high-contrast-light"));
+    return hasLightClass(rootClassEl) || hasLightClass(realBody);
+  }
+
+  function syncRootThemeClass() {
+    if (!rootClassEl || rootClassEl === realBody) {
+      return;
+    }
+    rootClassEl.classList.toggle(
+      "vscode-light",
+      Boolean(
+        realBody?.classList.contains("vscode-light") ||
+          realBody?.classList.contains("vscode-high-contrast-light")
+      )
     );
   }
 
@@ -1858,8 +1959,17 @@
     }, 0);
   }
 
-  window.addEventListener("message", (event) => {
-    const message = event.data;
+  function dispatchHostMessage(message) {
+    if (!message || typeof message.type !== "string") {
+      return;
+    }
+    if (viewId) {
+      if (message.__acpViewId !== viewId) {
+        return;
+      }
+    } else if (message.__acpViewId) {
+      return;
+    }
     switch (message.type) {
       case "init":
         if (message.init?.uiStrings) {
@@ -1995,6 +2105,10 @@
         appendSystemMessage(message.message, "error", { showReconnect: true });
         break;
     }
+  }
+
+  window.addEventListener("message", (event) => {
+    dispatchHostMessage(event.data);
   });
 
   function sendCurrentMessage() {
@@ -2184,6 +2298,7 @@
   });
 
   const themeObserver = new MutationObserver(() => {
+    syncRootThemeClass();
     if (lastInit) {
       renderHeader(lastInit);
       renderEmptyState();
@@ -2195,9 +2310,63 @@
       });
     }
   });
-  themeObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+  syncRootThemeClass();
+  themeObserver.observe(realBody || document.body, { attributes: true, attributeFilter: ["class"] });
+  disposeFns.push(() => themeObserver.disconnect());
+
+  const api = {
+    viewId,
+    handleHostMessage(message) {
+      dispatchHostMessage(message);
+    },
+    dispose() {
+      for (const cleanup of disposeFns) {
+        try {
+          cleanup();
+        } catch {
+          // Ignore cleanup failures.
+        }
+      }
+      disposeFns.length = 0;
+      for (const cleanup of listeners) {
+        try {
+          cleanup();
+        } catch {
+          // Ignore listener cleanup failures.
+        }
+      }
+      listeners.length = 0;
+      if (draftSaveTimer != null) {
+        clearTimeout(draftSaveTimer);
+        draftSaveTimer = null;
+      }
+      if (rafId != null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      teardownHistoryLoader();
+    }
+  };
 
   resizeInput();
   updateSendStopButton();
   vscode.postMessage({ type: "ready" });
-})();
+  return api;
+  }
+
+  root.AcpChatView = { create: createAcpChatView };
+  const autoBootDocument =
+    typeof document !== "undefined" ? document : root.document;
+  if (
+    typeof acquireVsCodeApi === "function" &&
+    autoBootDocument &&
+    typeof autoBootDocument.getElementById === "function" &&
+    autoBootDocument.getElementById("chat-workspace")
+  ) {
+    createAcpChatView({
+      root: autoBootDocument,
+      ownerDocument: autoBootDocument,
+      vscode: acquireVsCodeApi()
+    });
+  }
+})(typeof window !== "undefined" ? window : globalThis);

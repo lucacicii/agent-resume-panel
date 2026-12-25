@@ -1,6 +1,17 @@
 import * as crypto from "node:crypto";
 import { TextDecoder } from "node:util";
 import * as vscode from "vscode";
+import type {
+  AcpChatHostSurface,
+  AcpChatTabController,
+  AcpWebviewTabRequest
+} from "../acp/acpChatSurface";
+import {
+  ACP_WEBVIEW_SCRIPT_ORDER,
+  acpWebviewAssetUris,
+  acpWebviewResourceRoots
+} from "../acp/acpWebviewAssets";
+import { ACP_CHAT_MARKUP } from "../acp/acpChatMarkup";
 import { loadCatalogSettings } from "../catalog/config";
 import type { HcAttachStream } from "../herdr/hcClient";
 import type { HerdrSessionTracker } from "../herdr/herdrSessionTracker";
@@ -110,6 +121,7 @@ type ConnectionState = "connecting" | "connected" | "detached";
 interface IncomingPanelMessage {
   type: string;
   tabId?: string;
+  __acpViewId?: string;
   data?: string;
   cols?: number;
   rows?: number;
@@ -157,6 +169,15 @@ interface LocalPanelSession extends BasePanelSession {
   replayBuffer: string;
 }
 
+interface AcpPanelSession extends BasePanelSession {
+  kind: "acp";
+  chatId: string;
+  acpProjectPath: string;
+  acpCreate: (surface: AcpChatHostSurface) => AcpChatTabController;
+  acpSurface: AcpWebviewTabSurface;
+  controller?: AcpChatTabController;
+}
+
 const MAX_LOCAL_REPLAY_CHARS = 128 * 1024;
 
 function appendReplayBuffer(current: string, chunk: string): string {
@@ -169,7 +190,116 @@ function appendReplayBuffer(current: string, chunk: string): string {
     : combined;
 }
 
-type PanelSession = HerdrPanelSession | LocalPanelSession;
+type PanelSession = HerdrPanelSession | LocalPanelSession | AcpPanelSession;
+
+class AcpWebviewTabSurface implements AcpChatHostSurface {
+  readonly kind = "webviewTab" as const;
+  private webviewRef: vscode.Webview | undefined;
+  private ready = false;
+  private readonly messageListeners = new Set<(message: unknown) => void>();
+  private readonly activeListeners = new Set<(active: boolean) => void>();
+  private readonly disposeListeners = new Set<() => void>();
+
+  constructor(
+    readonly tabId: string,
+    private readonly host: {
+      getWebview(): vscode.Webview | undefined;
+      isActive(): boolean;
+      postMessage(payload: unknown): Thenable<boolean>;
+      reveal(): void;
+      setTitle(title: string): void;
+    }
+  ) {}
+
+  get surface(): AcpWebviewTabSurface {
+    return this;
+  }
+
+  get webview(): vscode.Webview {
+    const current = this.host.getWebview() ?? this.webviewRef;
+    if (!current) {
+      throw new Error("ACP webview tab is not attached to a webview yet.");
+    }
+    this.webviewRef = current;
+    return current;
+  }
+
+  get active(): boolean {
+    return this.host.isActive();
+  }
+
+  get viewColumn(): vscode.ViewColumn | undefined {
+    return undefined;
+  }
+
+  setWebview(webview: vscode.Webview): void {
+    this.webviewRef = webview;
+  }
+
+  hasWebview(): boolean {
+    return Boolean(this.host.getWebview() ?? this.webviewRef);
+  }
+
+  markReady(): void {
+    this.ready = true;
+  }
+
+  clearReady(): void {
+    this.ready = false;
+  }
+
+  isReady(): boolean {
+    return this.ready;
+  }
+
+  dispatchMessage(message: unknown): void {
+    for (const listener of this.messageListeners) {
+      listener(message);
+    }
+  }
+
+  emitActive(active: boolean): void {
+    for (const listener of this.activeListeners) {
+      listener(active);
+    }
+  }
+
+  emitDispose(): void {
+    for (const listener of Array.from(this.disposeListeners)) {
+      listener();
+    }
+    this.messageListeners.clear();
+    this.activeListeners.clear();
+    this.disposeListeners.clear();
+  }
+
+  postMessage(payload: unknown): Thenable<boolean> {
+    return this.host.postMessage(payload);
+  }
+
+  reveal(): void {
+    this.host.reveal();
+  }
+
+  setTitle(title: string): void {
+    this.host.setTitle(title);
+  }
+
+  onDidReceiveMessage(listener: (message: unknown) => void): vscode.Disposable {
+    this.messageListeners.add(listener);
+    return { dispose: () => this.messageListeners.delete(listener) };
+  }
+
+  onDidChangeActive(listener: (active: boolean) => void): vscode.Disposable {
+    this.activeListeners.add(listener);
+    return { dispose: () => this.activeListeners.delete(listener) };
+  }
+
+  onDidDispose(listener: () => void): vscode.Disposable {
+    this.disposeListeners.add(listener);
+    return { dispose: () => this.disposeListeners.delete(listener) };
+  }
+}
 
 interface MultiTabSurfaceAdapter {
   readonly persistHerdrState: boolean;
@@ -204,6 +334,9 @@ function buildMultiTabWebviewHtml(
     fontHinting: config.fontHinting,
     maxScrollbackBytes: config.maxScrollbackBytes,
     persistHerdrState,
+    acpAssets: acpWebviewAssetUris(webview, extensionUri),
+    acpScriptOrder: ACP_WEBVIEW_SCRIPT_ORDER,
+    acpMarkup: ACP_CHAT_MARKUP,
     strings: {
       switchToNative: t("webview.herdrTerminal.switchToNative"),
       reconnect: t("webview.herdrTerminal.reconnect"),
@@ -230,7 +363,7 @@ function buildMultiTabWebviewHtml(
     `style-src ${webview.cspSource} 'unsafe-inline'`,
     `script-src 'nonce-${nonce}' 'wasm-unsafe-eval' ${webview.cspSource}`,
     `connect-src ${webview.cspSource} data: blob:`,
-    `img-src ${webview.cspSource} data: blob:`,
+    `img-src ${webview.cspSource} data: blob: https:`,
     `font-src ${webview.cspSource} data:`
   ].join("; ");
 
@@ -320,8 +453,7 @@ class MultiTabWebviewTerminalHost {
         this.webview.options = {
           enableScripts: true,
           localResourceRoots: [
-            vscode.Uri.joinPath(this.extensionUri, "media"),
-            vscode.Uri.joinPath(this.extensionUri, "vendor"),
+            ...acpWebviewResourceRoots(this.extensionUri),
             ...fonts.resourceRoots
           ]
         };
@@ -380,8 +512,7 @@ class MultiTabWebviewTerminalHost {
     webview.options = {
       enableScripts: true,
       localResourceRoots: [
-        vscode.Uri.joinPath(extensionUri, "media"),
-        vscode.Uri.joinPath(extensionUri, "vendor"),
+        ...acpWebviewResourceRoots(extensionUri),
         ...(fontResourceRoots ?? fonts.resourceRoots)
       ]
     };
@@ -396,6 +527,14 @@ class MultiTabWebviewTerminalHost {
       config,
       this.surface.persistHerdrState
     );
+
+    for (const session of this.sessions.values()) {
+      if (session.kind === "acp") {
+        session.acpSurface.setWebview(webview);
+        session.acpSurface.clearReady();
+        this.maybeCreateAcpController(session);
+      }
+    }
 
     this.webviewMessageDisposable = webview.onDidReceiveMessage((msg: IncomingPanelMessage) => {
       if (!msg || typeof msg.type !== "string") {
@@ -415,6 +554,11 @@ class MultiTabWebviewTerminalHost {
     if (closeAllSessions) {
       for (const session of this.sessions.values()) {
         session.seq += 1;
+        if (session.kind === "acp") {
+          session.acpSurface.clearReady();
+          session.controller?.dispose();
+          continue;
+        }
         this.teardownSession(session);
       }
       this.sessions.clear();
@@ -423,9 +567,14 @@ class MultiTabWebviewTerminalHost {
       return;
     }
     // Bottom panel WebviewView disposed: tear down & drop local PTYs so they cannot leak or
-    // re-run commands on reopen; tear down Herdr streams while preserving Herdr tab entries for re-attach.
+    // re-run commands on reopen; tear down Herdr streams while preserving Herdr tab entries for re-attach,
+    // and preserve ACP chats in place so reattaching the panel restores their tabs.
     for (const [tabId, session] of Array.from(this.sessions.entries())) {
       session.seq += 1;
+      if (session.kind === "acp") {
+        session.acpSurface.clearReady();
+        continue;
+      }
       this.teardownSession(session);
       if (session.kind === "local") {
         this.sessions.delete(tabId);
@@ -485,7 +634,7 @@ class MultiTabWebviewTerminalHost {
           projectKey: session.projectKey,
           active
         });
-      } else {
+      } else if (session.kind === "local") {
         const options = session.options;
         tabs.push({
           kind: "local",
@@ -653,6 +802,7 @@ class MultiTabWebviewTerminalHost {
       this.activeTabId = tabId;
     }
     this.notifyHerdrTabsChanged();
+    this.notifyAcpSurfaceActive();
     this.notifyWebviewTabOpened(session, activate);
     this.refreshProjectGroup(session);
     if (activate && revealSurface) {
@@ -703,9 +853,111 @@ class MultiTabWebviewTerminalHost {
       this.activeTabId = tabId;
     }
     this.notifyWebviewTabOpened(session, activate);
+    this.notifyAcpSurfaceActive();
     this.refreshProjectGroup(session);
     if (activate && revealSurface) {
       this.surface.ensureSurfaceVisible(preserveFocus);
+    }
+  }
+
+  openAcpTab(request: AcpWebviewTabRequest): void {
+    const tabId = this.acpTabId(request.chatId);
+    const existing = this.sessions.get(tabId);
+    if (existing) {
+      if (existing.kind === "acp") {
+        this.activateTab(tabId);
+        this.surface.ensureSurfaceVisible();
+      }
+      return;
+    }
+
+    const surface = new AcpWebviewTabSurface(tabId, {
+      getWebview: () => this.webview,
+      isActive: () => this.activeTabId === tabId,
+      postMessage: (payload) => this.postAcpMessage(tabId, payload),
+      reveal: () => {
+        this.activateTab(tabId);
+        this.surface.ensureSurfaceVisible();
+      },
+      setTitle: (title) => this.setAcpTabTitle(tabId, title)
+    });
+    const session: AcpPanelSession = {
+      kind: "acp",
+      tabId,
+      chatId: request.chatId,
+      title: request.title,
+      shortTitle: request.shortTitle,
+      connectionState: "connected",
+      seq: 0,
+      dims: { cols: 120, rows: this.surface.defaultRows },
+      projectKey: "",
+      projectLabel: "",
+      projectPath: "",
+      projectSourcePath: "",
+      projectLoaded: false,
+      projectSeq: 0,
+      bracketedPaste: new BracketedPasteTracker(),
+      acpProjectPath: request.projectPath,
+      acpCreate: request.create,
+      acpSurface: surface,
+      onFallbackToNative: () => {}
+    };
+    this.sessions.set(tabId, session);
+    this.activeTabId = tabId;
+    this.notifyWebviewTabOpened(session, true);
+    this.notifyAcpSurfaceActive();
+    this.refreshProjectGroup(session);
+    this.surface.ensureSurfaceVisible();
+    if (this.webview) {
+      surface.setWebview(this.webview);
+    }
+    this.maybeCreateAcpController(session);
+  }
+
+  private acpTabId(chatId: string): string {
+    return `acp:${chatId}`;
+  }
+
+  private maybeCreateAcpController(session: AcpPanelSession): void {
+    if (session.controller || !this.webview || !session.acpSurface.hasWebview()) {
+      return;
+    }
+    session.acpSurface.setWebview(this.webview);
+    session.controller = session.acpCreate(session.acpSurface);
+  }
+
+  private postAcpMessage(tabId: string, payload: unknown): Thenable<boolean> {
+    const session = this.sessions.get(tabId);
+    if (
+      !this.webview ||
+      !this.viewReady ||
+      session?.kind !== "acp" ||
+      !session.acpSurface.isReady()
+    ) {
+      return Promise.resolve(false);
+    }
+    return this.webview.postMessage({
+      ...(payload && typeof payload === "object" ? payload : {}),
+      __acpViewId: tabId
+    });
+  }
+
+  private setAcpTabTitle(tabId: string, title: string): void {
+    const session = this.sessions.get(tabId);
+    if (!session || session.kind !== "acp" || !title || session.title === title) {
+      return;
+    }
+    session.title = title;
+    if (this.webview && this.viewReady) {
+      void this.webview.postMessage({ type: "updateTabTitle", tabId, title });
+    }
+  }
+
+  private notifyAcpSurfaceActive(): void {
+    for (const session of this.sessions.values()) {
+      if (session.kind === "acp") {
+        session.acpSurface.emitActive(session.tabId === this.activeTabId);
+      }
     }
   }
 
@@ -801,6 +1053,7 @@ class MultiTabWebviewTerminalHost {
     if (this.webview && this.viewReady) {
       void this.webview.postMessage({ type: "activateTab", tabId });
     }
+    this.notifyAcpSurfaceActive();
     this.syncHerdrFocus();
     this.notifyHerdrStateChanged();
   }
@@ -840,6 +1093,8 @@ class MultiTabWebviewTerminalHost {
     projectKey: string;
     projectLabel: string;
     projectPath: string;
+    kind: PanelSession["kind"];
+    chatId?: string;
   } {
     return {
       tabId: session.tabId,
@@ -847,11 +1102,16 @@ class MultiTabWebviewTerminalHost {
       shortTitle: session.shortTitle,
       projectKey: session.projectKey,
       projectLabel: session.projectLabel,
-      projectPath: session.projectPath
+      projectPath: session.projectPath,
+      kind: session.kind,
+      ...(session.kind === "acp" ? { chatId: session.chatId } : {})
     };
   }
 
   private projectSourcePathFor(session: PanelSession): string {
+    if (session.kind === "acp") {
+      return session.acpProjectPath.trim();
+    }
     if (session.kind === "local") {
       return session.options.projectPath?.trim() || session.options.cwd?.trim() || "";
     }
@@ -945,6 +1205,18 @@ class MultiTabWebviewTerminalHost {
   }
 
   private handleMessage(msg: IncomingPanelMessage): void {
+    const acpViewId = typeof msg.__acpViewId === "string" ? msg.__acpViewId : undefined;
+    if (acpViewId) {
+      const acpSession = this.sessions.get(acpViewId);
+      if (!acpSession || acpSession.kind !== "acp") {
+        return;
+      }
+      if (msg.type === "ready") {
+        acpSession.acpSurface.markReady();
+      }
+      acpSession.acpSurface.dispatchMessage(msg);
+      return;
+    }
     switch (msg.type) {
       case "viewReady": {
         this.viewReady = true;
@@ -967,6 +1239,7 @@ class MultiTabWebviewTerminalHost {
       case "selectTab": {
         if (typeof msg.tabId === "string" && this.sessions.has(msg.tabId)) {
           this.activeTabId = msg.tabId;
+          this.notifyAcpSurfaceActive();
           this.syncHerdrFocus();
           this.notifyHerdrStateChanged();
         }
@@ -1012,7 +1285,7 @@ class MultiTabWebviewTerminalHost {
         if (session.kind === "herdr") {
           session.seq += 1;
           this.teardownSession(session);
-        } else {
+        } else if (session.kind === "local") {
           session.hibernated = true;
           session.batcher?.dispose();
           session.batcher = undefined;
@@ -1030,10 +1303,12 @@ class MultiTabWebviewTerminalHost {
         session.dims = { cols, rows };
         if (session.kind === "herdr") {
           void this.attachHerdrSession(session);
-        } else if (session.pty && session.connectionState === "connected") {
-          this.wakeLocalSession(session);
-        } else {
-          this.startLocalSession(session, true);
+        } else if (session.kind === "local") {
+          if (session.pty && session.connectionState === "connected") {
+            this.wakeLocalSession(session);
+          } else {
+            this.startLocalSession(session, true);
+          }
         }
         return;
       }
@@ -1048,7 +1323,7 @@ class MultiTabWebviewTerminalHost {
         if (session.kind === "herdr") {
           session.stream?.writeData(msg.data);
           this.surface.onHerdrInput?.(session.address, msg.data);
-        } else {
+        } else if (session.kind === "local") {
           session.pty?.write(msg.data);
         }
         return;
@@ -1064,7 +1339,7 @@ class MultiTabWebviewTerminalHost {
           session.dims = { cols, rows };
           if (session.kind === "herdr") {
             session.stream?.resize(cols, rows);
-          } else {
+          } else if (session.kind === "local") {
             session.pty?.resize(cols, rows);
           }
         }
@@ -1077,20 +1352,23 @@ class MultiTabWebviewTerminalHost {
         }
         if (session.kind === "herdr") {
           void this.attachHerdrSession(session);
-        } else {
+        } else if (session.kind === "local") {
           this.startLocalSession(session, false);
         }
         return;
       }
       case "switchToNative": {
         const tabId = typeof msg.tabId === "string" ? msg.tabId : this.activeTabId;
-        if (tabId) {
+        if (tabId && this.sessions.get(tabId)?.kind !== "acp") {
           this.closeSession(tabId, true);
         }
         return;
       }
       case "initFailed": {
         const tabId = typeof msg.tabId === "string" ? msg.tabId : this.activeTabId;
+        if (tabId && this.sessions.get(tabId)?.kind === "acp") {
+          return;
+        }
         const reason = typeof msg.reason === "string" && msg.reason ? msg.reason : "GPU/WASM error";
         void vscode.window.showWarningMessage(t("notification.herdrWebviewFallbackNative", reason));
         if (tabId) {
@@ -1111,6 +1389,10 @@ class MultiTabWebviewTerminalHost {
 
     session.seq += 1;
     this.teardownSession(session);
+    if (session.kind === "acp") {
+      session.acpSurface.clearReady();
+      session.controller?.dispose();
+    }
     this.sessions.delete(tabId);
     if (session.kind === "herdr") {
       this.notifyHerdrTabsChanged();
@@ -1128,6 +1410,7 @@ class MultiTabWebviewTerminalHost {
         nextActiveTabId: this.activeTabId ?? null
       });
     }
+    this.notifyAcpSurfaceActive();
     this.notifyHerdrStateChanged();
     if (this.sessions.size === 0 && this.surface.closeContainerOnLastTab) {
       this.surface.onLastTabClosed?.();
@@ -1138,6 +1421,9 @@ class MultiTabWebviewTerminalHost {
   }
 
   private teardownSession(session: PanelSession): void {
+    if (session.kind === "acp") {
+      return;
+    }
     session.batcher?.dispose();
     session.batcher = undefined;
     session.kittyState = undefined;
@@ -1671,6 +1957,10 @@ export class TerminalPanelViewProvider implements vscode.WebviewViewProvider {
     this.host.openLocal(options, behavior);
   }
 
+  openAcpTab(request: AcpWebviewTabRequest): void {
+    this.host.openAcpTab(request);
+  }
+
   snapshotTransferredTabs(): TransferredTerminalTab[] {
     return this.host.snapshotTransferredTabs();
   }
@@ -1806,6 +2096,10 @@ export class EditorWebviewTerminalHost {
     this.host.openLocal(options, behavior);
   }
 
+  openAcpTab(request: AcpWebviewTabRequest): void {
+    this.host.openAcpTab(request);
+  }
+
   snapshotTransferredTabs(): TransferredTerminalTab[] {
     return this.host.snapshotTransferredTabs();
   }
@@ -1907,8 +2201,7 @@ export class EditorWebviewTerminalHost {
         enableScripts: true,
         retainContextWhenHidden: true,
         localResourceRoots: [
-          vscode.Uri.joinPath(this.extensionUri, "media"),
-          vscode.Uri.joinPath(this.extensionUri, "vendor"),
+          ...acpWebviewResourceRoots(this.extensionUri),
           ...fonts.resourceRoots
         ]
       }

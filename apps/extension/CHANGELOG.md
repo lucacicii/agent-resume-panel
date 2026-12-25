@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **ACP 对话支持作为 Agent Terminal Webview 标签页打开**：新增 `agentResume.acpChatLocation` 设置（默认 `webviewTab`，可切回独立面板 `editorPanel`）。ACP 对话会按 `terminalLocation` 打开到底部面板或编辑器侧边 Webview 中，按项目分组，并可与终端标签一起切换、新建与 `Cmd+W` 关闭；重复打开会激活已有标签，底部面板隐藏时保留连接与标签，编辑器面板关闭时释放会话。
+
 ### [2.50.0]
 
 #### 新增
@@ -1142,6 +1146,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **ACP chats can open as Agent Terminal Webview tabs**: new `agentResume.acpChatLocation` setting (defaults to `webviewTab`, with standalone `editorPanel` still selectable). ACP chats open in the bottom panel or editor-side Webview according to `terminalLocation`, join project groups, and share tab switching, new-session and `Cmd+W` close behavior with terminal tabs; reopening activates the existing tab, hiding the bottom panel keeps the connection and tab, and closing the editor panel disposes the session.
 
 ### [2.50.0]
 
