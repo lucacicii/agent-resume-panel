@@ -246,7 +246,7 @@ export class BackgroundAutoRenameController implements vscode.Disposable {
         throw new Error("LLM returned an empty title.");
       }
 
-      const renamed = await renameSessionIfUnsetWithCatalog(session, newTitle, homes);
+      const renamed = await renameSessionIfUnsetWithCatalog(session, newTitle);
       await markSessionAutoRenameDone(dbPath, session.provider, session.id);
       if (renamed && !this.disposed) {
         this.deps.onSessionRenamed();

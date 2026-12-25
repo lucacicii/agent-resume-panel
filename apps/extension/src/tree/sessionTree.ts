@@ -1269,6 +1269,9 @@ function buildSessionTooltip(
 ): string | vscode.MarkdownString {
   const lines = [
     formatTitleWithMessageCount(session),
+    session.titleOverridden && session.nativeTitle
+      ? t("tree.tooltipOriginalTitle", session.nativeTitle)
+      : undefined,
     t("tree.tooltipProvider", providerLabel(session.provider)),
     session.acpProvider ? t("tree.tooltipAcpAgent", session.acpProvider) : undefined,
     runtimeStatus ? formatRuntimeStatusTooltip(runtimeStatus) : undefined,

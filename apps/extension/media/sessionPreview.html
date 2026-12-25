@@ -15,7 +15,13 @@
       <div class="preview-card">
         <div class="preview-header">
           <div class="preview-header-top">
-            <div id="preview-title" class="preview-title">Loading preview...</div>
+            <div class="preview-title-group">
+              <div id="preview-title" class="preview-title">Loading preview...</div>
+              <div id="preview-native-title-row" class="preview-native-title-row hidden">
+                <span id="preview-native-title" class="preview-native-title"></span>
+                <button id="preview-reset-title" type="button" class="preview-reset-title-btn" aria-label="Restore original title">Restore</button>
+              </div>
+            </div>
             <div class="preview-header-controls">
               <button
                 id="preview-find-toggle"

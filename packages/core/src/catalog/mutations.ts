@@ -1,5 +1,12 @@
 import { escapeSqlLiteral, runSqlite, runSqliteJson } from "../sqlite";
+import { ensureExtensionCatalogSchema } from "./db";
 import { AgentProvider, AgentSession } from "./types";
+
+const MAX_SESSION_TITLE_LENGTH = 180;
+
+export function cleanSessionTitle(input: string): string {
+  return input.replace(/\s+/g, " ").trim().slice(0, MAX_SESSION_TITLE_LENGTH);
+}
 
 /** Mark sessions archived in the panel catalog only (never modifies native provider storage). */
 export async function archiveSessionsInCatalog(
@@ -100,8 +107,8 @@ export async function setUserTitleInCatalog(
   provider: AgentProvider,
   sessionId: string,
   userTitle: string
-): Promise<void> {
-  const title = userTitle.trim();
+): Promise<string> {
+  const title = cleanSessionTitle(userTitle);
   if (!title) {
     throw new Error("Session title cannot be empty.");
   }
@@ -116,6 +123,50 @@ export async function setUserTitleInCatalog(
   if ((result[0]?.changes ?? 0) < 1) {
     throw new Error(`Session not found in catalog: ${provider}:${sessionId}`);
   }
+  return title;
+}
+
+/**
+ * Clear a session's panel-specific display title so it falls back to its native title.
+ * Marks background auto-rename state as done so a manual reset is not immediately overwritten.
+ */
+export async function clearUserTitleInCatalog(
+  dbPath: string,
+  provider: AgentProvider,
+  sessionId: string
+): Promise<string> {
+  await ensureExtensionCatalogSchema(dbPath);
+  const escapedProvider = escapeSqlLiteral(provider);
+  const escapedSessionId = escapeSqlLiteral(sessionId);
+  const nowMs = Date.now();
+
+  const existing = await runSqliteJson<{ title: string }>(
+    dbPath,
+    `SELECT title FROM sessions
+     WHERE provider = '${escapedProvider}' AND agent_session_id = '${escapedSessionId}'
+     LIMIT 1;`
+  );
+  if (existing.length === 0) {
+    throw new Error(`Session not found in catalog: ${provider}:${sessionId}`);
+  }
+
+  await runSqlite(
+    dbPath,
+    `UPDATE sessions SET user_title = NULL
+     WHERE provider = '${escapedProvider}' AND agent_session_id = '${escapedSessionId}';
+     INSERT INTO session_auto_rename_state (
+       provider, agent_session_id, status, attempts, last_error, claimed_at_ms, updated_at_ms
+     ) VALUES (
+       '${escapedProvider}', '${escapedSessionId}', 'done', 0, NULL, NULL, ${nowMs}
+     )
+     ON CONFLICT(provider, agent_session_id) DO UPDATE SET
+       status = 'done',
+       last_error = NULL,
+       claimed_at_ms = NULL,
+       updated_at_ms = ${nowMs};`
+  );
+
+  return (existing[0]?.title || sessionId).trim();
 }
 
 export async function setSessionSummaryInCatalog(

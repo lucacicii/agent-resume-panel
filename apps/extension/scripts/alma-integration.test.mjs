@@ -11,7 +11,6 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const { previewAlmaSession } = require("../out/history/preview/alma.js");
-const { renameAlmaSession } = require("../out/history/rename/alma.js");
 const { readTranscriptFiles } = require("../out/catalog/transcript/read.js");
 const { buildResumeCommand } = require("../out/terminal/commandBuilder.js");
 const {
@@ -95,7 +94,7 @@ test("previewAlmaSession and readTranscriptFiles read Alma text and reasoning pa
   }
 });
 
-test("almaApi and renameAlmaSession interact with Alma REST API cleanly", async () => {
+test("almaApi interacts with Alma REST API cleanly", async () => {
   const requests = [];
   const server = http.createServer(async (req, res) => {
     const chunks = [];
@@ -158,26 +157,12 @@ test("almaApi and renameAlmaSession interact with Alma REST API cleanly", async 
 
     await sendAlmaThreadMessage(thread.id, "Handoff brief payload");
     await openAlmaThreadRef(thread.id);
-    await renameAlmaSession(
-      root,
-      {
-        provider: "alma",
-        id: thread.id,
-        title: "Old",
-        projectPath: "/tmp/alma-new-ws",
-        updatedAt: 100
-      },
-      "Renamed via API"
-    );
 
     const openReq = requests.find((r) => r.url === "/api/refs/open");
     assert.deepEqual(openReq?.body, { uri: "alma://thread/thread-new" });
 
     const sendReq = requests.find((r) => r.url === "/api/threads/thread-new/send");
     assert.deepEqual(sendReq?.body, { text: "Handoff brief payload" });
-
-    const renameReq = requests.find((r) => r.method === "PUT" && r.url === "/api/threads/thread-new");
-    assert.deepEqual(renameReq?.body, { title: "Renamed via API", skipUpdatedAt: true });
   } finally {
     if (prevUrl === undefined) {
       delete process.env.ALMA_API_URL;

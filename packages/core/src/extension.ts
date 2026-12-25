@@ -52,6 +52,9 @@ export {
   splitProjectPathInCatalog
 } from "./catalog/projects";
 export {
+  cleanSessionTitle,
+  setUserTitleInCatalog,
+  clearUserTitleInCatalog,
   archiveSessionsInCatalog,
   unarchiveSessionsInCatalog,
   unarchiveSessionInCatalog

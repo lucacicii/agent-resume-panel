@@ -583,3 +583,40 @@ test("short-term (<3 char) search keeps body-only hits and cross meta+body multi
     await fs.rm(panelHome, { recursive: true, force: true });
   }
 });
+
+test("unified search matches both panel user_title and original native title while returning panel title", async () => {
+  const panelHome = await fs.mkdtemp(path.join(os.tmpdir(), "agent-resume-dual-title-"));
+  const catalogDb = path.join(panelHome, "catalog.db");
+  const indexDb = searchIndexDbPath(panelHome);
+  try {
+    await ensureExtensionCatalogSchema(catalogDb);
+    const transcript = path.join(panelHome, "dual-title.jsonl");
+    await fs.writeFile(
+      transcript,
+      JSON.stringify({ type: "user", message: { content: "Regular conversation body" } }) + "\n",
+      "utf8"
+    );
+    const refs = JSON.stringify({ kind: "jsonl", paths: [transcript] }).replaceAll("'", "''");
+    await runSqliteTransaction(catalogDb, [
+      `INSERT INTO sessions (provider, agent_session_id, title, user_title, project_path, updated_at_ms, archived, hidden, transcript_kind, transcript_refs, native_project_path)
+       VALUES ('omp', 's-dual', 'Original Billing Investigation', '插件专用支付排查', '/tmp/proj', 1700000000000, 0, 0, 'jsonl', '${refs}', '/tmp/proj');`
+    ]);
+
+    await syncSearchIndex({ catalogDbPath: catalogDb, indexDbPath: indexDb, panelHome });
+
+    const byPanelTitle = await queryUnifiedSearch({ indexDbPath: indexDb, query: "支付排查" });
+    assert.equal(byPanelTitle.sessions.total, 1);
+    assert.equal(byPanelTitle.sessions.items[0].title, "插件专用支付排查");
+    assert.equal(byPanelTitle.sessions.items[0].nativeTitle, "Original Billing Investigation");
+
+    const byNativeTitle = await queryUnifiedSearch({ indexDbPath: indexDb, query: "Billing Investigation" });
+    assert.equal(byNativeTitle.sessions.total, 1);
+    assert.equal(byNativeTitle.sessions.items[0].id, "s-dual");
+    assert.equal(byNativeTitle.sessions.items[0].title, "插件专用支付排查");
+    assert.equal(byNativeTitle.sessions.items[0].nativeTitle, "Original Billing Investigation");
+    assert.equal(byNativeTitle.sessions.items[0].matchSource, "title");
+  } finally {
+    closeSearchReadConnections(indexDb);
+    await fs.rm(panelHome, { recursive: true, force: true });
+  }
+});

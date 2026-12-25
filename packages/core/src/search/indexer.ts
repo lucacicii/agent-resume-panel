@@ -132,6 +132,8 @@ async function performSyncSearchIndex(
     else indexedSessions++;
 
     const displayTitle = (row.user_title?.trim() || row.title || row.agent_session_id).trim();
+    const rawNativeTitle = (row.title ?? "").trim();
+    const nativeTitle = rawNativeTitle && rawNativeTitle !== displayTitle ? rawNativeTitle : "";
     const summary = (row.session_summary ?? "").trim();
     const projectPath = (row.project_path ?? "").trim();
     const projectId = (row.project_id ?? "").trim();
@@ -142,6 +144,7 @@ async function performSyncSearchIndex(
     const refs = parseTranscriptRefsJson(row.transcript_refs);
     const metaSig = JSON.stringify([
       displayTitle,
+      nativeTitle,
       summary,
       projectPath,
       projectId,
@@ -234,7 +237,7 @@ async function performSyncSearchIndex(
     }
 
     const cjkBigrams = extractUniqueCjkBigrams(
-      [displayTitle, summary, branch, body].filter(Boolean).join("\n")
+      [displayTitle, nativeTitle, summary, branch, body].filter(Boolean).join("\n")
     );
 
     pendingUpserts.push({
@@ -244,6 +247,7 @@ async function performSyncSearchIndex(
       acpProvider,
       itemId: row.agent_session_id,
       title: displayTitle,
+      nativeTitle,
       summary,
       projectPath,
       projectId,
@@ -274,6 +278,8 @@ async function performSyncSearchIndex(
         : await extractOpenCodeTurnsMap(dbPath, ids);
     for (const { row, docKey, sig } of entries) {
       const displayTitle = (row.user_title?.trim() || row.title || row.agent_session_id).trim();
+      const rawNativeTitle = (row.title ?? "").trim();
+      const nativeTitle = rawNativeTitle && rawNativeTitle !== displayTitle ? rawNativeTitle : "";
       const summary = (row.session_summary ?? "").trim();
       const branch = (row.branch ?? "").trim();
       const turns = turnsMap.get(row.agent_session_id) ?? [];
@@ -281,7 +287,7 @@ async function performSyncSearchIndex(
       const lastAssistantSnippet = extractLastAssistantSnippet(turns);
       const createdAtMs = extractEarliestTurnTimestampMs(turns) || Number(row.updated_at_ms) || 0;
       const cjkBigrams = extractUniqueCjkBigrams(
-        [displayTitle, summary, branch, body].filter(Boolean).join("\n")
+        [displayTitle, nativeTitle, summary, branch, body].filter(Boolean).join("\n")
       );
       pendingUpserts.push({
         docType: "session",
@@ -290,6 +296,7 @@ async function performSyncSearchIndex(
         acpProvider: "",
         itemId: row.agent_session_id,
         title: displayTitle,
+        nativeTitle,
         summary,
         projectPath: (row.project_path ?? "").trim(),
         projectId: (row.project_id ?? "").trim(),

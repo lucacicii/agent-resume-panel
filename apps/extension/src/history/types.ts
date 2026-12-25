@@ -10,6 +10,10 @@ export interface AgentSession {
   provider: AgentProvider;
   id: string;
   title: string;
+  /** Sync-owned original title from the native provider store. */
+  nativeTitle?: string;
+  /** True when user_title overrides nativeTitle in the panel catalog. */
+  titleOverridden?: boolean;
   projectPath: string;
   /** Sync-owned canonical path from the provider (resume/operations should use this). */
   nativeProjectPath?: string;

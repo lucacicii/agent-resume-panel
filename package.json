@@ -30,6 +30,7 @@
     "test:notes": "pnpm --filter agent-resume-panel run test:notes",
     "test:menus": "pnpm --filter agent-resume-panel run test:menus",
     "test:terminal": "pnpm --filter agent-resume-panel run test:terminal",
+    "test:rename": "pnpm --filter agent-resume-panel run test:rename",
     "test:core": "pnpm --filter @agent-resume/core run test",
     "test:mcp": "pnpm --filter @agent-resume/mcp run test",
     "test:acp-host": "pnpm --filter @agent-resume/acp-host run test",
@@ -38,7 +39,7 @@
     "i18n:apply-patches": "node scripts/apply-i18n-patches.mjs",
     "lint:invariants": "node scripts/check-invariants.mjs",
     "test:invariants": "node --test scripts/check-invariants.test.mjs",
-    "check": "pnpm run lint:invariants && pnpm run test:invariants && pnpm run compile && pnpm run test:core && pnpm run test:mcp && pnpm run test:acp-host && pnpm run test:terminal && pnpm run test:menus && pnpm run test:manifest && pnpm run i18n:check"
+    "check": "pnpm run lint:invariants && pnpm run test:invariants && pnpm run compile && pnpm run test:core && pnpm run test:mcp && pnpm run test:acp-host && pnpm run test:terminal && pnpm run test:rename && pnpm run test:menus && pnpm run test:manifest && pnpm run i18n:check"
   },
   "devDependencies": {
     "@types/node": "^24.13.1",

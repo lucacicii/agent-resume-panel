@@ -7,7 +7,11 @@ import { findAcpRecordByNativeSession, getAcpRecordByIdOrSessionId } from "../ac
 import { resolveSessionById } from "../catalog/resolve";
 import { AgentProvider, AgentSession } from "../history";
 import { loadSessionPreview } from "../history/preview";
-import { renameSessionWithCatalog } from "../catalog/rename";
+import {
+  describeSessionTitleUpdate,
+  renameSessionWithCatalog,
+  resetSessionTitleWithCatalog
+} from "../catalog/rename";
 import { loadRenameHomes } from "../history/rename/homes";
 import { getLlmConfig, isLlmConfigured } from "../llm/config";
 
@@ -158,6 +162,11 @@ function attachSessionPreviewPanel(
       return;
     }
 
+    if (message.type === "resetTitle") {
+      await handleResetTitle(previewPanel!);
+      return;
+    }
+
     if (message.type === "summarize") {
       const activeSession = findActiveSession();
       if (activeSession && activeContext) {
@@ -171,7 +180,21 @@ function attachSessionPreviewPanel(
       if (activeSession && activeContext && activeTree && activeRefreshTree) {
         await runAutoRename(activeSession, activeTree, activeRefreshTree, activeContext, {
           webview: previewPanel!.webview,
-          panel: previewPanel!
+          panel: previewPanel!,
+          onTitleUpdated: (update) => {
+            if (
+              activeSessionObj &&
+              activeSessionObj.provider === activeSession.provider &&
+              activeSessionObj.id === activeSession.id
+            ) {
+              activeSessionObj = {
+                ...activeSessionObj,
+                title: update.title,
+                nativeTitle: update.nativeTitle,
+                titleOverridden: update.titleOverridden || undefined
+              };
+            }
+          }
         });
       }
       return;
@@ -256,29 +279,88 @@ async function handleRename(panel: vscode.WebviewPanel): Promise<void> {
     return;
   }
 
+  const canReset = session.provider !== "chat" && Boolean(session.titleOverridden);
   const newTitle = await vscode.window.showInputBox({
     title: t("dialog.renameSessionTitle"),
-    prompt: t("dialog.renameSessionPrompt"),
+    prompt: canReset ? t("dialog.renameSessionPromptWithReset") : t("dialog.renameSessionPrompt"),
     value: session.title,
-    validateInput: (value) => (value.trim() ? undefined : t("dialog.renameSessionValidateEmpty"))
+    validateInput: canReset
+      ? undefined
+      : (value) => (value.trim() ? undefined : t("dialog.renameSessionValidateEmpty"))
   });
 
-  if (!newTitle) {
+  if (newTitle === undefined) {
     webview.postMessage({ type: "renameDone" });
     return;
   }
 
   try {
-    await renameSessionWithCatalog(session, newTitle, loadRenameHomes());
+    if (canReset && !newTitle.trim()) {
+      await applyResetTitle(panel, session);
+      return;
+    }
+
+    const savedTitle = await renameSessionWithCatalog(session, newTitle, loadRenameHomes());
+    const titleUpdate = describeSessionTitleUpdate(session, savedTitle);
+    if (activeSessionObj && activeSessionObj.provider === session.provider && activeSessionObj.id === session.id) {
+      activeSessionObj = {
+        ...activeSessionObj,
+        title: titleUpdate.title,
+        nativeTitle: titleUpdate.nativeTitle,
+        titleOverridden: titleUpdate.titleOverridden || undefined
+      };
+    }
     await activeRefreshTree?.();
-    panel.title = t("panel.sessionPreviewTitle", newTitle.trim());
-    webview.postMessage({ type: "titleUpdated", title: newTitle.trim() });
+    panel.title = t("panel.sessionPreviewTitle", titleUpdate.title);
+    webview.postMessage({
+      type: "titleUpdated",
+      title: titleUpdate.title,
+      nativeTitle: titleUpdate.nativeTitle,
+      titleOverridden: titleUpdate.titleOverridden
+    });
     vscode.window.showInformationMessage(t("notification.sessionRenamed"));
   } catch (error) {
     const errorMessage = formatError(error);
     webview.postMessage({ type: "renameDone" });
     vscode.window.showErrorMessage(t("notification.renameFailed", errorMessage));
   }
+}
+
+async function handleResetTitle(panel: vscode.WebviewPanel): Promise<void> {
+  const webview = panel.webview;
+  const session = findActiveSession();
+  if (!session || session.provider === "chat") {
+    webview.postMessage({ type: "renameDone" });
+    return;
+  }
+  try {
+    await applyResetTitle(panel, session);
+  } catch (error) {
+    const errorMessage = formatError(error);
+    webview.postMessage({ type: "renameDone" });
+    vscode.window.showErrorMessage(t("notification.renameFailed", errorMessage));
+  }
+}
+
+async function applyResetTitle(panel: vscode.WebviewPanel, session: AgentSession): Promise<void> {
+  const restoredTitle = await resetSessionTitleWithCatalog(session);
+  await activeRefreshTree?.();
+  if (activeSessionObj && activeSessionObj.provider === session.provider && activeSessionObj.id === session.id) {
+    activeSessionObj = {
+      ...activeSessionObj,
+      title: restoredTitle,
+      nativeTitle: undefined,
+      titleOverridden: undefined
+    };
+  }
+  panel.title = t("panel.sessionPreviewTitle", restoredTitle);
+  panel.webview.postMessage({
+    type: "titleUpdated",
+    title: restoredTitle,
+    nativeTitle: undefined,
+    titleOverridden: false
+  });
+  vscode.window.showInformationMessage(t("notification.sessionTitleRestored"));
 }
 
 function findActiveSession(): AgentSession | undefined {
@@ -344,7 +426,9 @@ async function sendPreviewData(webview: vscode.Webview, session: AgentSession): 
       llmConfigured,
       renderMode: getPreviewRenderMode(activeContext),
       cachedSummary,
-      title: preview.title,
+      title: session.title || preview.title,
+      nativeTitle: session.nativeTitle,
+      titleOverridden: Boolean(session.titleOverridden),
       messages: preview.messages,
       truncated: preview.truncated,
       warning: preview.warning

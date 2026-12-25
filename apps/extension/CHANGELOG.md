@@ -10,9 +10,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 变更
+
+- **重命名改为插件专用名称，外部 Agent 原始记录 100% 只读**：所有第三方 Agent（OMP / Pi / Prime / Codex / Claude / Antigravity / Grok / OpenCode / Cursor / Alma 及自定义插件）的重命名与后台自动重命名现在仅写入插件 Catalog 数据库的 `user_title`，不再修改外部 Agent 原始文件或数据库；原始名称始终保留在 `sessions.title` 中，Tooltip 与预览页会在已重命名时展示原始名称并支持一键恢复（或重命名弹窗留空恢复），搜索（含全文搜索 FTS）同时支持按插件名和原始名命中，MCP `update_session_metadata` 亦支持传空字符串 / `null` 清除覆盖并回退到当前同步的 `sessions.title`（注：历史版本经旧原生改名器改写过的会话，恢复后将回到当时已写入原生记录的标题；插件自管的 ACP Chat 仍同步更新 `acp/sessions.jsonl`）。
+
 #### 修复
 
-- **修复 OMP 会话重命名破坏 256 字节定长标题槽导致会话损坏的问题（并保留自动修复）**：重命名 OMP 会话时现在严格按 OMP 的 256 UTF-8 字节定长槽位序列化首行 `title` 并写入 `source: "user"`，首行已为 256 字节时改为偏移 0 原位覆写避免整文件重写；同时 Pi / Prime 重命名改为末尾追加带 `id`/`parentId` 的 `session_info`，会话文件重写统一改为临时文件原子替换；同步、预览、重命名与恢复前仍保留对已损坏/非 256 字节 OMP 会话头的自动修复与规范化。
+- **保留损坏 OMP 会话头自动修复**：同步、预览与恢复前继续自动修复和规范化旧版本遗留的非 256 字节或截断的 OMP 会话头。
 
 ### [2.51.0]
 
@@ -1153,9 +1157,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### Changed
+
+- **Panel-only session rename (100% read-only on external agent stores)**: manual and background auto-renames for all external agents (OMP / Pi / Prime / Codex / Claude / Antigravity / Grok / OpenCode / Cursor / Alma and custom plugins) now write only to `sessions.user_title` in the panel catalog database without modifying any native agent files or databases. The original title is always preserved in `sessions.title`, shown in tooltips and the session preview header with a one-click Restore option (or by submitting an empty rename prompt), searchable alongside the panel title in both list and FTS search, and resettable via MCP `update_session_metadata` (`userTitle: ""` / `null`) to fall back to the synced `sessions.title` (note: sessions previously renamed natively before this change restore to their last persisted native title; panel-owned ACP chats continue to update `acp/sessions.jsonl`).
+
 #### Fixed
 
-- **Fix OMP session rename corrupting the 256-byte fixed title slot (and keep auto-repair)**: renaming an OMP session now serializes line 1 to OMP's exact 256 UTF-8 byte slot with `source: "user"`, writing in place at offset 0 when already 256 bytes instead of rewriting the whole transcript. Pi / Prime renames now append a valid `session_info` entry with `id` and `parentId`, file rewrites use atomic temp-file replacement, and sync/preview/rename/resume still repair and normalize previously damaged OMP headers.
+- **Keep automatic repair for previously damaged OMP headers**: sync, preview, and pre-resume checks continue to repair and normalize legacy non-256-byte or truncated OMP session headers.
 
 ### [2.51.0]
 

@@ -19,7 +19,7 @@ import { truncateText } from "../util/dialogText";
 import { getExtensionRoot } from "../util/extensionRoot";
 import { AgentProvider, AgentSession, compactPath } from "../history";
 import { loadRenameHomes } from "../history/rename/homes";
-import { renameSessionWithCatalog } from "../catalog/rename";
+import { renameSessionWithCatalog, resetSessionTitleWithCatalog } from "../catalog/rename";
 import { loadSessionPreview } from "../history/preview";
 import { getLlmConfig, isLlmConfigured } from "../llm/config";
 import { getCachedSummary } from "../llm/summaryCache";
@@ -448,19 +448,31 @@ async function handleRenameMessage(
     return;
   }
 
+  const canReset = session.provider !== "chat" && Boolean(session.titleOverridden);
   const newTitle = await vscode.window.showInputBox({
     title: t("dialog.renameSessionTitle"),
-    prompt: t("dialog.renameSessionPrompt"),
+    prompt: canReset ? t("dialog.renameSessionPromptWithReset") : t("dialog.renameSessionPrompt"),
     value: session.title,
-    validateInput: (value) => (value.trim() ? undefined : t("dialog.renameSessionValidateEmpty"))
+    validateInput: canReset
+      ? undefined
+      : (value) => (value.trim() ? undefined : t("dialog.renameSessionValidateEmpty"))
   });
 
-  if (!newTitle) {
+  if (newTitle === undefined) {
     webview.postMessage({ type: "renameDone" });
     return;
   }
 
   try {
+    if (canReset && !newTitle.trim()) {
+      await resetSessionTitleWithCatalog(session);
+      await refreshTree();
+      await syncUnifiedSearchIndexNow().catch(() => undefined);
+      await postInitMessage(webview, tree);
+      vscode.window.showInformationMessage(t("notification.sessionTitleRestored"));
+      return;
+    }
+
     await renameSessionWithCatalog(session, newTitle, loadRenameHomes());
     await refreshTree();
     await syncUnifiedSearchIndexNow().catch(() => undefined);

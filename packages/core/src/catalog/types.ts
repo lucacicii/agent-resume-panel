@@ -23,6 +23,10 @@ export interface AgentSession {
   provider: AgentProvider;
   id: string;
   title: string;
+  /** Sync-owned original title from the native provider store. */
+  nativeTitle?: string;
+  /** True when user_title overrides nativeTitle in the panel catalog. */
+  titleOverridden?: boolean;
   /** Effective display/grouping path — user-moved when it differs from nativeProjectPath. */
   projectPath: string;
   /** Sync-owned canonical path from the provider (resume/operations should use this). */
@@ -89,7 +93,9 @@ export type CatalogSessionKeyRow = Pick<
   >;
 
 export function toAgentSession(row: CatalogSessionKeyRow): AgentSession {
-  const title = (row.user_title?.trim() || row.title || row.agent_session_id).trim();
+  const userTitle = row.user_title?.trim() || "";
+  const nativeTitle = row.title?.trim() || "";
+  const title = (userTitle || nativeTitle || row.agent_session_id).trim();
   const session: AgentSession = {
     provider: row.provider,
     id: row.agent_session_id,
@@ -97,6 +103,11 @@ export function toAgentSession(row: CatalogSessionKeyRow): AgentSession {
     projectPath: row.project_path,
     updatedAt: row.updated_at_ms
   };
+
+  if (userTitle && nativeTitle && userTitle !== nativeTitle) {
+    session.nativeTitle = nativeTitle;
+    session.titleOverridden = true;
+  }
 
   const native = row.native_project_path?.trim();
   if (native) {

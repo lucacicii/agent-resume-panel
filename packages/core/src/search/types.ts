@@ -51,6 +51,8 @@ export interface UnifiedSearchHit {
   acpProvider?: string;
   id: string;
   title: string;
+  /** Original provider title when overridden by a panel display title. */
+  nativeTitle?: string;
   summary?: string;
   projectPath: string;
   projectId?: string;
@@ -126,6 +128,7 @@ export interface SearchDocRowInput {
   acpProvider: string;
   itemId: string;
   title: string;
+  nativeTitle?: string;
   summary: string;
   projectPath: string;
   projectId: string;

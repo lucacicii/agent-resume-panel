@@ -73,6 +73,7 @@ import {
   setSessionSummaryInCatalog,
   setSessionsGtdStatus,
   setUserTitleInCatalog,
+  clearUserTitleInCatalog,
   syncAgentSessions,
   syncSearchIndex,
   unarchiveNoteDirectories,
@@ -3089,11 +3090,17 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     {
       title: "Update Session Metadata",
       description:
-        "Update a session's custom display title (userTitle) and/or summary in Agent Resume Panel's catalog without modifying native agent transcripts.",
+        "Update or clear a session's panel-specific display title (userTitle) and/or summary in Agent Resume Panel's catalog without modifying native agent transcripts.",
       inputSchema: {
         provider: ProviderIdSchema.describe("Agent provider."),
         sessionId: z.string().min(1).describe("Agent session ID."),
-        userTitle: z.string().min(1).optional().describe("Custom user-facing session title."),
+        userTitle: z
+          .string()
+          .nullable()
+          .optional()
+          .describe(
+            "Panel-specific display title. Pass an empty string or null to clear the catalog override and fall back to the synced sessions.title (for panel-owned chat sessions or sessions previously renamed natively before catalog-only rename, this is the currently stored title)."
+          ),
         summary: z.string().min(1).optional().describe("Session summary text."),
         summaryLanguage: z
           .string()
@@ -3122,7 +3129,11 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         await ensureExtensionCatalogSchema(paths.catalogDbPath);
         const trimmedSessionId = sessionId.trim();
         if (userTitle !== undefined) {
-          await setUserTitleInCatalog(paths.catalogDbPath, provider, trimmedSessionId, userTitle);
+          if (userTitle === null || !userTitle.trim()) {
+            await clearUserTitleInCatalog(paths.catalogDbPath, provider, trimmedSessionId);
+          } else {
+            await setUserTitleInCatalog(paths.catalogDbPath, provider, trimmedSessionId, userTitle);
+          }
         }
         if (summary !== undefined) {
           await setSessionSummaryInCatalog(

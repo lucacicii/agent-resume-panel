@@ -115,7 +115,9 @@ export {
 } from "./catalog/autoRenameState";
 export type { AutoRenameCandidateQueryOptions } from "./catalog/autoRenameState";
 export {
+  cleanSessionTitle,
   setUserTitleInCatalog,
+  clearUserTitleInCatalog,
   setSessionSummaryInCatalog,
   archiveSessionsInCatalog,
   unarchiveSessionsInCatalog,

@@ -124,10 +124,3 @@ export async function sendAlmaThreadMessage(threadId: string, text: string): Pro
     timeoutMs: 10_000
   });
 }
-
-export async function renameAlmaThreadViaApi(threadId: string, title: string): Promise<void> {
-  await requestAlmaJson<unknown>(`/api/threads/${encodeURIComponent(threadId)}`, {
-    method: "PUT",
-    body: { title, skipUpdatedAt: true }
-  });
-}

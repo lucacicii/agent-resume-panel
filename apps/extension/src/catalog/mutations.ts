@@ -1,10 +1,12 @@
 import {
   archiveSessionsInCatalog as coreArchiveSessionsInCatalog,
+  clearUserTitleInCatalog as coreClearUserTitleInCatalog,
+  setUserTitleInCatalog as coreSetUserTitleInCatalog,
   unarchiveSessionsInCatalog as coreUnarchiveSessionsInCatalog,
   unarchiveSessionInCatalog as coreUnarchiveSessionInCatalog
 } from "@agent-resume/core/extension";
 import { AgentSession } from "../history/types";
-import { escapeSqlLiteral, runSqlite, runSqliteJson } from "../history/sqlite";
+import { escapeSqlLiteral, runSqliteJson } from "../history/sqlite";
 import type { LlmOutputLanguage } from "@agent-resume/core/extension";
 
 /** Archive sessions in the panel catalog only; never modifies native agent storage. */
@@ -36,17 +38,16 @@ export async function setUserTitleInCatalog(
   provider: AgentSession["provider"],
   sessionId: string,
   userTitle: string
-): Promise<void> {
-  const title = userTitle.trim();
-  if (!title) {
-    throw new Error("Session title cannot be empty.");
-  }
+): Promise<string> {
+  return coreSetUserTitleInCatalog(dbPath, provider, sessionId, userTitle);
+}
 
-  await runSqlite(
-    dbPath,
-    `UPDATE sessions SET user_title = '${escapeSqlLiteral(title)}'
-     WHERE provider = '${escapeSqlLiteral(provider)}' AND agent_session_id = '${escapeSqlLiteral(sessionId)}';`
-  );
+export async function clearUserTitleInCatalog(
+  dbPath: string,
+  provider: AgentSession["provider"],
+  sessionId: string
+): Promise<string> {
+  return coreClearUserTitleInCatalog(dbPath, provider, sessionId);
 }
 
 export async function setSessionSummaryInCatalog(

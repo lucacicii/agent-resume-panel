@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { escapeSqlLiteral, runSqlite, runSqliteJson, runSqliteJsonRaw, runSqliteTransaction } from "../sqlite";
 import type { SearchDocRowInput } from "./types";
 
-export const SEARCH_SCHEMA_VERSION = "2";
+export const SEARCH_SCHEMA_VERSION = "3";
 const SQLITE_BUSY_TIMEOUT_MS = 15_000;
 const READ_CONN_IDLE_MS = 5_000;
 
@@ -131,6 +131,7 @@ CREATE TABLE IF NOT EXISTS search_docs (
   acp_provider TEXT NOT NULL DEFAULT '',
   item_id TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '',
+  native_title TEXT NOT NULL DEFAULT '',
   summary TEXT NOT NULL DEFAULT '',
   project_path TEXT NOT NULL DEFAULT '',
   project_id TEXT NOT NULL DEFAULT '',
@@ -163,6 +164,7 @@ CREATE INDEX IF NOT EXISTS idx_search_docs_sig ON search_docs(doc_key, source_si
 
 CREATE VIRTUAL TABLE IF NOT EXISTS search_docs_fts USING fts5(
   title,
+  native_title,
   summary,
   project_path,
   branch,
@@ -181,26 +183,26 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_docs_cjk_fts USING fts5(
 );
 
 CREATE TRIGGER IF NOT EXISTS search_docs_ai AFTER INSERT ON search_docs BEGIN
-  INSERT INTO search_docs_fts(rowid, title, summary, project_path, branch, filename, body)
-  VALUES (new.id, new.title, new.summary, new.project_path, new.branch, new.filename, new.body);
+  INSERT INTO search_docs_fts(rowid, title, native_title, summary, project_path, branch, filename, body)
+  VALUES (new.id, new.title, new.native_title, new.summary, new.project_path, new.branch, new.filename, new.body);
   INSERT INTO search_docs_cjk_fts(rowid, cjk_bigrams)
   VALUES (new.id, new.cjk_bigrams);
 END;
 
 CREATE TRIGGER IF NOT EXISTS search_docs_ad AFTER DELETE ON search_docs BEGIN
-  INSERT INTO search_docs_fts(search_docs_fts, rowid, title, summary, project_path, branch, filename, body)
-  VALUES ('delete', old.id, old.title, old.summary, old.project_path, old.branch, old.filename, old.body);
+  INSERT INTO search_docs_fts(search_docs_fts, rowid, title, native_title, summary, project_path, branch, filename, body)
+  VALUES ('delete', old.id, old.title, old.native_title, old.summary, old.project_path, old.branch, old.filename, old.body);
   INSERT INTO search_docs_cjk_fts(search_docs_cjk_fts, rowid, cjk_bigrams)
   VALUES ('delete', old.id, old.cjk_bigrams);
 END;
 
 CREATE TRIGGER IF NOT EXISTS search_docs_au AFTER UPDATE ON search_docs BEGIN
-  INSERT INTO search_docs_fts(search_docs_fts, rowid, title, summary, project_path, branch, filename, body)
-  VALUES ('delete', old.id, old.title, old.summary, old.project_path, old.branch, old.filename, old.body);
+  INSERT INTO search_docs_fts(search_docs_fts, rowid, title, native_title, summary, project_path, branch, filename, body)
+  VALUES ('delete', old.id, old.title, old.native_title, old.summary, old.project_path, old.branch, old.filename, old.body);
   INSERT INTO search_docs_cjk_fts(search_docs_cjk_fts, rowid, cjk_bigrams)
   VALUES ('delete', old.id, old.cjk_bigrams);
-  INSERT INTO search_docs_fts(rowid, title, summary, project_path, branch, filename, body)
-  VALUES (new.id, new.title, new.summary, new.project_path, new.branch, new.filename, new.body);
+  INSERT INTO search_docs_fts(rowid, title, native_title, summary, project_path, branch, filename, body)
+  VALUES (new.id, new.title, new.native_title, new.summary, new.project_path, new.branch, new.filename, new.body);
   INSERT INTO search_docs_cjk_fts(rowid, cjk_bigrams)
   VALUES (new.id, new.cjk_bigrams);
 END;
@@ -607,17 +609,18 @@ export async function upsertSearchDocsBatch(
     if (db) {
       const stmt = db.prepare(`
         INSERT INTO search_docs (
-          doc_type, doc_key, provider, acp_provider, item_id, title, summary,
+          doc_type, doc_key, provider, acp_provider, item_id, title, native_title, summary,
           project_path, project_id, projects_text, branch, gtd_status, scope,
           rel_md_path, filename, linked_session_key, body, cjk_bigrams,
           last_assistant_snippet, turn_count, created_at_ms, updated_at_ms, archived, source_sig
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(doc_key) DO UPDATE SET
           doc_type = excluded.doc_type,
           provider = excluded.provider,
           acp_provider = excluded.acp_provider,
           item_id = excluded.item_id,
           title = excluded.title,
+          native_title = excluded.native_title,
           summary = excluded.summary,
           project_path = excluded.project_path,
           project_id = excluded.project_id,
@@ -647,6 +650,7 @@ export async function upsertSearchDocsBatch(
             d.acpProvider,
             d.itemId,
             d.title,
+            d.nativeTitle ?? "",
             d.summary,
             d.projectPath,
             d.projectId,
@@ -684,13 +688,13 @@ export async function upsertSearchDocsBatch(
       const slice = docs.slice(i, i + CHUNK);
       const statements = slice.map(
         (d) => `INSERT INTO search_docs (
-          doc_type, doc_key, provider, acp_provider, item_id, title, summary,
+          doc_type, doc_key, provider, acp_provider, item_id, title, native_title, summary,
           project_path, project_id, projects_text, branch, gtd_status, scope,
           rel_md_path, filename, linked_session_key, body, cjk_bigrams,
           last_assistant_snippet, turn_count, created_at_ms, updated_at_ms, archived, source_sig
         ) VALUES (
           ${sqlText(d.docType)}, ${sqlText(d.docKey)}, ${sqlText(d.provider)}, ${sqlText(d.acpProvider)},
-          ${sqlText(d.itemId)}, ${sqlText(d.title)}, ${sqlText(d.summary)},
+          ${sqlText(d.itemId)}, ${sqlText(d.title)}, ${sqlText(d.nativeTitle ?? "")}, ${sqlText(d.summary)},
           ${sqlText(d.projectPath)}, ${sqlText(d.projectId)}, ${sqlText(d.projectsText)},
           ${sqlText(d.branch)}, ${sqlText(d.gtdStatus)}, ${sqlText(d.scope)},
           ${sqlText(d.relMdPath)}, ${sqlText(d.filename)}, ${sqlText(d.linkedSessionKey)},
@@ -704,6 +708,7 @@ export async function upsertSearchDocsBatch(
           acp_provider = excluded.acp_provider,
           item_id = excluded.item_id,
           title = excluded.title,
+          native_title = excluded.native_title,
           summary = excluded.summary,
           project_path = excluded.project_path,
           project_id = excluded.project_id,

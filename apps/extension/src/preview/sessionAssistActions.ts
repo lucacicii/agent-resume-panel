@@ -1,7 +1,11 @@
 import * as vscode from "vscode";
 import { AgentSession } from "../history";
 import { loadSessionPreview } from "../history/preview";
-import { renameSessionWithCatalog } from "../catalog/rename";
+import {
+  describeSessionTitleUpdate,
+  renameSessionWithCatalog,
+  type SessionTitleUpdate
+} from "../catalog/rename";
 import { loadRenameHomes } from "../history/rename/homes";
 import { getLlmConfig, isLlmConfigured } from "../llm/config";
 import { setCachedSummary } from "../llm/summaryCache";
@@ -65,6 +69,7 @@ export async function runAutoRename(
   options?: {
     webview?: vscode.Webview;
     panel?: vscode.WebviewPanel;
+    onTitleUpdated?: (update: SessionTitleUpdate) => void;
   }
 ): Promise<void> {
   if (!(await ensureLlmConfigured(context))) {
@@ -82,21 +87,25 @@ export async function runAutoRename(
       throw new Error(t("error.llmEmptyTitle"));
     }
 
-    await renameSessionWithCatalog(session, newTitle, loadRenameHomes());
+    const savedTitle = await renameSessionWithCatalog(session, newTitle, loadRenameHomes());
+    const titleUpdate = describeSessionTitleUpdate(session, savedTitle);
+    options?.onTitleUpdated?.(titleUpdate);
     await refreshTree();
 
     if (options?.panel) {
-      options.panel.title = t("panel.sessionPreviewTitle", newTitle);
+      options.panel.title = t("panel.sessionPreviewTitle", savedTitle);
     }
 
     options?.webview?.postMessage({
       type: "titleUpdated",
       provider: session.provider,
       id: session.id,
-      title: newTitle
+      title: titleUpdate.title,
+      nativeTitle: titleUpdate.nativeTitle,
+      titleOverridden: titleUpdate.titleOverridden
     });
     options?.webview?.postMessage({ type: "autoRenameDone" });
-    vscode.window.showInformationMessage(t("notification.sessionRenamedTo", newTitle));
+    vscode.window.showInformationMessage(t("notification.sessionRenamedTo", savedTitle));
   } catch (error) {
     const errorMessage = formatError(error);
     options?.webview?.postMessage({ type: "autoRenameDone" });

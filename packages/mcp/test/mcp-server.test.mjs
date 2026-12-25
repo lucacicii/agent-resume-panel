@@ -915,8 +915,37 @@ test("MCP server write and update tools (notes, tasks, directories, imports, ses
       );
       assert.equal(updatedSession.nativeHistoryModified, false);
       assert.equal(updatedSession.session.title, "Custom Renamed Session");
+      assert.equal(updatedSession.session.nativeTitle, "Initial Session Title");
+      assert.equal(updatedSession.session.titleOverridden, true);
       assert.equal(updatedSession.session.sessionSummary, "Summarized MCP write design.");
       assert.equal(await fs.readFile(transcriptFile, "utf8"), transcriptOriginal);
+
+      // Clearing userTitle via empty string restores the native title without touching native files
+      const restoredSession = parseToolJson(
+        await client.callTool({
+          name: "update_session_metadata",
+          arguments: {
+            provider: "codex",
+            sessionId: "sess-w1",
+            userTitle: ""
+          }
+        })
+      );
+      assert.equal(restoredSession.nativeHistoryModified, false);
+      assert.equal(restoredSession.session.title, "Initial Session Title");
+      assert.equal(restoredSession.session.nativeTitle, undefined);
+      assert.equal(restoredSession.session.titleOverridden, undefined);
+      assert.equal(await fs.readFile(transcriptFile, "utf8"), transcriptOriginal);
+
+      // Re-apply custom title so downstream assertions see the expected renamed state
+      await client.callTool({
+        name: "update_session_metadata",
+        arguments: {
+          provider: "codex",
+          sessionId: "sess-w1",
+          userTitle: "Custom Renamed Session"
+        }
+      });
 
       // 8. update_project
       const updatedProject = parseToolJson(

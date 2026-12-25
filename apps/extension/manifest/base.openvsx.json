@@ -140,6 +140,7 @@
     "test:notes": "node scripts/note-uri.test.mjs",
     "test:menus": "node --test scripts/menu-settings-migration.test.mjs scripts/favorite-projects.test.mjs && node scripts/sidebar-menu-folding.test.mjs",
     "test:terminal": "node --test scripts/herdr-stream-utils.test.mjs scripts/restty-patch.test.mjs scripts/terminal-project-group.test.mjs scripts/terminal-transfer.test.mjs",
+    "test:rename": "node --test scripts/catalog-only-rename.test.mjs scripts/alma-integration.test.mjs",
     "i18n:check": "node scripts/check-i18n.mjs",
     "i18n:check:translations": "node scripts/check-i18n-translations.mjs"
   },

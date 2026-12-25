@@ -42,7 +42,9 @@ export function toAgentSession(
   outputLanguage?: LlmOutputLanguage,
   summaryPolicy: SessionSummaryPolicy = "match"
 ): AgentSession {
-  const title = (row.user_title?.trim() || row.title || row.agent_session_id).trim();
+  const userTitle = row.user_title?.trim() || "";
+  const nativeTitle = row.title?.trim() || "";
+  const title = (userTitle || nativeTitle || row.agent_session_id).trim();
   const session: AgentSession = {
     provider: row.provider,
     id: row.agent_session_id,
@@ -50,6 +52,11 @@ export function toAgentSession(
     projectPath: row.project_path,
     updatedAt: row.updated_at_ms
   };
+
+  if (userTitle && nativeTitle && userTitle !== nativeTitle) {
+    session.nativeTitle = nativeTitle;
+    session.titleOverridden = true;
+  }
 
   if (row.archived) {
     session.archived = true;

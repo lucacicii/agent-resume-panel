@@ -23,6 +23,7 @@ interface SearchDocMetaRow {
   acp_provider: string;
   item_id: string;
   title: string;
+  native_title: string;
   summary: string;
   project_path: string;
   project_id: string;
@@ -50,6 +51,7 @@ interface SearchDocBodyRow {
 interface FuzzyPoolRow {
   id: number;
   title: string;
+  native_title: string;
   filename: string;
   branch: string;
   project_path: string;
@@ -78,7 +80,7 @@ const DEFAULT_SNIPPET_CHARS = 140;
 const DEFAULT_MAX_SNIPPETS = 2;
 
 const META_SELECT_COLUMNS = `d.id, d.doc_type, d.doc_key, d.provider, d.acp_provider, d.item_id,
-  d.title, d.summary, d.project_path, d.project_id, d.projects_text,
+  d.title, d.native_title, d.summary, d.project_path, d.project_id, d.projects_text,
   d.branch, d.gtd_status, d.scope, d.rel_md_path, d.filename,
   d.linked_session_key, d.last_assistant_snippet, d.turn_count,
   d.created_at_ms, d.updated_at_ms, d.archived`;
@@ -442,7 +444,7 @@ async function querySingleColumn(
   if (options.allowFuzzy !== false && scoredCandidates.size < needCount) {
     const fuzzyPool = await querySearchSql<FuzzyPoolRow>(
       indexDbPath,
-      `SELECT d.id, d.title, d.filename, d.branch, d.project_path,
+      `SELECT d.id, d.title, d.native_title, d.filename, d.branch, d.project_path,
               d.provider, d.acp_provider, d.updated_at_ms
        FROM search_docs d
        WHERE ${baseWhere}
@@ -459,6 +461,7 @@ async function querySingleColumn(
         }
         const candidateFields = [
           row.title,
+          row.native_title,
           row.filename,
           row.branch,
           path.basename(row.project_path || ""),
@@ -594,7 +597,7 @@ async function runCandidateSql(
     const ftsExpr = spec.trigramTerms.map(escapeFtsTerm).join(joiner);
     clauses.push("search_docs_fts MATCH ?");
     params.push(ftsExpr);
-    rankSelect = ", bm25(search_docs_fts, 10.0, 5.0, 2.0, 2.0, 5.0, 1.0) AS fts_rank";
+    rankSelect = ", bm25(search_docs_fts, 10.0, 8.0, 5.0, 2.0, 2.0, 5.0, 1.0) AS fts_rank";
     orderBy = "ORDER BY fts_rank ASC, d.updated_at_ms DESC";
     if (spec.cjkBigramTerms.length > 0) {
       joins.push("JOIN search_docs_cjk_fts cjk ON cjk.rowid = d.id");
@@ -616,13 +619,14 @@ async function runCandidateSql(
       const like = `%${escapeLike(term)}%`;
       termPredicates.push(
         `(d.title LIKE ? ESCAPE '\\' COLLATE NOCASE
+          OR d.native_title LIKE ? ESCAPE '\\' COLLATE NOCASE
           OR d.summary LIKE ? ESCAPE '\\' COLLATE NOCASE
           OR d.project_path LIKE ? ESCAPE '\\' COLLATE NOCASE
           OR d.branch LIKE ? ESCAPE '\\' COLLATE NOCASE
           OR d.filename LIKE ? ESCAPE '\\' COLLATE NOCASE
           OR d.body LIKE ? ESCAPE '\\' COLLATE NOCASE)`
       );
-      params.push(like, like, like, like, like, like);
+      params.push(like, like, like, like, like, like, like);
     }
     if (spec.operator === "OR") {
       clauses.push(`(${termPredicates.join(" OR ")})`);
@@ -747,6 +751,7 @@ function scoreCandidateHit(
 ): { score: number; matchSource: UnifiedSearchHit["matchSource"] } {
   const qLower = rawQuery.toLowerCase();
   const titleLower = (row.title || "").toLowerCase();
+  const nativeTitleLower = (row.native_title || "").toLowerCase();
   const filenameLower = (row.filename || "").toLowerCase();
   const summaryLower = (row.summary || "").toLowerCase();
   const branchLower = (row.branch || "").toLowerCase();
@@ -759,17 +764,29 @@ function scoreCandidateHit(
   if (titleLower === qLower || filenameLower === qLower) {
     score += 200;
     matchSource = titleLower === qLower ? "title" : "filename";
+  } else if (nativeTitleLower && nativeTitleLower === qLower) {
+    score += 185;
+    matchSource = "title";
   } else if (titleLower.startsWith(qLower) || filenameLower.startsWith(qLower)) {
     score += 140;
     matchSource = titleLower.startsWith(qLower) ? "title" : "filename";
+  } else if (nativeTitleLower && nativeTitleLower.startsWith(qLower)) {
+    score += 130;
+    matchSource = "title";
   } else if (titleLower.includes(qLower)) {
     score += 100;
+    matchSource = "title";
+  } else if (nativeTitleLower && nativeTitleLower.includes(qLower)) {
+    score += 95;
     matchSource = "title";
   } else if (filenameLower.includes(qLower)) {
     score += 90;
     matchSource = "filename";
   } else if (lowerTerms.every((tl) => titleLower.includes(tl))) {
     score += 80;
+    matchSource = "title";
+  } else if (nativeTitleLower && lowerTerms.every((tl) => nativeTitleLower.includes(tl))) {
+    score += 75;
     matchSource = "title";
   } else if (summaryLower.includes(qLower) || lowerTerms.every((tl) => summaryLower.includes(tl))) {
     score += 60;
@@ -782,7 +799,7 @@ function scoreCandidateHit(
     matchSource = "project";
   } else {
     // Check partial metadata term match for relaxed OR hits
-    const titleMatched = lowerTerms.filter((tl) => titleLower.includes(tl)).length;
+    const titleMatched = lowerTerms.filter((tl) => titleLower.includes(tl) || nativeTitleLower.includes(tl)).length;
     const summaryMatched = lowerTerms.filter((tl) => summaryLower.includes(tl)).length;
     const branchMatched = lowerTerms.filter((tl) => branchLower.includes(tl)).length;
     if (titleMatched > 0) {
@@ -803,6 +820,7 @@ function scoreCandidateHit(
   // Per-term metadata bonuses
   for (const tl of lowerTerms) {
     if (titleLower.includes(tl)) score += 12;
+    else if (nativeTitleLower.includes(tl)) score += 10;
     if (summaryLower.includes(tl)) score += 6;
     if (branchLower.includes(tl)) score += 5;
   }
@@ -996,6 +1014,9 @@ function toSearchHit(
     ...(row.acp_provider ? { acpProvider: row.acp_provider } : {}),
     id: row.item_id,
     title: row.title || row.filename || row.item_id,
+    ...(row.native_title && row.native_title !== (row.title || row.filename || row.item_id)
+      ? { nativeTitle: row.native_title }
+      : {}),
     ...(row.summary ? { summary: row.summary } : {}),
     projectPath: row.project_path,
     ...(row.project_id ? { projectId: row.project_id } : {}),

@@ -9,6 +9,9 @@
   const previewFindHelper = window.AgentResumePreviewFind;
 
   const previewTitle = document.getElementById("preview-title");
+  const previewNativeTitleRow = document.getElementById("preview-native-title-row");
+  const previewNativeTitle = document.getElementById("preview-native-title");
+  const previewResetTitle = document.getElementById("preview-reset-title");
   const previewNotice = document.getElementById("preview-notice");
   const previewSummary = document.getElementById("preview-summary");
   const previewMessages = document.getElementById("preview-messages");
@@ -55,6 +58,10 @@
     if (previewRename) {
       previewRename.textContent = uiStrings.buttonRename || "Rename";
       previewRename.setAttribute("aria-label", uiStrings.ariaRename || "Rename session");
+    }
+    if (previewResetTitle) {
+      previewResetTitle.textContent = uiStrings.buttonResetTitle || "Restore";
+      previewResetTitle.setAttribute("aria-label", uiStrings.ariaResetTitle || "Restore original title");
     }
     if (previewClose) {
       previewClose.textContent = uiStrings.buttonClose || "Close";
@@ -184,9 +191,35 @@
     postLlmAction("continueWithAgent");
   });
 
+  function renderNativeTitle(titleOverridden, nativeTitle) {
+    if (!previewNativeTitleRow || !previewNativeTitle) {
+      return;
+    }
+    const trimmedNative = typeof nativeTitle === "string" ? nativeTitle.trim() : "";
+    if (titleOverridden && trimmedNative) {
+      const label = uiStrings.originalTitleLabel || "Original";
+      previewNativeTitle.textContent = `${label}: ${trimmedNative}`;
+      previewNativeTitle.title = trimmedNative;
+      previewNativeTitleRow.classList.remove("hidden");
+    } else {
+      previewNativeTitle.textContent = "";
+      previewNativeTitle.title = "";
+      previewNativeTitleRow.classList.add("hidden");
+    }
+    if (previewResetTitle) {
+      previewResetTitle.disabled = false;
+    }
+  }
+
   previewRename.addEventListener("click", () => {
     previewRename.disabled = true;
     vscode.postMessage({ type: "rename" });
+  });
+
+  previewResetTitle?.addEventListener("click", () => {
+    previewResetTitle.disabled = true;
+    previewRename.disabled = true;
+    vscode.postMessage({ type: "resetTitle" });
   });
 
   previewClose.addEventListener("click", () => {
@@ -225,6 +258,7 @@
 
     if (message.type === "titleUpdated") {
       previewTitle.textContent = message.title || uiStrings.defaultTitle || "Session Preview";
+      renderNativeTitle(Boolean(message.titleOverridden), message.nativeTitle);
       previewRename.disabled = false;
       setAiButtonsDisabled(false);
       return;
@@ -232,6 +266,9 @@
 
     if (message.type === "renameDone") {
       previewRename.disabled = false;
+      if (previewResetTitle) {
+        previewResetTitle.disabled = false;
+      }
       return;
     }
 
@@ -273,6 +310,7 @@
     renderMode = normalizeMode(message.renderMode);
     updateRenderModeButtons();
     previewTitle.textContent = message.title || uiStrings.defaultTitle || "Session Preview";
+    renderNativeTitle(Boolean(message.titleOverridden), message.nativeTitle);
     currentMessages = Array.isArray(message.messages) ? message.messages : [];
     applyResumeActions(message.showResumeWith !== false);
     applyLlmActions(message.llmConfigured === true, message.showHandoff === true);

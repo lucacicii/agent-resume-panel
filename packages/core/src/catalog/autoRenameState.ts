@@ -1,5 +1,6 @@
 import { escapeSqlLiteral, runSqlite, runSqliteJson, runSqliteReadOnlyJson } from "../sqlite";
 import { ensureExtensionCatalogSchema } from "./db";
+import { cleanSessionTitle } from "./mutations";
 import { AgentProvider, AgentSession, CatalogSessionRow, toAgentSession } from "./types";
 
 export const AUTO_RENAME_CLAIM_TTL_MS = 5 * 60 * 1000;
@@ -180,7 +181,7 @@ export async function setUserTitleIfUnsetInCatalog(
   sessionId: string,
   userTitle: string
 ): Promise<boolean> {
-  const title = userTitle.trim();
+  const title = cleanSessionTitle(userTitle);
   if (!title) {
     throw new Error("Session title cannot be empty.");
   }

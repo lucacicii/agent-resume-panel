@@ -22,6 +22,7 @@ import {
   querySessionsByKeys,
   queryVisibleSessionCount,
   renameSessionWithCatalog,
+  resetSessionTitleWithCatalog,
   resolveSessionById,
   syncCatalog,
   unarchiveProjectInCatalog,
@@ -29,7 +30,6 @@ import {
 } from "./catalog";
 
 import { AgentProvider, AgentSession, HistoryLoadOptions } from "./history";
-import { renameSession } from "./history/rename";
 import { loadRenameHomes } from "./history/rename/homes";
 import { basenameOrPath, compactPath } from "./history/pathUtils";
 import { t } from "./i18n";
@@ -739,6 +739,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
   tree.setWorkspaceRoots(currentProjectFilter.getWorkspaceRoots());
   applyCurrentProjectFilter();
 
+  const refreshAfterPreviewChange = async () => {
+    await Promise.all([
+      refresh(tree, false),
+      refreshAcpChats(acpTree, false)
+    ]);
+    await Promise.all([
+      refreshSessionSearchPanel(),
+      refreshSessionManagerPanel()
+    ]);
+  };
+
+  const refreshAfterSearchChange = async () => {
+    await Promise.all([
+      refresh(tree, false),
+      refreshAcpChats(acpTree, false)
+    ]);
+    await Promise.all([
+      refreshSessionManagerPanel(),
+      refreshSessionPreviewPanel()
+    ]);
+  };
+
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(SidebarWebviewProvider.viewId, sidebarProvider, {
       webviewOptions: { retainContextWhenHidden: true }
@@ -803,17 +825,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
     }),
     vscode.window.registerWebviewPanelSerializer("agentResume.searchSessions", {
       async deserializeWebviewPanel(panel) {
-        await restoreSearchSessionsPanel(panel, context, tree, () => refresh(tree, false), acpChatManager);
+        await restoreSearchSessionsPanel(panel, context, tree, refreshAfterSearchChange, acpChatManager);
       }
     }),
     vscode.window.registerWebviewPanelSerializer("agentResume.reportViewer", {
       async deserializeWebviewPanel(panel) {
-        await restoreReportPanel(panel, context, tree, () => refresh(tree, false), acpChatManager);
+        await restoreReportPanel(panel, context, tree, refreshAfterPreviewChange, acpChatManager);
       }
     }),
     vscode.window.registerWebviewPanelSerializer("agentResume.sessionPreview", {
       async deserializeWebviewPanel(panel, state) {
-        await restoreSessionPreviewPanel(panel, state, tree, () => refresh(tree, false), context, acpChatManager);
+        await restoreSessionPreviewPanel(panel, state, tree, refreshAfterPreviewChange, context, acpChatManager);
       }
     }),
     vscode.window.registerWebviewPanelSerializer("agentResume.acpChatPanel", {
@@ -908,10 +930,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
       }
     }),
     vscode.commands.registerCommand("agentResume.search", () =>
-      searchAndOpen(context, tree, () => refresh(tree, false), acpChatManager)
+      searchAndOpen(context, tree, refreshAfterSearchChange, acpChatManager)
     ),
     vscode.commands.registerCommand("agentResume.openReport", () =>
-      openReportPanel(context, tree, () => refresh(tree, false), acpChatManager)
+      openReportPanel(context, tree, refreshAfterPreviewChange, acpChatManager)
     ),
     vscode.commands.registerCommand("agentResume.showActiveSessions", () =>
       statusBarMonitor.showQuickPick()
@@ -941,7 +963,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
     vscode.commands.registerCommand("agentResume.previewSession", (nodeOrSession?: unknown) => {
       const session = resolveSession(tree, nodeOrSession);
       if (session) {
-        void openSessionPreviewPanel(session, tree, () => refresh(tree, false), context, acpChatManager);
+        void openSessionPreviewPanel(session, tree, refreshAfterPreviewChange, context, acpChatManager);
       }
     }),
     vscode.commands.registerCommand("agentResume.showMoreRecent", () => tree.showMoreRecent()),
@@ -958,7 +980,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
         dbPath: loadCatalogSettings().dbPath,
         openSession: (session) => openResolvedSession(session, context, acpChatManager),
         openPreview: (session) => {
-          void openSessionPreviewPanel(session, tree, () => refresh(tree, false), context, acpChatManager);
+          void openSessionPreviewPanel(session, tree, refreshAfterPreviewChange, context, acpChatManager);
         }
       })
     ),
@@ -1789,18 +1811,37 @@ async function renameSessionCommand(
   }
 
   const isAcp = session.provider === "chat";
+  const canReset = !isAcp && Boolean(session.titleOverridden);
   const newTitle = await vscode.window.showInputBox({
     title: isAcp ? t("dialog.renameAcpChatTitle") : t("dialog.renameSessionTitle"),
-    prompt: isAcp ? t("dialog.renameAcpChatPrompt") : t("dialog.renameSessionPrompt"),
+    prompt: isAcp
+      ? t("dialog.renameAcpChatPrompt")
+      : canReset
+        ? t("dialog.renameSessionPromptWithReset")
+        : t("dialog.renameSessionPrompt"),
     value: session.title,
-    validateInput: (value) => (value.trim() ? undefined : t("dialog.renameSessionValidateEmpty"))
+    validateInput: canReset
+      ? undefined
+      : (value) => (value.trim() ? undefined : t("dialog.renameSessionValidateEmpty"))
   });
 
-  if (!newTitle) {
+  if (newTitle === undefined) {
     return;
   }
 
   try {
+    if (canReset && !newTitle.trim()) {
+      await resetSessionTitleWithCatalog(session);
+      await refresh(tree, false);
+      await Promise.all([
+        refreshSessionSearchPanel(),
+        refreshSessionManagerPanel(),
+        refreshSessionPreviewPanel()
+      ]);
+      vscode.window.showInformationMessage(t("notification.sessionTitleRestored"));
+      return;
+    }
+
     await renameSessionWithCatalog(session, newTitle, loadRenameHomes());
     if (isAcp) {
       if (acpTree) {
@@ -1808,9 +1849,19 @@ async function renameSessionCommand(
       }
       tree.refresh();
       gtdTree?.refresh();
+      await Promise.all([
+        refreshSessionSearchPanel(),
+        refreshSessionManagerPanel(),
+        refreshSessionPreviewPanel()
+      ]);
       vscode.window.showInformationMessage(t("notification.acpChatRenamed"));
     } else {
       await refresh(tree, false);
+      await Promise.all([
+        refreshSessionSearchPanel(),
+        refreshSessionManagerPanel(),
+        refreshSessionPreviewPanel()
+      ]);
       vscode.window.showInformationMessage(t("notification.sessionRenamed"));
     }
   } catch (error) {
