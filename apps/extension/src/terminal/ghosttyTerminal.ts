@@ -6,6 +6,7 @@ import { findHcBinary } from "../herdr/hcDaemon";
 import { AgentSession } from "../history";
 import { t } from "../i18n";
 import { buildResumeCommand } from "./commandBuilder";
+import { repairOmpSessionBeforeResume } from "./ompSessionRepair";
 
 export async function openProjectInGhostty(projectPath: string): Promise<void> {
   const config = vscode.workspace.getConfiguration("agentResume");
@@ -19,6 +20,7 @@ export async function openProjectInGhostty(projectPath: string): Promise<void> {
 }
 
 export async function openInGhostty(session: AgentSession): Promise<void> {
+  await repairOmpSessionBeforeResume(session);
   await launchGhosttyCommand(buildResumeCommand(session), session.projectPath);
 }
 

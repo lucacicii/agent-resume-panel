@@ -10,6 +10,7 @@ import { reconcileProjectsFromSessions } from "./catalog/projects";
 import { escapeSqlLiteral, runSqliteJson, runSqliteReadOnlyJson, runSqliteTransaction } from "./sqlite";
 import { candidateAgyRoots } from "./transcript/agyRoots";
 import { listJsonlFiles, findFilesByName } from "./transcript/fs";
+import { repairOmpTitleOverflowFile } from "./transcript/ompTitleOverflow";
 import { findCursorTranscriptFile, listCursorChatMetaEntries, readCursorChatMeta } from "./transcript/cursor";
 import { providerRegistry } from "./providers";
 import type { AgentSettingValue, ResolvedPluginSettings } from "./providers";
@@ -1069,7 +1070,9 @@ async function loadJsonlSessions(provider: "pi" | "prime" | "omp", home: string,
     if (cached) {
       return snapshotRowToLoadedSession(cached);
     }
-    const rows = await readJsonLines<any>(file);
+    const raw = await readTextFile(file);
+    const repaired = provider === "omp" ? await repairOmpTitleOverflowFile(file, raw) : undefined;
+    const rows = parseJsonLines<any>(repaired ?? raw);
     const header = rows.find((row) => row?.type === "session");
     if (!header?.id) return undefined;
     const relParts = path.relative(sessionsDir, file).split(path.sep);
@@ -1146,7 +1149,8 @@ async function sqliteFileStatSignature(dbPath: string): Promise<string | undefin
 }
 async function newestMtime(files: string[]): Promise<number> { return Math.max(...await Promise.all(files.map(mtime))); }
 async function readTextFile(file: string): Promise<string> { return fs.readFile(file, "utf8"); }
-async function readJsonLines<T>(file: string): Promise<T[]> { const raw = await readTextFile(file); const out: T[] = []; for (const line of raw.split(/\r?\n/)) { if (!line.trim()) continue; try { out.push(JSON.parse(line) as T); } catch { /* partial trailing row */ } } return out; }
+function parseJsonLines<T>(raw: string): T[] { const out: T[] = []; for (const line of raw.split(/\r?\n/)) { if (!line.trim()) continue; try { out.push(JSON.parse(line) as T); } catch { /* partial trailing row */ } } return out; }
+async function readJsonLines<T>(file: string): Promise<T[]> { return parseJsonLines<T>(await readTextFile(file)); }
 async function readJsonLinesSafe<T>(file: string): Promise<T[]> { try { return await readJsonLines<T>(file); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; } }
 async function cachedFiles(key: string, load: () => Promise<string[]>): Promise<string[]> { const cached = listCache.get(key); if (cached && cached.expiresAt > Date.now()) return cached.value; const value = await load(); listCache.set(key, { expiresAt: Date.now() + 1_500, value }); return value; }
 function claudePath(file: string): string { const dir = path.basename(path.dirname(file)); return dir.startsWith("-") ? `/${dir.slice(1).replaceAll("-", "/")}` : os.homedir(); }

@@ -124,6 +124,7 @@ import {
   openNewSessionTerminal,
   openSessionResume
 } from "./terminal/resumeTerminal";
+import { repairOmpSessionBeforeResume } from "./terminal/ompSessionRepair";
 import {
   addFavoriteProject,
   loadFavoriteProjects,
@@ -998,6 +999,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
       if (!session) {
         return;
       }
+      await repairOmpSessionBeforeResume(session);
       await vscode.env.clipboard.writeText(buildResumeCommand(session));
       vscode.window.showInformationMessage(t("notification.resumeCommandCopied"));
     }),
@@ -1880,7 +1882,7 @@ async function openResolvedSession(
     acpChatManager.open(acpRecord);
     return;
   }
-  openSessionResume(session, context);
+  await openSessionResume(session, context);
 }
 
 async function openAcpChatById(chatId: string, acpChatManager: AcpChatManager): Promise<void> {

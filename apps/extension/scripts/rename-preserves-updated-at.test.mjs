@@ -12,6 +12,7 @@ const require = createRequire(import.meta.url);
 
 const { renameSession } = require("../out/history/rename/index.js");
 const {
+  OMP_TITLE_SLOT_BYTES,
   catalogDbPath,
   DEFAULT_AGENT_HOMES,
   defaultAlmaHome,
@@ -22,6 +23,7 @@ const {
   providerRegistry,
   resolvePluginSettings,
   runSqliteJson,
+  serializeOmpTitleSlot,
   setUserTitleIfUnsetInCatalog,
   syncAgentSessions,
   upsertAcpSessionInCatalog
@@ -276,13 +278,94 @@ test("renaming sessions does not change updatedAt, recent sort order, or per-ses
     assert.equal(claudeRow?.transcript_kind, "jsonl", "claude transcript_kind must survive rename + resync");
 
     const ompContent = await readFile(ompFile, "utf8");
-    const ompTitleLine = JSON.parse(ompContent.split("\n")[0]);
+    const ompFirstLine = ompContent.slice(0, ompContent.indexOf("\n") + 1);
+    assert.equal(Buffer.byteLength(ompFirstLine, "utf8"), OMP_TITLE_SLOT_BYTES, "omp title slot must be 256 UTF-8 bytes");
+    const ompTitleLine = JSON.parse(ompFirstLine);
     assert.equal(ompTitleLine.title, "Auto Renamed omp-1");
+    assert.equal(ompTitleLine.source, "user");
     assert.equal(ompTitleLine.updatedAt, new Date(tOmp).toISOString());
+
+    const piLines = (await readFile(piFile, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    const piInfo = piLines.at(-1);
+    assert.equal(piInfo.type, "session_info");
+    assert.equal(piInfo.name, "Auto Renamed pi-1");
+    assert.match(piInfo.id, /^[0-9a-f]{8}$/);
+    assert.equal(piInfo.parentId, null);
 
     const acpAfter = await loadAcpSessionRecords(panelHome);
     assert.equal(acpAfter[0].title, "Auto Renamed chat-1");
     assert.equal(acpAfter[0].updatedAt, tChat);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("renameOmpSession writes 256-byte slot in place without changing inode and pi rename links parentId", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agent-resume-rename-protocol-"));
+  try {
+    const ompHome = path.join(root, "omp");
+    const piHome = path.join(root, "pi");
+    const ompFile = path.join(ompHome, "sessions", "-tmp-omp", "2026-12-25T01-00-00-000Z_omp-slot.jsonl");
+    const piFile = path.join(piHome, "sessions", "-tmp-pi", "2026-12-25T01-00-00-000Z_pi-tree.jsonl");
+    await mkdir(path.dirname(ompFile), { recursive: true });
+    await mkdir(path.dirname(piFile), { recursive: true });
+
+    const initialSlot = serializeOmpTitleSlot({
+      title: "󰏘 ARCO: Plan Arco-style page redesign",
+      source: "auto",
+      updatedAt: "2026-12-25T02:17:29.038Z"
+    });
+    const sessionLine = JSON.stringify({
+      type: "session",
+      version: 3,
+      id: "omp-slot",
+      cwd: "/tmp/omp",
+      timestamp: "2026-12-25T01:00:00.000Z"
+    });
+    const pastTime = new Date(1_700_000_000_000);
+    await writeFile(ompFile, `${initialSlot}${sessionLine}\n`, "utf8");
+    await utimes(ompFile, pastTime, pastTime);
+    const ompStatBefore = await stat(ompFile);
+
+    await jsonl(piFile, [
+      { type: "session", version: 3, id: "pi-tree", cwd: "/tmp/pi", timestamp: "2026-12-25T01:00:00.000Z" },
+      { type: "model_change", id: "a1b2c3d4", parentId: null, timestamp: "2026-12-25T01:00:01.000Z" },
+      { type: "message", id: "e5f60718", parentId: "a1b2c3d4", timestamp: "2026-12-25T01:00:02.000Z", message: { role: "user", content: "hi" } }
+    ]);
+    await utimes(piFile, pastTime, pastTime);
+    const piStatBefore = await stat(piFile);
+
+    const renameHomes = { panelHome: path.join(root, "panel"), homes: { omp: ompHome, pi: piHome } };
+    await renameSession(
+      { provider: "omp", id: "omp-slot", title: "old", projectPath: "/tmp/omp", updatedAt: 1_700_000_000_000 },
+      "调查压缩错误",
+      renameHomes
+    );
+    const ompStatAfter = await stat(ompFile);
+    assert.equal(ompStatAfter.ino, ompStatBefore.ino, "omp 256B slot rename must write in place without replacing inode");
+    assert.equal(ompStatAfter.mtimeMs, ompStatBefore.mtimeMs);
+    const ompAfter = await readFile(ompFile, "utf8");
+    const ompFirst = ompAfter.slice(0, ompAfter.indexOf("\n") + 1);
+    assert.equal(Buffer.byteLength(ompFirst, "utf8"), OMP_TITLE_SLOT_BYTES);
+    assert.equal(ompAfter.slice(ompFirst.length), `${sessionLine}\n`);
+    const parsedOmpTitle = JSON.parse(ompFirst);
+    assert.equal(parsedOmpTitle.title, "调查压缩错误");
+    assert.equal(parsedOmpTitle.source, "user");
+
+    await renameSession(
+      { provider: "pi", id: "pi-tree", title: "old", projectPath: "/tmp/pi", updatedAt: 1_700_000_000_000 },
+      "Pi 重命名测试",
+      renameHomes
+    );
+    const piStatAfter = await stat(piFile);
+    assert.equal(piStatAfter.ino, piStatBefore.ino, "pi rename must append without replacing inode");
+    assert.equal(piStatAfter.mtimeMs, piStatBefore.mtimeMs);
+    const piEntries = (await readFile(piFile, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    assert.equal(piEntries.length, 4);
+    assert.equal(piEntries[3].type, "session_info");
+    assert.equal(piEntries[3].name, "Pi 重命名测试");
+    assert.equal(piEntries[3].parentId, "e5f60718");
+    assert.match(piEntries[3].id, /^[0-9a-f]{8}$/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

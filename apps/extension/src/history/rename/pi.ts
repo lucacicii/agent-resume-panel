@@ -1,34 +1,114 @@
+import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import {
+  OMP_TITLE_SLOT_BYTES,
+  repairOmpTitleOverflowContent,
+  serializeOmpTitleSlot
+} from "@agent-resume/core";
 import { AgentSession } from "../types";
 import { isNodeError } from "../jsonl";
-import { preservedTimestampMs, writeFilePreservingMtime } from "./preserveTimes";
+import {
+  appendFilePreservingMtime,
+  preservedTimestampMs,
+  writeBufferAtOffsetPreservingMtime,
+  writeFilePreservingMtime
+} from "./preserveTimes";
 
-interface JsonlSessionHeader {
+interface JsonlEntry {
   type?: string;
+  v?: number;
   id?: string;
-}
-
-interface JsonlSessionInfoEntry {
-  type?: string;
+  parentId?: string | null;
   name?: string;
+  title?: string;
+  source?: string;
+  pad?: string;
   timestamp?: string;
   updatedAt?: string;
 }
 
 export async function renamePiSession(piHome: string, session: AgentSession, title: string): Promise<void> {
-  await renameJsonlSession(path.join(piHome, "sessions"), session, title, "Pi");
+  await appendPiSessionInfo(path.join(piHome, "sessions"), session, title, "Pi");
 }
 
 export async function renamePrimeSession(primeHome: string, session: AgentSession, title: string): Promise<void> {
-  await renameJsonlSession(path.join(primeHome, "sessions"), session, title, "Prime Agent");
+  await appendPiSessionInfo(path.join(primeHome, "sessions"), session, title, "Prime Agent");
 }
 
 export async function renameOmpSession(ompHome: string, session: AgentSession, title: string): Promise<void> {
-  await renameJsonlSession(path.join(ompHome, "sessions"), session, title, "OMP");
+  const sessionsRoot = path.join(ompHome, "sessions");
+  const sessionPath = await findJsonlSessionFile(sessionsRoot, session.id);
+  if (!sessionPath) {
+    throw new Error(`OMP session file not found for session ${session.id}.`);
+  }
+
+  const fileText = await fs.readFile(sessionPath, "utf8");
+  const repaired = repairOmpTitleOverflowContent(fileText);
+  const raw = repaired ?? fileText;
+  const lines = raw.split(/\r?\n/);
+  if (!lines.length) {
+    throw new Error(`OMP session file is empty: ${sessionPath}`);
+  }
+
+  const { sessionHeaderIndex, matchedHeader, headerTimestamp, bodyMaxMs } = scanJsonlMetadata(lines, session.id);
+  if (sessionHeaderIndex < 0) {
+    throw new Error(`OMP session header is invalid: ${sessionPath}`);
+  }
+  if (!matchedHeader) {
+    throw new Error(`OMP session header does not match ${session.id}.`);
+  }
+
+  const firstBreak = raw.indexOf("\n");
+  const rawFirstLine = firstBreak < 0 ? raw : raw.slice(0, firstBreak);
+  const firstHasCrlf = rawFirstLine.endsWith("\r");
+  const cleanFirstLine = firstHasCrlf ? rawFirstLine.slice(0, -1) : rawFirstLine;
+  const firstEntry = parseJsonlEntry(cleanFirstLine);
+
+  const fallbackMs = bodyMaxMs || preservedTimestampMs(session.updatedAt) || Date.parse(headerTimestamp || "") || Date.now();
+  const fallbackIso = new Date(fallbackMs).toISOString();
+
+  if (firstEntry?.type === "title") {
+    const updatedAt =
+      typeof firstEntry.updatedAt === "string" && firstEntry.updatedAt.trim().length > 0
+        ? firstEntry.updatedAt
+        : fallbackIso;
+    const slotLine = serializeOmpTitleSlot({
+      title,
+      source: "user",
+      updatedAt
+    });
+    const slotBuf = Buffer.from(slotLine, "utf8");
+
+    const canWriteInPlace =
+      repaired === undefined &&
+      firstBreak >= 0 &&
+      !firstHasCrlf &&
+      typeof firstEntry.pad === "string" &&
+      firstEntry.v === 1 &&
+      Buffer.byteLength(raw.slice(0, firstBreak + 1), "utf8") === OMP_TITLE_SLOT_BYTES;
+
+    if (canWriteInPlace) {
+      await writeBufferAtOffsetPreservingMtime(sessionPath, slotBuf, 0);
+      return;
+    }
+
+    const tail = firstBreak < 0 ? "" : raw.slice(firstBreak + 1);
+    const nextContent = `${slotLine}${tail}`;
+    await writeFilePreservingMtime(sessionPath, nextContent.endsWith("\n") ? nextContent : `${nextContent}\n`);
+    return;
+  }
+
+  const slotLine = serializeOmpTitleSlot({
+    title,
+    source: "user",
+    updatedAt: fallbackIso
+  });
+  const nextContent = `${slotLine}${raw}`;
+  await writeFilePreservingMtime(sessionPath, nextContent.endsWith("\n") ? nextContent : `${nextContent}\n`);
 }
 
-async function renameJsonlSession(
+async function appendPiSessionInfo(
   sessionsRoot: string,
   session: AgentSession,
   title: string,
@@ -45,82 +125,92 @@ async function renameJsonlSession(
     throw new Error(`${providerLabel} session file is empty: ${sessionPath}`);
   }
 
-  let sessionHeaderIndex = -1;
-  let matchedHeader = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    if (!trimmed) continue;
-    try {
-      const entry = JSON.parse(trimmed) as JsonlSessionHeader;
-      if (entry.type === "session") {
-        sessionHeaderIndex = i;
-        matchedHeader = entry.id === session.id;
-        break;
-      }
-    } catch {
-      // keep scanning
-    }
-  }
+  const { sessionHeaderIndex, matchedHeader, bodyMaxMs, existingIds, lastEntryId } = scanJsonlMetadata(
+    lines,
+    session.id
+  );
   if (sessionHeaderIndex < 0) {
     throw new Error(`${providerLabel} session header is invalid: ${sessionPath}`);
   }
   if (!matchedHeader) {
     throw new Error(`${providerLabel} session header does not match ${session.id}.`);
   }
+
+  const preservedMs = bodyMaxMs || preservedTimestampMs(session.updatedAt);
+  const infoEntry = {
+    type: "session_info",
+    id: generateEntryId(existingIds),
+    parentId: lastEntryId,
+    timestamp: new Date(preservedMs > 0 ? preservedMs : Date.now()).toISOString(),
+    name: title
+  };
+
+  const prefix = raw.length > 0 && !raw.endsWith("\n") ? "\n" : "";
+  await appendFilePreservingMtime(sessionPath, `${prefix}${JSON.stringify(infoEntry)}\n`);
+}
+
+function parseJsonlEntry(line: string): JsonlEntry | undefined {
+  const trimmed = line.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as JsonlEntry) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function scanJsonlMetadata(lines: string[], expectedSessionId: string): {
+  sessionHeaderIndex: number;
+  matchedHeader: boolean;
+  headerTimestamp?: string;
+  bodyMaxMs: number;
+  existingIds: Set<string>;
+  lastEntryId: string | null;
+} {
+  let sessionHeaderIndex = -1;
+  let matchedHeader = false;
+  let headerTimestamp: string | undefined;
   let bodyMaxMs = 0;
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const entry = JSON.parse(trimmed) as JsonlSessionInfoEntry;
-      if (entry.type === "title" || entry.type === "session_info") {
-        continue;
+  const existingIds = new Set<string>();
+  let lastEntryId: string | null = null;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const entry = parseJsonlEntry(lines[i]);
+    if (!entry) {
+      continue;
+    }
+
+    if (entry.type === "session" && sessionHeaderIndex < 0) {
+      sessionHeaderIndex = i;
+      matchedHeader = entry.id === expectedSessionId;
+      headerTimestamp = typeof entry.timestamp === "string" ? entry.timestamp : undefined;
+    } else if (entry.type !== "session" && entry.type !== "title" && typeof entry.id === "string" && entry.id) {
+      existingIds.add(entry.id);
+      lastEntryId = entry.id;
+    }
+
+    if (entry.type !== "title" && entry.type !== "session_info") {
+      const parsedMs = Date.parse(entry.timestamp || entry.updatedAt || "");
+      if (Number.isFinite(parsedMs) && parsedMs > bodyMaxMs) {
+        bodyMaxMs = parsedMs;
       }
-      const parsed = Date.parse(entry.timestamp || entry.updatedAt || "");
-      if (Number.isFinite(parsed) && parsed > bodyMaxMs) {
-        bodyMaxMs = parsed;
-      }
-    } catch {
-      // ignore malformed lines
     }
   }
 
-  let updated = false;
-  const nextLines = lines.map((line) => {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      return line;
-    }
+  return { sessionHeaderIndex, matchedHeader, headerTimestamp, bodyMaxMs, existingIds, lastEntryId };
+}
 
-    let entry: JsonlSessionInfoEntry;
-    try {
-      entry = JSON.parse(trimmed) as JsonlSessionInfoEntry;
-    } catch {
-      return line;
+function generateEntryId(existingIds: Set<string>): string {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const candidate = crypto.randomBytes(4).toString("hex");
+    if (!existingIds.has(candidate)) {
+      return candidate;
     }
-
-    if (entry.type === "title") {
-      updated = true;
-      return JSON.stringify({ ...entry, title });
-    }
-    if (entry.type !== "session_info") {
-      return line;
-    }
-
-    updated = true;
-    return JSON.stringify({ ...entry, name: title });
-  });
-
-  if (!updated) {
-    const preservedMs = bodyMaxMs || preservedTimestampMs(session.updatedAt);
-    const infoEntry: JsonlSessionInfoEntry = { type: "session_info", name: title };
-    if (preservedMs > 0) {
-      infoEntry.timestamp = new Date(preservedMs).toISOString();
-    }
-    nextLines.splice(sessionHeaderIndex + 1, 0, JSON.stringify(infoEntry));
   }
-
-  await writeFilePreservingMtime(sessionPath, `${nextLines.join("\n")}\n`);
+  return crypto.randomUUID().replace(/-/g, "").slice(0, 8);
 }
 
 async function findJsonlSessionFile(root: string, sessionId: string): Promise<string | undefined> {
@@ -132,20 +222,15 @@ async function findJsonlSessionFile(root: string, sessionId: string): Promise<st
     } catch {
       continue;
     }
+    content = repairOmpTitleOverflowContent(content) ?? content;
 
     for (const rawLine of content.split("\n")) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      try {
-        const entry = JSON.parse(line) as JsonlSessionHeader;
-        if (entry.type === "session") {
-          if (entry.id === sessionId) {
-            return sessionPath;
-          }
-          break;
+      const entry = parseJsonlEntry(rawLine);
+      if (entry?.type === "session") {
+        if (entry.id === sessionId) {
+          return sessionPath;
         }
-      } catch {
-        continue;
+        break;
       }
     }
   }

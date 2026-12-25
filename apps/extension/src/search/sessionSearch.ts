@@ -189,7 +189,7 @@ function attachSearchPanel(
       }
       const session = await findSession(tree, message.provider, message.id);
       if (session) {
-        openSessionResume(session, context);
+        await openSessionResume(session, context);
       }
       return;
     }

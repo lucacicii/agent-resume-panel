@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { providerRegistry } from "@agent-resume/core/extension";
 import { AgentProvider, AgentSession } from "../history";
 import { insertTerminalText } from "./terminalInput";
+import { repairOmpSessionBeforeResume } from "./ompSessionRepair";
 import { openInGhostty } from "./ghosttyTerminal";
 import { editorWebviewTerminalHost, terminalPanelViewProvider } from "./terminalPanelView";
 import { resumeTerminalSetting, terminalLocation, terminalLocationSetting } from "./terminalLocation";
@@ -24,14 +25,15 @@ const resumeTerminalSessions = new Map<vscode.Terminal, AgentSession>();
 let closeTerminalListener: vscode.Disposable | undefined;
 let localNewSessionSeq = 0;
 
-export function openSessionResume(session: AgentSession, context?: vscode.ExtensionContext): void {
+export async function openSessionResume(session: AgentSession, context?: vscode.ExtensionContext): Promise<void> {
+  await repairOmpSessionBeforeResume(session);
   const hook = extensionAgentHooks.get(session.provider);
   const hookCtx = { extensionContext: context, openCodexAppResumeTerminal };
   if (hook?.openResumeBeforeHerdr?.(session, hookCtx)) {
     return;
   }
   if (shouldAutoResumeInHerdr(session)) {
-    void openHerdrResume(session, context);
+    await openHerdrResume(session, context);
     return;
   }
   if (hook?.openResumeAfterHerdr?.(session, hookCtx)) {
@@ -40,7 +42,7 @@ export function openSessionResume(session: AgentSession, context?: vscode.Extens
 
   const setting = resumeTerminalSetting();
   if (setting === "ghostty") {
-    void openInGhostty(session);
+    await openInGhostty(session);
     return;
   }
   if (setting === "webview") {

@@ -193,7 +193,7 @@ function attachSessionManagerPanel(
           }
         }
         managerPanel?.dispose();
-        openSessionResume(session, context);
+        void openSessionResume(session, context);
       }
     }
   });

@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { repairOmpTitleOverflowContent } from "@agent-resume/core";
 import { AgentSession } from "../types";
 import { PreviewHomes, SessionPreviewResult } from "./types";
 import { extractPreviewContent, finalizePreviewMessages, isUserOrAssistantRole } from "./text";
@@ -47,6 +48,7 @@ async function extractSessionFileIfMatched(
   } catch {
     return undefined;
   }
+  content = repairOmpTitleOverflowContent(content) ?? content;
 
   const lines = content
     .split("\n")

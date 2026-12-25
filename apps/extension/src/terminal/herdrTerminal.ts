@@ -16,6 +16,7 @@ import {
 } from "../herdr/naming";
 import type { AgentSession } from "../history";
 import { insertTerminalText } from "./terminalInput";
+import { repairOmpSessionBeforeResume } from "./ompSessionRepair";
 import { t } from "../i18n";
 import {
   getCurrentHerdrWindowState,
@@ -501,6 +502,7 @@ export async function openHerdrResume(
     vscode.window.showWarningMessage(t("warning.herdrUnsupportedSession"));
     return false;
   }
+  await repairOmpSessionBeforeResume(session);
 
   const tracker = activeTracker;
   if (!tracker) {

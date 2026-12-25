@@ -66,7 +66,7 @@ async function resumePendingSession(pending: PendingResume, context: vscode.Exte
     return;
   }
 
-  openSessionResume(pending.session, context);
+  await openSessionResume(pending.session, context);
 }
 
 export function isCurrentWorkspace(projectPath: string): boolean {

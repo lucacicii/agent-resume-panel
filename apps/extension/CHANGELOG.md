@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 修复
+
+- **修复 OMP 会话重命名破坏 256 字节定长标题槽导致会话损坏的问题（并保留自动修复）**：重命名 OMP 会话时现在严格按 OMP 的 256 UTF-8 字节定长槽位序列化首行 `title` 并写入 `source: "user"`，首行已为 256 字节时改为偏移 0 原位覆写避免整文件重写；同时 Pi / Prime 重命名改为末尾追加带 `id`/`parentId` 的 `session_info`，会话文件重写统一改为临时文件原子替换；同步、预览、重命名与恢复前仍保留对已损坏/非 256 字节 OMP 会话头的自动修复与规范化。
+
 ### [2.51.0]
 
 #### 新增
@@ -1148,6 +1152,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Fixed
+
+- **Fix OMP session rename corrupting the 256-byte fixed title slot (and keep auto-repair)**: renaming an OMP session now serializes line 1 to OMP's exact 256 UTF-8 byte slot with `source: "user"`, writing in place at offset 0 when already 256 bytes instead of rewriting the whole transcript. Pi / Prime renames now append a valid `session_info` entry with `id` and `parentId`, file rewrites use atomic temp-file replacement, and sync/preview/rename/resume still repair and normalize previously damaged OMP headers.
 
 ### [2.51.0]
 

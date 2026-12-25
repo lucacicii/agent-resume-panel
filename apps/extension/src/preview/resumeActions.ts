@@ -5,6 +5,7 @@ import { openClaudeCodePanelResumeFlow } from "../terminal/claudeCodePanel";
 import { isCodexIdePanelResumeAvailable, openCodexIdePanelResumeFlow } from "../terminal/codexIdePanel";
 import { openInGhostty } from "../terminal/ghosttyTerminal";
 import { getHerdrSessionTracker, openHerdrResume } from "../terminal/herdrTerminal";
+import { repairOmpSessionBeforeResume } from "../terminal/ompSessionRepair";
 import { openAlmaThread } from "../terminal/almaApp";
 import {
   openCodexAppResumeTerminal,
@@ -31,6 +32,7 @@ export async function resumeSession(
   target: ResumeTarget,
   context?: vscode.ExtensionContext
 ): Promise<void> {
+  await repairOmpSessionBeforeResume(session);
   if (target === "vscode") {
     openResumeTerminal(session, context);
     return;

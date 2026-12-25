@@ -21,6 +21,15 @@ export {
   runSqliteReadOnlyJson,
   runSqliteTransaction
 } from "./sqlite";
+export {
+  OMP_TITLE_SLOT_BYTES,
+  serializeOmpTitleSlot,
+  normalizeOmpTitleSlotContent,
+  repairOmpTitleOverflowContent,
+  repairOmpTitleOverflowFile,
+  repairAndNormalizeOmpSessionFile
+} from "./transcript/ompTitleOverflow";
+export type { OmpTitleSlotInput } from "./transcript/ompTitleOverflow";
 
 export {
   loadNoteGtdMap,
