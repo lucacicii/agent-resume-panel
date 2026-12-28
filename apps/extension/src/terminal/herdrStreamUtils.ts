@@ -100,6 +100,26 @@ export function formatTerminalPaste(text: string, bracketedPasteEnabled: boolean
   return bracketedPasteEnabled ? `\x1b[200~${text}\x1b[201~` : text;
 }
 
+export function formatLocalAutoExitCommand(
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+  shellPath = process.env.SHELL ?? ""
+): string {
+  const trimmed = command.trim();
+  if (!trimmed) {
+    return "";
+  }
+  if (platform === "win32") {
+    const base = path.win32.basename(shellPath || process.env.COMSPEC || "powershell.exe").toLowerCase();
+    return base === "cmd.exe" || base === "cmd" ? `${trimmed} & exit` : `${trimmed}; exit`;
+  }
+  const base = path.basename(shellPath).toLowerCase();
+  if (base === "fish") {
+    return `${trimmed}; exit`;
+  }
+  return `trap 'exit 130' INT; ${trimmed}; exit`;
+}
+
 export interface KittyMediaRewriteState {
   remainder: string;
 }

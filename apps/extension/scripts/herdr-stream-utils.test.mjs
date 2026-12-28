@@ -14,6 +14,7 @@ const {
   HERDR_EXIT_CHECK_TIMEOUT_MS,
   OutputBatcher,
   classifyHerdrTabSnapshot,
+  formatLocalAutoExitCommand,
   formatTerminalPaste,
   isHcTerminalNotFoundError,
   isHerdrTerminalEnded,
@@ -982,5 +983,54 @@ test("HcClient end-to-end FRAME_CLOSE + getTerminal resolves finished, removed, 
     }
     await new Promise((resolve) => server.close(resolve));
     await fs.promises.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("formatLocalAutoExitCommand wraps startup commands per shell and exits POSIX shells on Ctrl+C", async () => {
+  assert.equal(formatLocalAutoExitCommand("   ", "darwin", "/bin/zsh"), "");
+  assert.equal(
+    formatLocalAutoExitCommand("agy --conversation 'abc'", "darwin", "/bin/zsh"),
+    "trap 'exit 130' INT; agy --conversation 'abc'; exit"
+  );
+  assert.equal(
+    formatLocalAutoExitCommand("omp -r 'abc'", "linux", "/usr/bin/fish"),
+    "omp -r 'abc'; exit"
+  );
+  assert.equal(
+    formatLocalAutoExitCommand("agy", "win32", "C:\\Windows\\System32\\cmd.exe"),
+    "agy & exit"
+  );
+  assert.equal(
+    formatLocalAutoExitCommand("agy", "win32", "powershell.exe"),
+    "agy; exit"
+  );
+
+  if (process.platform === "win32") {
+    return;
+  }
+
+  const pty = spawnPythonPty({
+    shell: "/bin/sh",
+    args: [],
+    cwd: os.tmpdir(),
+    cols: 80,
+    rows: 24
+  });
+  assert.ok(pty, "expected python3 PTY helper to spawn on POSIX");
+  try {
+    const exitPromise = new Promise((resolve) => {
+      pty.onExit((info) => resolve(info.exitCode));
+    });
+    await delay(150);
+    pty.write(`${formatLocalAutoExitCommand("sleep 5", "darwin", "/bin/sh")}\r`);
+    await delay(250);
+    pty.write("\x03");
+    const exitCode = await Promise.race([
+      exitPromise,
+      delay(2500).then(() => "TIMEOUT")
+    ]);
+    assert.equal(exitCode, 130);
+  } finally {
+    pty.kill();
   }
 });

@@ -7,6 +7,7 @@ import type { HerdrSessionTracker } from "../herdr/herdrSessionTracker";
 export {
   BracketedPasteTracker,
   classifyHerdrTabSnapshot,
+  formatLocalAutoExitCommand,
   formatTerminalPaste,
   HERDR_EXIT_CHECK_TIMEOUT_MS,
   type KittyMediaRewriteState,

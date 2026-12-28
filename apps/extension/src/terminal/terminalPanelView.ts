@@ -24,6 +24,7 @@ import {
 import {
   BracketedPasteTracker,
   classifyHerdrTabSnapshot,
+  formatLocalAutoExitCommand,
   formatTerminalPaste,
   HERDR_EXIT_CHECK_TIMEOUT_MS,
   type KittyMediaRewriteState,
@@ -1760,7 +1761,7 @@ class MultiTabWebviewTerminalHost {
         clearTimeout(session.commandTimer);
         session.commandTimer = undefined;
       }
-      const cmd = session.options.command?.trim();
+      const cmd = session.options.command ? formatLocalAutoExitCommand(session.options.command) : "";
       if (cmd) {
         pty.write(`${cmd}\r`);
       }
@@ -1801,7 +1802,7 @@ class MultiTabWebviewTerminalHost {
         .catch(() => undefined);
     });
 
-    pty.onExit(({ exitCode, spawnError }) => {
+    pty.onExit(({ spawnError }) => {
       if (session.seq !== seq) {
         return;
       }
@@ -1822,28 +1823,9 @@ class MultiTabWebviewTerminalHost {
         this.closeSession(session.tabId, true);
         return;
       }
-      chunkQueue = chunkQueue
-        .then(() => {
-          if (session.seq !== seq || !this.sessions.has(session.tabId)) {
-            return;
-          }
-          if (kittyState.remainder) {
-            session.replayBuffer = appendReplayBuffer(session.replayBuffer, kittyState.remainder);
-            if (!session.hibernated) {
-              session.batcher?.push(kittyState.remainder);
-            }
-            kittyState.remainder = "";
-          }
-          if (!session.hibernated) {
-            session.batcher?.flush();
-          }
-          void this.webview?.postMessage({
-            type: "detached",
-            tabId: session.tabId,
-            reason: `exit ${exitCode}`
-          });
-        })
-        .catch(() => undefined);
+      if (this.sessions.has(session.tabId)) {
+        this.closeSession(session.tabId, false);
+      }
     });
 
     if (session.options.command) {

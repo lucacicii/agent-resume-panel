@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **Webview 本地 PTY 终端退出时同步自动关闭标签页**：通过 Agent Terminal（本地 PTY 模式）启动或恢复的 Agent TUI 在 `Ctrl+C`、`/exit` 等方式退出后会直接结束壳层并自动关闭标签页（普通本地终端在 `exit` / `Ctrl+D` 退出后同样自动关闭，不再残留 `[已断开: exit 0]`）。
+
 ### [2.52.0]
 
 #### 新增
@@ -1162,6 +1166,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **Auto-close local Webview PTY terminal tabs on exit**: Agent TUI sessions launched or resumed in local Webview PTY tabs now exit the shell and close the tab immediately upon `Ctrl+C` / `/exit`, and plain local shell tabs also close automatically on `exit` / `Ctrl+D` instead of staying open in a `[Detached: exit 0]` state.
 
 ### [2.52.0]
 
