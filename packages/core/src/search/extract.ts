@@ -1194,6 +1194,38 @@ export async function loadAgyHistoryFallbackMap(
   return joined;
 }
 
+export async function loadClaudeHistoryFallbackMap(
+  claudeHome: string
+): Promise<Map<string, string>> {
+  const result = new Map<string, string[]>();
+  const historyPath = path.join(claudeHome, "history.jsonl");
+  let raw: string;
+  try {
+    raw = await fs.readFile(historyPath, "utf8");
+  } catch {
+    return new Map();
+  }
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const row = JSON.parse(trimmed) as { sessionId?: string; display?: string };
+      if (row.sessionId && typeof row.display === "string" && row.display.trim()) {
+        const list = result.get(row.sessionId) ?? [];
+        list.push(row.display.trim());
+        result.set(row.sessionId, list);
+      }
+    } catch {
+      // ignore malformed line
+    }
+  }
+  const joined = new Map<string, string>();
+  for (const [id, list] of result.entries()) {
+    joined.set(id, list.join("\n"));
+  }
+  return joined;
+}
+
 export async function extractOpenCodeTurnsMap(
   dbPath: string,
   sessionIds: string[]

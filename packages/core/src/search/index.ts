@@ -3,6 +3,7 @@ export type {
   SearchDocType,
   SearchProjectScopeInput,
   SearchPageSpec,
+  SearchIndexMeta,
   UnifiedSearchRequest,
   UnifiedSearchHit,
   UnifiedSearchColumnResult,
@@ -14,6 +15,8 @@ export {
   SEARCH_SCHEMA_VERSION,
   SEARCH_INDEX_SCHEMA_SQL,
   ensureSearchIndexSchema,
+  readSearchIndexMeta,
+  getIndexedSessionTurnCount,
   resetSearchIndexSchemaCache,
   closeSearchReadConnections,
   hasInProcessSqlite
@@ -24,6 +27,11 @@ export {
   isCjkBigramTerm,
   type SessionTurn
 } from "./extract";
+export {
+  splitQueryIntoTerms,
+  extractMatchTermsForSnippet,
+  segmentCjkTermForFallback
+} from "./tokenize";
 export { syncSearchIndex } from "./indexer";
 export {
   queryUnifiedSearch,

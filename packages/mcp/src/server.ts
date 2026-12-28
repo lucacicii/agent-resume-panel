@@ -60,12 +60,15 @@ import {
   queryCatalogSessions,
   queryUnifiedSearch,
   readNoteFile,
+  readSearchIndexMeta,
   rangeForPeriod,
   reportLevelForPeriod,
   readSessionTranscriptSlice,
   reconcileNotesIndex,
   resetSearchIndexSchemaCache,
   resolveIndexedProjectId,
+  runSqliteReadOnlyJson,
+  SEARCH_SCHEMA_VERSION,
   setNotesGtdStatus,
   writeGeneratedExternalPlugin,
   setProjectAliasById,
@@ -172,10 +175,13 @@ async function syncSearchIndexIfPresent(paths: McpResolvedPaths): Promise<void> 
 }
 
 const MCP_SEARCH_MAX_BYTES = 7_800;
+const MCP_TITLE_MAX_CHARS = 240;
 const MCP_SUMMARY_MAX_CHARS = 180;
 const MCP_LAST_ASSISTANT_MAX_CHARS = 220;
 const MCP_SNIPPET_DEFAULT_CHARS = 140;
 const MCP_GET_SESSION_DEFAULT_MAX_CHARS = 5_500;
+
+type McpCompactSearchHit = Omit<UnifiedSearchHit, "docKey" | "updatedAt" | "createdAt">;
 
 function truncateInline(raw: string, maxChars: number): string {
   const normalized = raw.replace(/\s+/g, " ").trim();
@@ -185,11 +191,14 @@ function truncateInline(raw: string, maxChars: number): string {
   return `${normalized.slice(0, Math.max(20, maxChars - 1)).trimEnd()}…`;
 }
 
-function compactSearchHitForMcp(hit: UnifiedSearchHit, tight = false): UnifiedSearchHit {
+function compactSearchHitForMcp(hit: UnifiedSearchHit, tight = false): McpCompactSearchHit {
+  const titleCap = tight ? 160 : MCP_TITLE_MAX_CHARS;
   const summaryCap = tight ? 110 : MCP_SUMMARY_MAX_CHARS;
   const lastCap = tight ? 130 : MCP_LAST_ASSISTANT_MAX_CHARS;
   const snippetCap = tight ? 120 : 160;
 
+  const title = truncateInline(hit.title, titleCap);
+  const nativeTitle = hit.nativeTitle ? truncateInline(hit.nativeTitle, titleCap) : undefined;
   const summary = hit.summary ? truncateInline(hit.summary, summaryCap) : undefined;
   const lastAssistantSnippet = hit.lastAssistantSnippet
     ? truncateInline(hit.lastAssistantSnippet, lastCap)
@@ -217,13 +226,17 @@ function compactSearchHitForMcp(hit: UnifiedSearchHit, tight = false): UnifiedSe
     snippet = truncateInline(snippet, summaryCap);
   }
 
-  const out: UnifiedSearchHit = {
-    ...hit,
+  const { docKey: _docKey, updatedAt: _updatedAt, createdAt: _createdAt, ...rest } = hit;
+  const out: McpCompactSearchHit = {
+    ...rest,
+    title,
+    ...(nativeTitle ? { nativeTitle } : { nativeTitle: undefined }),
     ...(summary ? { summary } : { summary: undefined }),
     ...(snippet ? { snippet } : { snippet: undefined }),
     ...(snippets ? { snippets } : { snippets: undefined }),
     ...(lastAssistantSnippet ? { lastAssistantSnippet } : { lastAssistantSnippet: undefined })
   };
+  if (out.nativeTitle === undefined) delete out.nativeTitle;
   if (out.summary === undefined) delete out.summary;
   if (out.snippet === undefined) delete out.snippet;
   if (out.snippets === undefined) delete out.snippets;
@@ -235,6 +248,7 @@ function fitMergedSearchBudget(
   rawItems: UnifiedSearchHit[],
   meta: {
     total: number;
+    hasMore: boolean;
     offset: number;
     indexedCounts: { sessions: number; acp: number; notes: number };
     queryTimeMs: number;
@@ -242,16 +256,22 @@ function fitMergedSearchBudget(
   },
   maxBytes = MCP_SEARCH_MAX_BYTES
 ) {
-  const build = (items: UnifiedSearchHit[], truncatedByBudget = false) => ({
-    mode: "merged" as const,
-    items,
-    total: meta.total,
-    hasMore: truncatedByBudget || meta.offset + items.length < meta.total,
-    ...(truncatedByBudget ? { truncatedByBudget: true } : {}),
-    indexedCounts: meta.indexedCounts,
-    queryTimeMs: meta.queryTimeMs,
-    ...(meta.lastSyncedAt ? { lastSyncedAt: meta.lastSyncedAt } : {})
-  });
+  const build = (items: McpCompactSearchHit[], truncatedByBudget = false) => {
+    const hasMore =
+      items.length > 0 &&
+      (truncatedByBudget || (meta.hasMore && meta.offset + items.length < meta.total));
+    return {
+      mode: "merged" as const,
+      items,
+      total: meta.total,
+      hasMore,
+      ...(hasMore ? { nextOffset: meta.offset + items.length } : {}),
+      ...(truncatedByBudget ? { truncatedByBudget: true } : {}),
+      indexedCounts: meta.indexedCounts,
+      queryTimeMs: meta.queryTimeMs,
+      ...(meta.lastSyncedAt ? { lastSyncedAt: meta.lastSyncedAt } : {})
+    };
+  };
 
   let payload = build(rawItems.map((h) => compactSearchHitForMcp(h, false)));
   if (Buffer.byteLength(JSON.stringify(payload), "utf8") <= maxBytes) {
@@ -272,7 +292,9 @@ function fitMergedSearchBudget(
       return candidate;
     }
   }
-  return build(trimmed, trimmed.length < rawItems.length);
+  const stillOverBudget =
+    trimmed.length > 0 && Buffer.byteLength(JSON.stringify(build(trimmed, false)), "utf8") > maxBytes;
+  return build(trimmed, trimmed.length < rawItems.length || stillOverBudget);
 }
 
 function fitColumnsSearchBudget(
@@ -283,20 +305,33 @@ function fitColumnsSearchBudget(
     indexedCounts: { sessions: number; acp: number; notes: number };
     queryTimeMs: number;
   },
+  offsets: { sessions: number; acp: number; notes: number },
   syncedAt: string | undefined,
   maxBytes = MCP_SEARCH_MAX_BYTES
 ) {
+  type CompactCol = {
+    items: McpCompactSearchHit[];
+    total: number;
+    hasMore: boolean;
+    nextOffset?: number;
+  };
+  const withNextOffset = (col: CompactCol, offset: number): CompactCol => ({
+    items: col.items,
+    total: col.total,
+    hasMore: col.hasMore,
+    ...(col.hasMore ? { nextOffset: offset + col.items.length } : {})
+  });
   const build = (
     cols: {
-      sessions: { items: UnifiedSearchHit[]; total: number; hasMore: boolean };
-      acp: { items: UnifiedSearchHit[]; total: number; hasMore: boolean };
-      notes: { items: UnifiedSearchHit[]; total: number; hasMore: boolean };
+      sessions: CompactCol;
+      acp: CompactCol;
+      notes: CompactCol;
     },
     truncatedByBudget = false
   ) => ({
-    sessions: cols.sessions,
-    acp: cols.acp,
-    notes: cols.notes,
+    sessions: withNextOffset(cols.sessions, offsets.sessions),
+    acp: withNextOffset(cols.acp, offsets.acp),
+    notes: withNextOffset(cols.notes, offsets.notes),
     ...(truncatedByBudget ? { truncatedByBudget: true } : {}),
     indexedCounts: result.indexedCounts,
     queryTimeMs: result.queryTimeMs,
@@ -334,7 +369,8 @@ function fitColumnsSearchBudget(
       return candidate;
     }
   }
-  return build(cols, truncated);
+  const stillOverBudget = Buffer.byteLength(JSON.stringify(build(cols, truncated)), "utf8") > maxBytes;
+  return build(cols, truncated || stillOverBudget);
 }
 
 function jsonToolResult(payload: unknown) {
@@ -391,12 +427,16 @@ function parseTimeFilterMs(
 }
 
 async function fileMtimeMsSafe(filePath: string): Promise<number> {
-  try {
-    const st = await fs.stat(filePath);
-    return Math.floor(st.mtimeMs);
-  } catch {
-    return 0;
-  }
+  const mtimeOf = async (p: string): Promise<number> => {
+    try {
+      const st = await fs.stat(p);
+      return Math.floor(st.mtimeMs);
+    } catch {
+      return 0;
+    }
+  };
+  const [mainMs, walMs] = await Promise.all([mtimeOf(filePath), mtimeOf(`${filePath}-wal`)]);
+  return Math.max(mainMs, walMs);
 }
 
 function errorToolResult(message: string) {
@@ -626,9 +666,45 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
 
   let lastCatalogSyncMs = 0;
   let lastSearchSyncMs = 0;
+  let lastIndexedCatalogMtimeMs = 0;
   let lastSyncedAtIso: string | undefined;
+  let persistedFreshnessLoaded = false;
   let activeFreshSync: Promise<void> | undefined;
   let notesStorePromise: Promise<NotesStore> | undefined;
+
+  async function hydratePersistedSyncFreshness(catalogMtime: number, hasSearchIndex: boolean): Promise<void> {
+    if (persistedFreshnessLoaded) {
+      return;
+    }
+    persistedFreshnessLoaded = true;
+    if (hasSearchIndex) {
+      const meta = await readSearchIndexMeta(paths.searchIndexDbPath);
+      if (meta.schemaVersion === SEARCH_SCHEMA_VERSION && meta.lastSyncedAtMs) {
+        lastSearchSyncMs = Math.max(lastSearchSyncMs, meta.lastSyncedAtMs);
+        lastIndexedCatalogMtimeMs = Math.max(
+          lastIndexedCatalogMtimeMs,
+          meta.lastCatalogMtimeMs ?? meta.lastSyncedAtMs
+        );
+        if (!lastSyncedAtIso) {
+          lastSyncedAtIso = new Date(lastSearchSyncMs).toISOString();
+        }
+      }
+    }
+    if (catalogMtime > 0) {
+      try {
+        const rows = await runSqliteReadOnlyJson<{ ms?: number | null }>(
+          paths.catalogDbPath,
+          "SELECT MAX(last_sync_at_ms) AS ms FROM sync_state WHERE provider != 'catalog';"
+        );
+        const syncedMs = Number(rows[0]?.ms);
+        if (Number.isFinite(syncedMs) && syncedMs > 0) {
+          lastCatalogSyncMs = Math.max(lastCatalogSyncMs, Math.floor(syncedMs));
+        }
+      } catch {
+        // ignore if sync_state table does not exist yet
+      }
+    }
+  }
 
   async function getNotesStore(): Promise<NotesStore> {
     if (!notesStorePromise) {
@@ -651,6 +727,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     }
     await syncSearchIndexIfPresent(paths);
     lastSearchSyncMs = Date.now();
+    lastIndexedCatalogMtimeMs = await fileMtimeMsSafe(paths.catalogDbPath);
     lastSyncedAtIso = new Date(lastSearchSyncMs).toISOString();
   }
 
@@ -727,7 +804,8 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         }
 
         const missingIndexNow = !(await fileExists(paths.searchIndexDbPath));
-        const hasCatalogNow = catalogSynced || (await fileMtimeMsSafe(paths.catalogDbPath)) !== 0;
+        const catalogMtimeNow = await fileMtimeMsSafe(paths.catalogDbPath);
+        const hasCatalogNow = catalogSynced || catalogMtimeNow !== 0;
         const doSearch = hasCatalogNow && (mode.force || mode.needSearch || catalogSynced || missingIndexNow);
         if (doSearch) {
           if (missingIndexNow) {
@@ -741,6 +819,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
             homes: paths.pluginSettings.homes
           });
           lastSearchSyncMs = Date.now();
+          lastIndexedCatalogMtimeMs = catalogMtimeNow || (await fileMtimeMsSafe(paths.catalogDbPath));
           lastSyncedAtIso = new Date(lastSearchSyncMs).toISOString();
         }
       });
@@ -748,6 +827,10 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     const now = Date.now();
     const catalogMtime = await fileMtimeMsSafe(paths.catalogDbPath);
     const hasSearchIndex = catalogMtime !== 0 && (await fileExists(paths.searchIndexDbPath));
+    await hydratePersistedSyncFreshness(catalogMtime, hasSearchIndex);
+
+    const catalogNewerThanIndex =
+      catalogMtime > 0 && catalogMtime > Math.max(lastIndexedCatalogMtimeMs, lastSearchSyncMs);
     const needCatalog =
       !!paths.catalogSyncOptions &&
       (forceRefresh ||
@@ -758,20 +841,31 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
       (forceRefresh ||
         !hasSearchIndex ||
         now - lastSearchSyncMs > SEARCH_SYNC_TTL_MS ||
-        catalogMtime > lastSearchSyncMs);
+        catalogNewerThanIndex);
 
     if (!needCatalog && !needSearch) {
       return lastSyncedAtIso;
     }
 
-    // Cold start (no successful sync yet), missing search index file, or explicit
-    // forceRefresh: wait inline so the caller gets real data. No `await` occurs
-    // between checking `!activeFreshSync` and assigning `activeFreshSync = task`,
-    // preserving strict single-flight coalescing across concurrent requests.
-    if (forceRefresh || lastSyncedAtIso === undefined || !hasSearchIndex) {
+    // Wait inline only when:
+    // - explicit forceRefresh
+    // - no usable current-schema search index exists yet (cold DB or schema upgrade)
+    // - catalog.db was modified after the search index's recorded catalog watermark
+    //   (inline sync of search_index only, without blocking on full provider scan if
+    //    catalog itself is already fresh enough)
+    const mustBlockInline =
+      forceRefresh || lastSyncedAtIso === undefined || !hasSearchIndex || catalogNewerThanIndex;
+    if (mustBlockInline) {
+      const inlineNeedCatalog =
+        forceRefresh || lastSyncedAtIso === undefined || !hasSearchIndex ? needCatalog : false;
       if (activeFreshSync) {
         await activeFreshSync;
-        if (!forceRefresh && lastSyncedAtIso !== undefined && (await fileExists(paths.searchIndexDbPath))) {
+        if (
+          !forceRefresh &&
+          lastSyncedAtIso !== undefined &&
+          (await fileExists(paths.searchIndexDbPath)) &&
+          catalogMtime <= Math.max(lastIndexedCatalogMtimeMs, lastSearchSyncMs)
+        ) {
           return lastSyncedAtIso;
         }
         const followUp: Promise<void> | undefined = activeFreshSync;
@@ -781,7 +875,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         }
       }
       let task: Promise<void> | undefined;
-      task = startSync({ force: forceRefresh, needCatalog, needSearch }).finally(() => {
+      task = startSync({ force: forceRefresh, needCatalog: inlineNeedCatalog, needSearch }).finally(() => {
         if (activeFreshSync === task) {
           activeFreshSync = undefined;
         }
@@ -880,7 +974,9 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         archiveScope: z
           .enum(ARCHIVE_SCOPE_VALUES)
           .optional()
-          .describe("Archive filter: 'active' (archived=0), 'archived' (archived=1), or 'all'."),
+          .describe(
+            "Archive filter: omitted hides panel-archived items (default), 'active' excludes both panel-archived and provider-native archived items, 'archived' returns panel-archived or native-archived items, 'all' returns everything."
+          ),
         mode: z
           .enum(["merged", "columns"])
           .optional()
@@ -974,7 +1070,6 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
 
       if (effectiveMode === "merged") {
         const mergedLimit = Math.max(1, Math.min(Math.floor(limit ?? 8), 100));
-        const perColumnFetch = Math.min(200, safeOffset + mergedLimit);
         const result = await queryUnifiedSearch({
           indexDbPath: paths.searchIndexDbPath,
           query: query ?? "",
@@ -988,22 +1083,15 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           archiveScope,
           snippetChars: snippetChars ?? MCP_SNIPPET_DEFAULT_CHARS,
           maxSnippets: maxSnippets ?? 2,
-          sessionsPage: { offset: 0, limit: perColumnFetch },
-          acpPage: { offset: 0, limit: perColumnFetch },
-          notesPage: { offset: 0, limit: perColumnFetch }
+          mergeColumns: true,
+          mergedPage: { offset: safeOffset, limit: mergedLimit }
         });
 
-        const combined: UnifiedSearchHit[] = [
-          ...result.sessions.items,
-          ...result.acp.items,
-          ...result.notes.items
-        ].sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
-
-        const total = result.sessions.total + result.acp.total + result.notes.total;
-        const rawSlice = combined.slice(safeOffset, safeOffset + mergedLimit);
+        const merged = result.merged ?? { items: [], total: 0, hasMore: false };
         return jsonToolResult(
-          fitMergedSearchBudget(rawSlice, {
-            total,
+          fitMergedSearchBudget(merged.items, {
+            total: merged.total,
+            hasMore: merged.hasMore,
             offset: safeOffset,
             indexedCounts: result.indexedCounts,
             queryTimeMs: result.queryTimeMs,
@@ -1031,7 +1119,13 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         notesPage: page
       });
 
-      return jsonToolResult(fitColumnsSearchBudget(result, syncedAt));
+      return jsonToolResult(
+        fitColumnsSearchBudget(
+          result,
+          { sessions: safeOffset, acp: safeOffset, notes: safeOffset },
+          syncedAt
+        )
+      );
     }
   );
 
@@ -1298,15 +1392,30 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     {
       title: "List Agent Sessions",
       description:
-        "List indexed coding agent sessions (Codex, Claude Code, Antigravity, Cursor, OpenCode, Grok, Pi, Prime, OMP, ACP Chat) with filtering.",
+        "Enumerate indexed coding agent sessions (Codex, Claude Code, Antigravity, Cursor, OpenCode, Grok, Pi, Prime, OMP, ACP Chat) ordered by updatedAt with metadata filtering (provider, projectId/projectPath, GTD status, time window, archiveScope). For full-text transcript search, synonym recall, or fuzzy topic lookup, use search_agent_resume instead.",
       inputSchema: {
         provider: ProviderIdSchema.optional().describe("Filter by agent provider."),
-        projectPath: z.string().optional().describe("Filter by project path."),
+        projectId: z
+          .string()
+          .optional()
+          .describe("Optional logical project ID (from list_projects) resolved to all path variants/worktrees."),
+        projectPath: z
+          .string()
+          .optional()
+          .describe("Filter by project directory path or logical projectId (automatically resolves aliases/worktrees)."),
         gtdStatus: z.enum(GTD_FILTER_VALUES).optional().describe("Filter by session GTD status."),
         search: z
           .string()
           .optional()
-          .describe("Substring filter against session title, summary, project path, branch, or ID."),
+          .describe("Substring filter against session title, summary, project path, branch, or ID (metadata only; use search_agent_resume for full-text body search)."),
+        since: z
+          .string()
+          .optional()
+          .describe("Filter sessions updated at or after this time (e.g. '24h', '7d', '2026-12-01', or ISO-8601)."),
+        until: z
+          .string()
+          .optional()
+          .describe("Filter sessions updated at or before this time (relative duration or ISO-8601)."),
         includeArchived: z
           .boolean()
           .optional()
@@ -1325,17 +1434,45 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         openWorldHint: false
       }
     },
-    async ({ provider, projectPath, gtdStatus, search, includeArchived, archiveScope, limit, offset }) => {
+    async ({
+      provider,
+      projectId,
+      projectPath,
+      gtdStatus,
+      search,
+      since,
+      until,
+      includeArchived,
+      archiveScope,
+      limit,
+      offset
+    }) => {
+      const nowMs = Date.now();
+      const sinceParsed = parseTimeFilterMs(since, nowMs);
+      if (sinceParsed.error) {
+        return errorToolResult(sinceParsed.error);
+      }
+      const untilParsed = parseTimeFilterMs(until, nowMs);
+      if (untilParsed.error) {
+        return errorToolResult(untilParsed.error);
+      }
       if (!(await fileExists(paths.catalogDbPath))) {
         return jsonToolResult({ sessions: [], total: 0, hasMore: false });
       }
       await ensureExtensionCatalogSchema(paths.catalogDbPath);
 
+      const scopeTarget = resolveProjectTargetInput({ projectId, projectPath });
+      const projectScope = scopeTarget ? await resolveSearchProjectScope(scopeTarget) : undefined;
+
       const result = await queryCatalogSessions(paths.catalogDbPath, {
         provider,
-        projectPath,
+        projectPath: projectScope?.projectPath ?? projectPath,
+        projectId: projectScope?.projectId,
+        projectCandidatePaths: projectScope?.candidatePaths,
         gtdStatus,
         search,
+        sinceMs: sinceParsed.ms,
+        untilMs: untilParsed.ms,
         includeArchived,
         archiveScope: archiveScope ?? "active",
         limit,
@@ -1443,6 +1580,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
             : await readSessionTranscriptSlice({
                 panelHome: paths.panelHome,
                 antigravityHome: paths.pluginSettings.homes.agy ?? "",
+                indexDbPath: paths.searchIndexDbPath,
                 provider,
                 sessionId,
                 transcriptRefsRaw: detail.transcriptRefsRaw,

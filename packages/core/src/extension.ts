@@ -205,6 +205,8 @@ export {
   SEARCH_SCHEMA_VERSION,
   SEARCH_INDEX_SCHEMA_SQL,
   ensureSearchIndexSchema,
+  readSearchIndexMeta,
+  getIndexedSessionTurnCount,
   resetSearchIndexSchemaCache,
   closeSearchReadConnections,
   hasInProcessSqlite,
@@ -212,13 +214,16 @@ export {
   queryUnifiedSearch,
   fuzzySubsequenceScore,
   extractBestSnippet,
-  extractTopSnippets
+  extractTopSnippets,
+  splitQueryIntoTerms,
+  extractMatchTermsForSnippet
 } from "./search";
 export type {
   SearchArchiveScope,
   SearchDocType,
   SearchProjectScopeInput,
   SearchPageSpec,
+  SearchIndexMeta,
   UnifiedSearchRequest,
   UnifiedSearchHit,
   UnifiedSearchColumnResult,

@@ -5,6 +5,12 @@ import { isGtdStatus } from "../gtd/types";
 import type { NoteScope } from "../notes/paths";
 import { ensureSearchIndexSchema, querySearchSql } from "./db";
 import { isCjkBigramTerm } from "./extract";
+import {
+  extractMatchTermsForSnippet,
+  isPureCjkTerm,
+  segmentCjkTermForFallback,
+  splitQueryIntoTerms
+} from "./tokenize";
 import type {
   SearchArchiveScope,
   SearchDocType,
@@ -36,9 +42,11 @@ interface SearchDocMetaRow {
   linked_session_key: string;
   last_assistant_snippet: string;
   turn_count: number;
+  body_len: number;
   created_at_ms: number;
   updated_at_ms: number;
   archived: number;
+  panel_archived: number;
   fts_rank?: number;
 }
 
@@ -78,12 +86,14 @@ const MAX_MULTI_QUERIES = 6;
 const RRF_K = 60;
 const DEFAULT_SNIPPET_CHARS = 140;
 const DEFAULT_MAX_SNIPPETS = 2;
+const EMPTY_BODY_SQL_BM25_PENALTY = 1.5;
+const EMPTY_BODY_JS_SCORE_FACTOR = 0.82;
 
 const META_SELECT_COLUMNS = `d.id, d.doc_type, d.doc_key, d.provider, d.acp_provider, d.item_id,
   d.title, d.native_title, d.summary, d.project_path, d.project_id, d.projects_text,
   d.branch, d.gtd_status, d.scope, d.rel_md_path, d.filename,
-  d.linked_session_key, d.last_assistant_snippet, d.turn_count,
-  d.created_at_ms, d.updated_at_ms, d.archived`;
+  d.linked_session_key, d.last_assistant_snippet, d.turn_count, d.body_len,
+  d.created_at_ms, d.updated_at_ms, d.archived, d.panel_archived`;
 
 export async function queryUnifiedSearch(
   request: UnifiedSearchRequest
@@ -97,7 +107,7 @@ export async function queryUnifiedSearch(
 
   const countRows = await querySearchSql<{ doc_type: SearchDocType; cnt: number }>(
     request.indexDbPath,
-    "SELECT doc_type, COUNT(*) AS cnt FROM search_docs GROUP BY doc_type;"
+    "SELECT doc_type, COUNT(*) AS cnt FROM search_docs WHERE panel_archived = 0 GROUP BY doc_type;"
   );
   const indexedCounts = { sessions: 0, acp: 0, notes: 0 };
   for (const r of countRows) {
@@ -119,6 +129,27 @@ export async function queryUnifiedSearch(
   };
 
   const emptyCol: UnifiedSearchColumnResult = { items: [], total: 0, hasMore: false };
+
+  if (request.mergeColumns) {
+    const mergedOffset = Math.max(0, Math.floor(request.mergedPage?.offset ?? 0));
+    const mergedLimit = Math.max(1, Math.min(Math.floor(request.mergedPage?.limit ?? DEFAULT_PAGE_LIMIT), 200));
+    const mergedResult = await queryMergedColumns(
+      request.indexDbPath,
+      columns,
+      effectiveQueries,
+      colOptions,
+      mergedOffset,
+      mergedLimit
+    );
+    return {
+      sessions: emptyCol,
+      acp: emptyCol,
+      notes: emptyCol,
+      merged: mergedResult,
+      indexedCounts,
+      queryTimeMs: Date.now() - t0
+    };
+  }
 
   const results = await Promise.all(
     columns.map(async (docType) => {
@@ -188,32 +219,89 @@ function normalizeProviders(providers?: string[]): string[] | undefined {
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
-async function queryMultiQueriesForColumn(
+async function runFuzzyOnlyForQueries(
   indexDbPath: string,
   docType: SearchDocType,
-  queries: string[],
+  queries: readonly string[],
   options: ColumnQueryOptions,
-  offset: number,
-  limit: number
-): Promise<UnifiedSearchColumnResult> {
-  const perQueryLimit = Math.min(200, Math.max(offset + limit, 40) * 2);
-  // First pass: exact/FTS/CJK/relaxed-OR across all synonym queries without noisy fuzzy subsequence expansion
-  let subResults = await Promise.all(
-    queries.map((q) =>
-      querySingleColumn(indexDbPath, docType, q, { ...options, allowFuzzy: false }, 0, perQueryLimit)
-    )
+  perQueryLimit: number
+): Promise<UnifiedSearchColumnResult[]> {
+  const { clauses: baseClauses, params: baseParams } = buildBaseFilters("d", docType, options);
+  const baseWhere = baseClauses.join(" AND ");
+  const nowMs = Date.now();
+
+  const fuzzyPool = await querySearchSql<FuzzyPoolRow>(
+    indexDbPath,
+    `SELECT d.id, d.title, d.native_title, d.filename, d.branch, d.project_path,
+            d.provider, d.acp_provider, d.updated_at_ms
+     FROM search_docs d
+     WHERE ${baseWhere}
+     ORDER BY d.updated_at_ms DESC
+     LIMIT ?;`,
+    [...baseParams, FUZZY_SCAN_CAP]
   );
 
-  // Only allow fuzzy subsequence expansion if none of the synonym queries found any real hits
-  const totalExactHits = subResults.reduce((sum, col) => sum + col.items.length, 0);
-  if (totalExactHits === 0) {
-    subResults = await Promise.all(
-      queries.map((q) =>
-        querySingleColumn(indexDbPath, docType, q, { ...options, allowFuzzy: true }, 0, perQueryLimit)
-      )
-    );
+  const perQueryRanked: Array<Array<{ id: number; score: number; updatedAtMs: number }>> = [];
+  const neededIds = new Set<number>();
+
+  for (const rawQuery of queries) {
+    const compactQuery = rawQuery.replace(/\s+/g, "").toLowerCase();
+    if (compactQuery.length < 2) {
+      perQueryRanked.push([]);
+      continue;
+    }
+    const matches: Array<{ id: number; score: number; updatedAtMs: number }> = [];
+    for (const row of fuzzyPool) {
+      const bestFz = bestFuzzyFieldScore(compactQuery, row);
+      if (bestFz > 0) {
+        matches.push({
+          id: row.id,
+          score: Number((10 + bestFz + recencyBonus(row.updated_at_ms, nowMs) * 0.5).toFixed(3)),
+          updatedAtMs: row.updated_at_ms
+        });
+      }
+    }
+    matches.sort((a, b) => b.score - a.score || b.updatedAtMs - a.updatedAtMs);
+    const sliced = matches.slice(0, perQueryLimit);
+    for (const m of sliced) neededIds.add(m.id);
+    perQueryRanked.push(sliced);
   }
 
+  const fullById = new Map<number, SearchDocMetaRow>();
+  if (neededIds.size > 0) {
+    const ids = [...neededIds];
+    const placeholders = ids.map(() => "?").join(",");
+    const fullRows = await querySearchSql<SearchDocMetaRow>(
+      indexDbPath,
+      `SELECT ${META_SELECT_COLUMNS}
+       FROM search_docs d
+       WHERE d.id IN (${placeholders});`,
+      ids
+    );
+    for (const row of fullRows) fullById.set(row.id, row);
+  }
+
+  return perQueryRanked.map((entries) => {
+    const items: UnifiedSearchHit[] = [];
+    for (const entry of entries) {
+      const full = fullById.get(entry.id);
+      if (!full) continue;
+      const snippet = full.summary
+        ? truncateCompactText(full.summary, Math.max(options.snippetChars, 240))
+        : undefined;
+      items.push(toSearchHit(full, entry.score, "fuzzy", snippet, undefined));
+    }
+    return { items, total: items.length, hasMore: false };
+  });
+}
+
+function fuseRankedHitListsRrf(
+  queries: readonly string[],
+  perQueryItems: readonly (readonly UnifiedSearchHit[])[],
+  maxSnippets: number,
+  offset: number,
+  limit: number
+): UnifiedSearchColumnResult {
   const fused = new Map<
     string,
     {
@@ -227,9 +315,9 @@ async function queryMultiQueriesForColumn(
 
   for (let qi = 0; qi < queries.length; qi++) {
     const q = queries[qi];
-    const col = subResults[qi];
-    for (let rank = 0; rank < col.items.length; rank++) {
-      const item = col.items[rank];
+    const list = perQueryItems[qi] ?? [];
+    for (let rank = 0; rank < list.length; rank++) {
+      const item = list[rank];
       const contribution = 1 / (RRF_K + rank + 1);
       const existing = fused.get(item.docKey);
       if (!existing) {
@@ -258,7 +346,7 @@ async function queryMultiQueriesForColumn(
         }
         const incoming = item.snippets?.length ? item.snippets : item.snippet ? [item.snippet] : [];
         for (const s of incoming) {
-          if (existing.snippets.length >= options.maxSnippets) break;
+          if (existing.snippets.length >= maxSnippets) break;
           if (!existing.snippets.includes(s)) {
             existing.snippets.push(s);
           }
@@ -273,7 +361,7 @@ async function queryMultiQueriesForColumn(
       const finalScore = Number(
         ((entry.rrfScore + multiBonus) * 1000 + Math.min(entry.bestBaseScore, 300) * 0.01).toFixed(4)
       );
-      const mergedSnippets = entry.snippets.slice(0, options.maxSnippets);
+      const mergedSnippets = entry.snippets.slice(0, maxSnippets);
       return {
         ...entry.hit,
         score: finalScore,
@@ -295,6 +383,106 @@ async function queryMultiQueriesForColumn(
     total,
     hasMore: offset + items.length < total
   };
+}
+
+async function queryMergedColumns(
+  indexDbPath: string,
+  columns: readonly SearchDocType[],
+  queries: readonly string[],
+  options: ColumnQueryOptions,
+  offset: number,
+  limit: number
+): Promise<UnifiedSearchColumnResult> {
+  if (queries.length <= 1) {
+    const rawQuery = queries[0] ?? "";
+    const perColFetch = Math.min(500, offset + limit);
+    const colResults = await Promise.all(
+      columns.map((docType) =>
+        querySingleColumn(indexDbPath, docType, rawQuery, options, 0, perColFetch)
+      )
+    );
+    const combined = colResults
+      .flatMap((c) => c.items)
+      .sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
+    const total = colResults.reduce((sum, c) => sum + c.total, 0);
+    if (offset >= combined.length) {
+      return { items: [], total, hasMore: false };
+    }
+    const items = combined.slice(offset, offset + limit);
+    const nextOffset = offset + items.length;
+    const anyColHasMore = colResults.some((c) => c.hasMore);
+    const canFetchMore = nextOffset < combined.length || (anyColHasMore && nextOffset < 500);
+    return {
+      items,
+      total,
+      hasMore: items.length > 0 && nextOffset < total && canFetchMore
+    };
+  }
+
+  // Multi-query merged mode: compute a single global ranking across all requested
+  // columns per sub-query BEFORE applying RRF so small columns (e.g. notes) never
+  // inflate rank #0 above stronger hits in larger columns (e.g. sessions).
+  const perQueryColLimit = Math.min(500, Math.max(offset + limit, 40) * 2);
+  let perQueryLists: UnifiedSearchHit[][] = await Promise.all(
+    queries.map(async (q) => {
+      const cols = await Promise.all(
+        columns.map((docType) =>
+          querySingleColumn(indexDbPath, docType, q, { ...options, allowFuzzy: false }, 0, perQueryColLimit)
+        )
+      );
+      return cols
+        .flatMap((c) => c.items)
+        .sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
+    })
+  );
+
+  const totalExactHits = perQueryLists.reduce((sum, list) => sum + list.length, 0);
+  if (totalExactHits === 0) {
+    const fuzzyPerCol = await Promise.all(
+      columns.map((docType) =>
+        runFuzzyOnlyForQueries(indexDbPath, docType, queries, options, perQueryColLimit)
+      )
+    );
+    perQueryLists = queries.map((_, qi) =>
+      fuzzyPerCol
+        .flatMap((colResults) => colResults[qi]?.items ?? [])
+        .sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt)
+    );
+  }
+
+  return fuseRankedHitListsRrf(queries, perQueryLists, options.maxSnippets, offset, limit);
+}
+
+async function queryMultiQueriesForColumn(
+  indexDbPath: string,
+  docType: SearchDocType,
+  queries: string[],
+  options: ColumnQueryOptions,
+  offset: number,
+  limit: number
+): Promise<UnifiedSearchColumnResult> {
+  const perQueryLimit = Math.min(200, Math.max(offset + limit, 40) * 2);
+  // First pass: exact/FTS/CJK/relaxed-OR across all synonym queries without noisy fuzzy subsequence expansion
+  let subResults = await Promise.all(
+    queries.map((q) =>
+      querySingleColumn(indexDbPath, docType, q, { ...options, allowFuzzy: false }, 0, perQueryLimit)
+    )
+  );
+
+  // If no synonym matched, run a single fuzzy pool scan across all queries instead
+  // of re-executing Pass 1 + Pass 2 + Pass 3 per query.
+  const totalExactHits = subResults.reduce((sum, col) => sum + col.items.length, 0);
+  if (totalExactHits === 0) {
+    subResults = await runFuzzyOnlyForQueries(indexDbPath, docType, queries, options, perQueryLimit);
+  }
+
+  return fuseRankedHitListsRrf(
+    queries,
+    subResults.map((c) => c.items),
+    options.maxSnippets,
+    offset,
+    limit
+  );
 }
 
 async function querySingleColumn(
@@ -338,11 +526,13 @@ async function querySingleColumn(
     };
   }
 
-  const terms = deduplicateTerms(rawQuery.split(/\s+/).filter(Boolean));
+  const terms = splitQueryIntoTerms(rawQuery);
   const trigramTerms = terms.filter((t) => [...t].length >= 3);
   const cjkBigramTerms = terms.filter((t) => isCjkBigramTerm(t));
   const shortLikeTerms = terms.filter((t) => [...t].length < 3 && !isCjkBigramTerm(t));
+  const longCjkTerms = terms.filter((t) => isPureCjkTerm(t) && [...t].length >= 3);
   const needCount = offset + limit;
+  const snippetTerms = extractMatchTermsForSnippet(rawQuery);
 
   // Pass 1: Strict AND using FTS5 trigram BM25 + CJK 2-gram FTS + short-term LIKE.
   // Keep full metadata+body recall for short terms so body-only hits and mixed
@@ -381,13 +571,57 @@ async function querySingleColumn(
     });
   }
 
+  // Pass 1.5: Segmented CJK AND fallback for >=3-char unspaced CJK phrases
+  // (e.g. "分红奶牛榜单" matching "分红奶牛的榜单").
+  const segTrigramTerms: string[] = [];
+  const segCjkBigrams: string[] = [];
+  if (longCjkTerms.length > 0 && scoredCandidates.size < Math.max(needCount, 10)) {
+    const nonLongTrigram = trigramTerms.filter((t) => !longCjkTerms.includes(t));
+    for (const t of longCjkTerms) {
+      const exp = segmentCjkTermForFallback(t);
+      segTrigramTerms.push(...exp.trigramTerms);
+      segCjkBigrams.push(...exp.cjkBigramTerms);
+    }
+    const combinedSegTri = deduplicateTerms([...nonLongTrigram, ...segTrigramTerms]);
+    const combinedSegCjk = deduplicateTerms([...cjkBigramTerms, ...segCjkBigrams]);
+    if (combinedSegTri.length > 0 || combinedSegCjk.length > 0) {
+      const segRows = await runCandidateSql(indexDbPath, baseClauses, baseParams, {
+        trigramTerms: combinedSegTri,
+        cjkBigramTerms: combinedSegCjk,
+        shortLikeTerms,
+        operator: "AND",
+        limit: 300
+      });
+      const segScoreTerms = deduplicateTerms([...terms, ...combinedSegTri, ...combinedSegCjk]);
+      for (const row of segRows) {
+        if (scoredCandidates.has(row.id)) continue;
+        const scored = scoreCandidateHit(row, rawQuery, segScoreTerms, {
+          bm25Raw: row.fts_rank,
+          relaxed: false,
+          cjkSegmented: true,
+          nowMs
+        });
+        scoredCandidates.set(row.id, {
+          row,
+          score: scored.score,
+          matchSource: scored.matchSource,
+          needsBodySnippet: scored.matchSource === "body"
+        });
+      }
+    }
+  }
+
   // Pass 2: Multi-term relaxed OR fallback when strict AND yields sparse hits
-  if (terms.length >= 2 && scoredCandidates.size < Math.max(needCount, 20)) {
+  const relaxedTriTerms = deduplicateTerms([...trigramTerms, ...segTrigramTerms]);
+  const relaxedCjkTerms = deduplicateTerms([...cjkBigramTerms, ...segCjkBigrams]);
+  const hasMultipleEffectiveTerms =
+    terms.length >= 2 || relaxedTriTerms.length + relaxedCjkTerms.length >= 2;
+  if (hasMultipleEffectiveTerms && scoredCandidates.size < Math.max(needCount, 20)) {
     const relaxedBatches: SearchDocMetaRow[][] = [];
-    if (trigramTerms.length > 0) {
+    if (relaxedTriTerms.length > 0) {
       relaxedBatches.push(
         await runCandidateSql(indexDbPath, baseClauses, baseParams, {
-          trigramTerms,
+          trigramTerms: relaxedTriTerms,
           cjkBigramTerms: [],
           shortLikeTerms: [],
           operator: "OR",
@@ -395,18 +629,18 @@ async function querySingleColumn(
         })
       );
     }
-    if (cjkBigramTerms.length > 0) {
+    if (relaxedCjkTerms.length > 0) {
       relaxedBatches.push(
         await runCandidateSql(indexDbPath, baseClauses, baseParams, {
           trigramTerms: [],
-          cjkBigramTerms,
+          cjkBigramTerms: relaxedCjkTerms,
           shortLikeTerms: [],
           operator: "OR",
           limit: 300
         })
       );
     }
-    if (shortLikeTerms.length > 0 && trigramTerms.length === 0 && cjkBigramTerms.length === 0) {
+    if (shortLikeTerms.length > 0 && relaxedTriTerms.length === 0 && relaxedCjkTerms.length === 0) {
       relaxedBatches.push(
         await runCandidateSql(indexDbPath, baseClauses, baseParams, {
           trigramTerms: [],
@@ -418,12 +652,13 @@ async function querySingleColumn(
       );
     }
 
+    const relaxedScoreTerms = deduplicateTerms([...terms, ...relaxedTriTerms, ...relaxedCjkTerms]);
     for (const batch of relaxedBatches) {
       for (const row of batch) {
         if (scoredCandidates.has(row.id)) {
           continue;
         }
-        const scored = scoreCandidateHit(row, rawQuery, terms, {
+        const scored = scoreCandidateHit(row, rawQuery, relaxedScoreTerms, {
           bm25Raw: row.fts_rank,
           relaxed: true,
           nowMs
@@ -439,9 +674,9 @@ async function querySingleColumn(
   }
 
   // Pass 3: Tight fuzzy subsequence expansion on short identifier metadata only (excludes long summary text).
-  // Pool scan fetches only the columns fuzzy scoring reads; full meta is
-  // hydrated for the handful of fuzzy hits that reach the visible page.
-  if (options.allowFuzzy !== false && scoredCandidates.size < needCount) {
+  // Only trigger when exact/FTS/CJK recall is empty or ultra-sparse (<3 on page 1) so real hits are never padded with fuzzy noise.
+  const fuzzyThreshold = offset === 0 ? Math.min(3, needCount) : 1;
+  if (options.allowFuzzy !== false && scoredCandidates.size < fuzzyThreshold) {
     const fuzzyPool = await querySearchSql<FuzzyPoolRow>(
       indexDbPath,
       `SELECT d.id, d.title, d.native_title, d.filename, d.branch, d.project_path,
@@ -459,23 +694,7 @@ async function querySingleColumn(
         if (scoredCandidates.has(row.id)) {
           continue;
         }
-        const candidateFields = [
-          row.title,
-          row.native_title,
-          row.filename,
-          row.branch,
-          path.basename(row.project_path || ""),
-          row.provider,
-          row.acp_provider
-        ].filter(Boolean);
-
-        let bestFz = 0;
-        for (const field of candidateFields) {
-          const fz = fuzzySubsequenceScore(compactQuery, field);
-          if (fz > bestFz) {
-            bestFz = fz;
-          }
-        }
+        const bestFz = bestFuzzyFieldScore(compactQuery, row);
         if (bestFz > 0) {
           scoredCandidates.set(row.id, {
             row: row as unknown as SearchDocMetaRow,
@@ -553,7 +772,7 @@ async function querySingleColumn(
     let snippet: string | undefined;
     if (entry.needsBodySnippet) {
       const body = bodyById.get(entry.row.id) ?? "";
-      snippets = extractTopSnippets(body, terms, options.maxSnippets, options.snippetChars);
+      snippets = extractTopSnippets(body, snippetTerms, options.maxSnippets, options.snippetChars);
       snippet = snippets[0];
     } else if (entry.row.summary) {
       snippet = truncateCompactText(entry.row.summary, Math.max(options.snippetChars, 240));
@@ -598,7 +817,7 @@ async function runCandidateSql(
     clauses.push("search_docs_fts MATCH ?");
     params.push(ftsExpr);
     rankSelect = ", bm25(search_docs_fts, 10.0, 8.0, 5.0, 2.0, 2.0, 5.0, 1.0) AS fts_rank";
-    orderBy = "ORDER BY fts_rank ASC, d.updated_at_ms DESC";
+    orderBy = `ORDER BY (fts_rank + CASE WHEN d.doc_type != 'note' AND d.body_len = 0 THEN ${EMPTY_BODY_SQL_BM25_PENALTY} ELSE 0 END) ASC, d.updated_at_ms DESC`;
     if (spec.cjkBigramTerms.length > 0) {
       joins.push("JOIN search_docs_cjk_fts cjk ON cjk.rowid = d.id");
       const cjkExpr = spec.cjkBigramTerms.map(escapeFtsTerm).join(joiner);
@@ -611,6 +830,8 @@ async function runCandidateSql(
     const cjkExpr = spec.cjkBigramTerms.map(escapeFtsTerm).join(joiner);
     clauses.push("search_docs_cjk_fts MATCH ?");
     params.push(cjkExpr);
+    rankSelect = ", bm25(search_docs_cjk_fts, 8.0, 1.0) AS fts_rank";
+    orderBy = `ORDER BY (fts_rank + CASE WHEN d.doc_type != 'note' AND d.body_len = 0 THEN ${EMPTY_BODY_SQL_BM25_PENALTY} ELSE 0 END) ASC, d.updated_at_ms DESC`;
   }
 
   if (spec.shortLikeTerms.length > 0) {
@@ -658,12 +879,13 @@ function buildBaseFilters(
   const params: unknown[] = [docType];
 
   if (options.archiveScope === "active") {
+    clauses.push(`${alias}.panel_archived = 0`);
     clauses.push(`${alias}.archived = 0`);
   } else if (options.archiveScope === "archived") {
-    clauses.push(`${alias}.archived = 1`);
-  } else if (!options.archiveScope && docType === "note") {
-    // Preserve default note behavior: hide archived notes unless archiveScope explicitly asks for them
-    clauses.push(`${alias}.archived = 0`);
+    clauses.push(`(${alias}.panel_archived = 1 OR ${alias}.archived = 1)`);
+  } else if (!options.archiveScope) {
+    // Default hides panel-archived sessions/ACP/notes while keeping native provider-archived sessions visible.
+    clauses.push(`${alias}.panel_archived = 0`);
   }
 
   if (options.providers && options.providers.length > 0) {
@@ -743,11 +965,32 @@ function buildBaseFilters(
   return { clauses, params };
 }
 
+function bestFuzzyFieldScore(compactQuery: string, row: FuzzyPoolRow): number {
+  const candidateFields = [
+    row.title,
+    row.native_title,
+    row.filename,
+    row.branch,
+    path.basename(row.project_path || ""),
+    row.provider,
+    row.acp_provider
+  ].filter(Boolean);
+
+  let bestFz = 0;
+  for (const field of candidateFields) {
+    const fz = fuzzySubsequenceScore(compactQuery, field);
+    if (fz > bestFz) {
+      bestFz = fz;
+    }
+  }
+  return bestFz;
+}
+
 function scoreCandidateHit(
   row: SearchDocMetaRow,
   rawQuery: string,
   terms: string[],
-  ctx: { bm25Raw?: number; relaxed: boolean; nowMs: number }
+  ctx: { bm25Raw?: number; relaxed: boolean; cjkSegmented?: boolean; nowMs: number }
 ): { score: number; matchSource: UnifiedSearchHit["matchSource"] } {
   const qLower = rawQuery.toLowerCase();
   const titleLower = (row.title || "").toLowerCase();
@@ -835,6 +1078,14 @@ function scoreCandidateHit(
   // Penalty for relaxed OR hits so strict AND matches always rank above partial matches of equal field
   if (ctx.relaxed) {
     score *= 0.72;
+  } else if (ctx.cjkSegmented) {
+    score *= 0.9;
+  }
+
+  // Gentle penalty for metadata-only sessions/ACP threads without indexed body so
+  // empty stubs don't crowd out rich multi-turn sessions on common terms.
+  if (row.doc_type !== "note" && (Number(row.body_len) || 0) === 0) {
+    score *= EMPTY_BODY_JS_SCORE_FACTOR;
   }
 
   // Mild recency tie-breaker (0..6)
@@ -929,29 +1180,40 @@ export function extractTopSnippets(
   const windowSize = Math.max(80, Math.min(snippetChars, 800));
   const halfWindow = Math.floor(windowSize / 2);
 
-  // Collect up to 24 occurrences per term to stay fast even on 512KB transcripts
-  const hits: Array<{ pos: number; termIndex: number }> = [];
+  // Collect up to 200 occurrences per term so late-transcript co-occurrence
+  // regions are never missed on long sessions.
+  const hitsByTerm: Array<Array<{ pos: number; termIndex: number }>> = [];
   for (let ti = 0; ti < lowerTerms.length; ti++) {
     const term = lowerTerms[ti];
+    const termHits: Array<{ pos: number; termIndex: number }> = [];
     let from = 0;
-    let found = 0;
-    while (found < 24) {
+    while (termHits.length < 200) {
       const idx = lower.indexOf(term, from);
       if (idx < 0) break;
-      hits.push({ pos: idx, termIndex: ti });
+      termHits.push({ pos: idx, termIndex: ti });
       from = idx + Math.max(1, term.length);
-      found++;
+    }
+    if (termHits.length > 0) {
+      hitsByTerm.push(termHits);
     }
   }
 
+  const hits = hitsByTerm.flat();
   if (hits.length === 0) {
     const head =
       normalized.slice(0, windowSize) + (normalized.length > windowSize ? "…" : "");
     return [head];
   }
 
-  // Score each hit anchor by distinct terms + total hits inside its window
-  const scoredAnchors = hits.map((anchor) => {
+  // Prefer anchoring around the rarest matched terms first so dense multi-term
+  // regions beat frequent single-term boilerplate.
+  hitsByTerm.sort((a, b) => a.length - b.length);
+  const anchorPool =
+    hits.length <= 160
+      ? hits
+      : hitsByTerm.slice(0, Math.max(1, Math.min(3, hitsByTerm.length))).flat().slice(0, 200);
+
+  const scoredAnchors = anchorPool.map((anchor) => {
     const start = Math.max(0, anchor.pos - Math.floor(halfWindow * 0.7));
     const end = Math.min(normalized.length, start + windowSize);
     const distinctTerms = new Set<number>();
@@ -1007,6 +1269,9 @@ function toSearchHit(
   const updatedAt = Number(row.updated_at_ms) || 0;
   const createdAt = Number(row.created_at_ms) || 0;
   const turnCount = Number(row.turn_count) || 0;
+  const bodyLen = Number(row.body_len) || 0;
+  const isPanelArchived = Boolean(row.panel_archived);
+  const isArchived = Boolean(row.archived) || isPanelArchived;
   return {
     docType: row.doc_type,
     docKey: row.doc_key,
@@ -1029,7 +1294,9 @@ function toSearchHit(
     ...(createdAt > 0 ? { createdAt } : {}),
     updatedAt,
     ...(updatedAt > 0 ? { updatedAtIso: new Date(updatedAt).toISOString() } : {}),
-    ...(row.archived ? { archived: true } : {}),
+    ...(isArchived ? { archived: true } : {}),
+    ...(isPanelArchived ? { panelArchived: true } : {}),
+    ...(row.doc_type !== "note" && bodyLen === 0 ? { hasTranscript: false } : {}),
     ...(snippet ? { snippet } : {}),
     ...(snippets && snippets.length > 0 ? { snippets } : {}),
     ...(row.last_assistant_snippet ? { lastAssistantSnippet: row.last_assistant_snippet } : {}),

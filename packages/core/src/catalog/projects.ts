@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import {
   expandHome,
   expandPortableKey,
@@ -59,16 +60,20 @@ const PROJECTS_CREATE_SQL = `CREATE TABLE projects (
   archived_at_ms INTEGER
 );`;
 
+const PROJECTS_ADDITIVE_STATEMENTS = [
+  `ALTER TABLE projects ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE projects ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE projects ADD COLUMN kept_visible INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE projects ADD COLUMN last_seen_at_ms INTEGER`,
+  `ALTER TABLE projects ADD COLUMN alias TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE projects ADD COLUMN absorbed_keys TEXT`,
+  `ALTER TABLE projects ADD COLUMN archived_at_ms INTEGER`
+] as const;
+
+export const PROJECTS_SCHEMA_SIGNATURE_SOURCE = `${PROJECTS_CREATE_SQL}\n${PROJECTS_ADDITIVE_STATEMENTS.join(";\n")}`;
+
 async function ensureProjectsAdditiveColumns(dbPath: string): Promise<void> {
-  for (const stmt of [
-    `ALTER TABLE projects ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE projects ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE projects ADD COLUMN kept_visible INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE projects ADD COLUMN last_seen_at_ms INTEGER`,
-    `ALTER TABLE projects ADD COLUMN alias TEXT NOT NULL DEFAULT ''`,
-    `ALTER TABLE projects ADD COLUMN absorbed_keys TEXT`,
-    `ALTER TABLE projects ADD COLUMN archived_at_ms INTEGER`
-  ]) {
+  for (const stmt of PROJECTS_ADDITIVE_STATEMENTS) {
     try {
       await runSqlite(dbPath, `${stmt};`);
     } catch {
@@ -84,7 +89,15 @@ interface LocalPathSqlRow {
   updated_at_ms: number;
 }
 
-let projectsSchemaReady = new Set<string>();
+const projectsSchemaReady = new Set<string>();
+
+export function markProjectsSchemaReady(dbPath: string): void {
+  projectsSchemaReady.add(path.resolve(dbPath));
+}
+
+export function resetProjectsSchemaCache(): void {
+  projectsSchemaReady.clear();
+}
 
 async function tableColumns(dbPath: string, table: string): Promise<Set<string>> {
   const rows = await runSqliteJson<{ name: string }>(dbPath, `PRAGMA table_info(${table});`);
@@ -104,6 +117,11 @@ async function tableExists(dbPath: string, table: string): Promise<boolean> {
  * `projects(project_path, alias, updated_at_ms)`.
  */
 export async function ensureProjectsCatalogSchema(dbPath: string): Promise<void> {
+  const resolved = path.resolve(dbPath);
+  if (projectsSchemaReady.has(resolved)) {
+    return;
+  }
+
   await runSqlite(
     dbPath,
     `CREATE TABLE IF NOT EXISTS project_local_paths (
@@ -155,25 +173,17 @@ export async function ensureProjectsCatalogSchema(dbPath: string): Promise<void>
     // native_project_path may not exist yet on empty ensure order — ignore
   }
 
-  if (projectsSchemaReady.has(dbPath)) {
-    // Still apply additive columns for rolling upgrades within a process lifetime.
-    if (await tableExists(dbPath, "projects")) {
-      await ensureProjectsAdditiveColumns(dbPath);
-    }
-    return;
-  }
-
   const hasProjects = await tableExists(dbPath, "projects");
   if (!hasProjects) {
     await runSqlite(dbPath, PROJECTS_CREATE_SQL);
-    projectsSchemaReady.add(dbPath);
+    projectsSchemaReady.add(resolved);
     return;
   }
 
   const cols = await tableColumns(dbPath, "projects");
   if (cols.has("project_id") && cols.has("portable_key")) {
     await ensureProjectsAdditiveColumns(dbPath);
-    projectsSchemaReady.add(dbPath);
+    projectsSchemaReady.add(resolved);
     return;
   }
 
@@ -239,7 +249,7 @@ export async function ensureProjectsCatalogSchema(dbPath: string): Promise<void>
   }
 
   await runSqlite(dbPath, `DROP TABLE IF EXISTS projects_legacy_path;`);
-  projectsSchemaReady.add(dbPath);
+  projectsSchemaReady.add(resolved);
 }
 
 function newProjectId(): string {
@@ -1562,7 +1572,8 @@ export async function moveSessionToProjectInCatalog(
 
   await runSqlite(
     dbPath,
-    `UPDATE sessions SET project_path = '${escapeSqlLiteral(target)}',
+    `UPDATE sessions SET native_project_path = COALESCE(NULLIF(TRIM(native_project_path), ''), project_path),
+                         project_path = '${escapeSqlLiteral(target)}',
                          project_id = '${escapeSqlLiteral(toProjectId)}',
                          updated_at_ms = ${now}
      WHERE provider = '${escapeSqlLiteral(providerT)}'

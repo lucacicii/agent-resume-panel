@@ -4,6 +4,7 @@ import { acpThreadPath } from "../acp/store";
 import { isGtdStatus, type GtdStatus } from "../gtd/types";
 import { normalizeProjectPath, toPortableKey } from "../pathUtils";
 import { providerRegistry } from "../providers/registry";
+import { getIndexedSessionTurnCount } from "../search/db";
 import {
   extractAlmaTurnsMap,
   extractJsonlFilesTurns,
@@ -11,9 +12,11 @@ import {
   getCachedJsonlTurnCount,
   extractOpenCodeTurnsMap,
   parseTranscriptRefsJson,
+  statSignature,
   turnsToBodyText,
   type SessionTurn
 } from "../search/extract";
+import { extractMatchTermsForSnippet } from "../search/tokenize";
 import { escapeSqlLiteral, runSqliteReadOnlyJson } from "../sqlite";
 import type { LlmOutputLanguage } from "../llm/languages";
 import {
@@ -32,8 +35,12 @@ export type CatalogArchiveScope = "active" | "archived" | "all";
 export interface CatalogSessionQueryOptions {
   provider?: AgentProvider;
   projectPath?: string;
+  projectId?: string;
+  projectCandidatePaths?: string[];
   gtdStatus?: GtdStatus | "untagged" | "any-tagged";
   search?: string;
+  sinceMs?: number;
+  untilMs?: number;
   includeHidden?: boolean;
   archiveScope?: CatalogArchiveScope;
   includeArchived?: boolean;
@@ -58,6 +65,8 @@ export type SessionTranscriptView = "head" | "tail" | "around" | "range";
 export interface SessionTranscriptSliceOptions {
   panelHome: string;
   antigravityHome?: string;
+  /** Optional search_index.db path used for stat-verified cold turn_count lookups. */
+  indexDbPath?: string;
   provider: AgentProvider;
   sessionId: string;
   transcriptRefsRaw?: string;
@@ -206,26 +215,49 @@ function buildSessionWhereClauses(options: CatalogSessionQueryOptions): string[]
   if (options.provider) {
     clauses.push(`s.provider = '${escapeSqlLiteral(options.provider)}'`);
   }
-  if (options.projectPath?.trim()) {
-    const normalized = normalizeProjectPath(options.projectPath.trim());
-    const portable = toPortableKey(normalized);
-    const escapedNorm = escapeSqlLiteral(normalized);
-    const projectMatches = [
-      `s.project_path = '${escapedNorm}'`,
-      `s.native_project_path = '${escapedNorm}'`,
-      `s.project_path LIKE '${escapedNorm}/%'`,
-      `s.native_project_path LIKE '${escapedNorm}/%'`
-    ];
-    if (portable && portable !== normalized) {
-      const escapedPortable = escapeSqlLiteral(portable);
-      projectMatches.push(
-        `s.project_path = '${escapedPortable}'`,
-        `s.native_project_path = '${escapedPortable}'`,
-        `s.project_path LIKE '${escapedPortable}/%'`,
-        `s.native_project_path LIKE '${escapedPortable}/%'`
-      );
+  if (options.projectId?.trim() || options.projectPath?.trim() || options.projectCandidatePaths?.length) {
+    const projectMatches: string[] = [];
+    if (options.projectId?.trim()) {
+      projectMatches.push(`s.project_id = '${escapeSqlLiteral(options.projectId.trim())}'`);
     }
-    clauses.push(`(${projectMatches.join(" OR ")})`);
+    const rawPaths = [
+      ...(options.projectPath?.trim() ? [options.projectPath.trim()] : []),
+      ...(options.projectCandidatePaths ?? [])
+    ];
+    const seen = new Set<string>();
+    for (const rawPath of rawPaths) {
+      const normalized = normalizeProjectPath(rawPath.trim());
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      const portable = toPortableKey(normalized);
+      const escapedNorm = escapeSqlLiteral(normalized);
+      projectMatches.push(
+        `s.project_path = '${escapedNorm}'`,
+        `s.native_project_path = '${escapedNorm}'`,
+        `s.project_path LIKE '${escapedNorm}/%'`,
+        `s.native_project_path LIKE '${escapedNorm}/%'`
+      );
+      if (portable && portable !== normalized && !seen.has(portable)) {
+        seen.add(portable);
+        const escapedPortable = escapeSqlLiteral(portable);
+        projectMatches.push(
+          `s.project_path = '${escapedPortable}'`,
+          `s.native_project_path = '${escapedPortable}'`,
+          `s.project_path LIKE '${escapedPortable}/%'`,
+          `s.native_project_path LIKE '${escapedPortable}/%'`
+        );
+      }
+    }
+    if (projectMatches.length > 0) {
+      clauses.push(`(${projectMatches.join(" OR ")})`);
+    }
+  }
+
+  if (typeof options.sinceMs === "number" && Number.isFinite(options.sinceMs)) {
+    clauses.push(`s.updated_at_ms >= ${Math.floor(options.sinceMs)}`);
+  }
+  if (typeof options.untilMs === "number" && Number.isFinite(options.untilMs)) {
+    clauses.push(`s.updated_at_ms <= ${Math.floor(options.untilMs)}`);
   }
 
   if (options.gtdStatus === "untagged") {
@@ -442,6 +474,7 @@ async function loadSessionTurnsForSlice(
   options: {
     panelHome: string;
     antigravityHome?: string;
+    indexDbPath?: string;
     provider: AgentProvider;
     sessionId: string;
     transcriptRefsRaw?: string;
@@ -489,7 +522,15 @@ async function loadSessionTurnsForSlice(
   }
 
   const turnSchema = turnSchemaFor(provider);
-  const total = await getCachedJsonlTurnCount(singleFile, turnSchema);
+  let total = await getCachedJsonlTurnCount(singleFile, turnSchema);
+  // Cold process fallback: reuse search_docs.turn_count ONLY when the file's
+  // exact (mtimeMs:size) signature matches search_docs.body_sig.
+  if (total === undefined && options.indexDbPath) {
+    const docType = options.provider === "chat" ? "acp" : "session";
+    const docKey = `${docType}:${options.provider}:${options.sessionId}`;
+    const currentBodySig = await statSignature([singleFile]);
+    total = await getIndexedSessionTurnCount(options.indexDbPath, docKey, currentBodySig);
+  }
   if (total === undefined) {
     return full();
   }
@@ -603,6 +644,7 @@ export async function readSessionTranscriptSlice(
   }
 
   let selectedRaw: SessionTurn[] = [];
+  let aroundPriorityOrder: SessionTurn[] | undefined;
   let matchedTurnIndices: number[] | undefined;
   let truncatedByTurns = false;
 
@@ -632,9 +674,9 @@ export async function readSessionTranscriptSlice(
       truncatedByTurns = startTurn > 1 || cappedEnd < totalTurns;
     }
   } else {
-    // view === "around"
+    // view === "around": share the exact same CJK/mixed-script tokenizer as search
     const rawQuery = options.aroundQuery?.trim() ?? "";
-    const terms = [...new Set(rawQuery.toLowerCase().split(/\s+/).filter(Boolean))];
+    const terms = extractMatchTermsForSnippet(rawQuery).map((t) => t.toLowerCase());
     const contextTurns = Math.max(0, Math.min(Math.floor(options.contextTurns ?? 3), 20));
     const matches: Array<{ idx: number; hitCount: number }> = [];
 
@@ -668,23 +710,32 @@ export async function readSessionTranscriptSlice(
       };
     }
 
+    // Prioritize the highest-scoring match clusters outward from each matched turn
+    // so an earlier low-score match can never starve the best match under maxChars.
     const picked = new Set<number>();
+    const priorityIndices: number[] = [];
+    const addTurnIndex = (i: number) => {
+      if (i < 0 || i >= totalTurns || picked.has(i) || picked.size >= maxTurns) return;
+      picked.add(i);
+      priorityIndices.push(i);
+    };
     for (const m of matches) {
-      const from = Math.max(0, m.idx - contextTurns);
-      const to = Math.min(totalTurns - 1, m.idx + contextTurns);
-      for (let i = from; i <= to; i++) {
-        if (picked.size >= maxTurns) break;
-        picked.add(i);
+      addTurnIndex(m.idx);
+      for (let dist = 1; dist <= contextTurns && picked.size < maxTurns; dist++) {
+        addTurnIndex(m.idx - dist);
+        addTurnIndex(m.idx + dist);
       }
       if (picked.size >= maxTurns) break;
     }
 
+    aroundPriorityOrder = priorityIndices.map((i) => allTurns[i]);
     const sortedIndices = [...picked].sort((a, b) => a - b);
     selectedRaw = sortedIndices.map((i) => allTurns[i]);
     truncatedByTurns = selectedRaw.length < totalTurns;
   }
 
-  // Apply maxChars budget (for tail view, keep the newest turns first so the ending is never cut off)
+  // Apply maxChars budget (for tail view, keep the newest turns first; for around
+  // view, allocate budget by match-cluster priority then restore chronological order).
   const formatted: FormattedSessionTurn[] = [];
   let truncatedByChars = false;
   let usedChars = 0;
@@ -711,6 +762,26 @@ export async function readSessionTranscriptSlice(
       usedChars += overhead + f.text.length;
     }
     formatted.push(...rev.reverse());
+  } else if (effectiveView === "around" && aroundPriorityOrder) {
+    for (const turn of aroundPriorityOrder) {
+      const f = toFormattedTurn(turn);
+      const overhead = formatTurnHeader(f).length + 3;
+      const remaining = maxChars - usedChars - overhead;
+      if (remaining <= 0) {
+        truncatedByChars = true;
+        break;
+      }
+      if (f.text.length > remaining) {
+        const keepLen = Math.max(80, remaining);
+        formatted.push(toFormattedTurn(turn, `${f.text.slice(0, keepLen)}…`));
+        usedChars = maxChars;
+        truncatedByChars = true;
+        break;
+      }
+      formatted.push(f);
+      usedChars += overhead + f.text.length;
+    }
+    formatted.sort((a, b) => a.index - b.index);
   } else {
     for (const turn of selectedRaw) {
       const f = toFormattedTurn(turn);

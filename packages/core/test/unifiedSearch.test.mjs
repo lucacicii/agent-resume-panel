@@ -217,7 +217,7 @@ test("unified search indexes sessions, ACP, and notes incrementally and supports
     assert.equal(gtdRes.acp.total, 0);
     assert.equal(gtdRes.notes.total, 0);
 
-    // 11. Hiding a session removes it on next sync
+    // 11. Hiding a session marks it panel-archived (hidden from default/active, searchable under archived/all)
     await runSqliteTransaction(catalogDb, [
       `UPDATE sessions SET hidden = 1 WHERE provider = 'agy' AND agent_session_id = 'agy-1'`
     ]);
@@ -227,12 +227,28 @@ test("unified search indexes sessions, ACP, and notes incrementally and supports
       panelHome,
       homes: { agy: agyHome }
     });
-    assert.equal(sync3.deletedDocs, 1);
+    assert.equal(sync3.deletedDocs, 0);
+    assert.equal(sync3.updatedDocs, 1);
     const agyAfterHide = await queryUnifiedSearch({
       indexDbPath: indexDb,
       query: "secret-agy-token"
     });
     assert.equal(agyAfterHide.sessions.total, 0);
+    assert.equal(agyAfterHide.indexedCounts.sessions, 2);
+    const agyInArchived = await queryUnifiedSearch({
+      indexDbPath: indexDb,
+      query: "secret-agy-token",
+      archiveScope: "archived"
+    });
+    assert.equal(agyInArchived.sessions.total, 1);
+    assert.equal(agyInArchived.sessions.items[0].id, "agy-1");
+    assert.equal(agyInArchived.sessions.items[0].panelArchived, true);
+    const agyInAll = await queryUnifiedSearch({
+      indexDbPath: indexDb,
+      query: "secret-agy-token",
+      archiveScope: "all"
+    });
+    assert.equal(agyInAll.sessions.total, 1);
   } finally {
     closeSearchReadConnections(indexDb);
     await fs.rm(panelHome, { recursive: true, force: true });
@@ -615,6 +631,200 @@ test("unified search matches both panel user_title and original native title whi
     assert.equal(byNativeTitle.sessions.items[0].title, "插件专用支付排查");
     assert.equal(byNativeTitle.sessions.items[0].nativeTitle, "Original Billing Investigation");
     assert.equal(byNativeTitle.sessions.items[0].matchSource, "title");
+  } finally {
+    closeSearchReadConnections(indexDb);
+    await fs.rm(panelHome, { recursive: true, force: true });
+  }
+});
+
+test("unified search v4: CJK segmentation, CJK BM25 title ranking, empty-body deprioritization, global RRF, around budget, and claude fallback", async () => {
+  const panelHome = await fs.mkdtemp(path.join(os.tmpdir(), "agent-resume-search-v4-"));
+  const catalogDb = path.join(panelHome, "catalog.db");
+  const indexDb = searchIndexDbPath(panelHome);
+  const claudeHome = path.join(panelHome, "claude");
+
+  try {
+    await ensureExtensionCatalogSchema(catalogDb);
+    await fs.mkdir(claudeHome, { recursive: true });
+
+    const now = Date.parse("2026-12-20T10:00:00.000Z");
+
+    // 1. Session with separated CJK phrase "分红奶牛的榜单" + mixed "修复了 bug" + multi-turn around test
+    const cjkFile = path.join(panelHome, "cjk-session.jsonl");
+    const longFiller = "普通背景内容 ".repeat(200);
+    await fs.writeFile(
+      cjkFile,
+      [
+        JSON.stringify({
+          type: "user",
+          timestamp: "2026-12-20T09:00:00.000Z",
+          message: { role: "user", content: `第一轮提到 alpha 关键词。${longFiller}` }
+        }),
+        JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-12-20T09:01:00.000Z",
+          message: { role: "assistant", content: `第二轮普通回复。${longFiller}` }
+        }),
+        JSON.stringify({
+          type: "user",
+          timestamp: "2026-12-20T09:05:00.000Z",
+          message: { role: "user", content: "请生成分红奶牛的榜单并修复了 bug，同时确认 alpha beta gamma 三个条件。" }
+        }),
+        JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-12-20T09:06:00.000Z",
+          message: { role: "assistant", content: "已输出分红奶牛的榜单，alpha beta gamma 全部验证通过。" }
+        })
+      ].join("\n"),
+      "utf8"
+    );
+
+    // 2. Older session with CJK 2-gram "优化" in TITLE vs newer session with "优化" only in BODY
+    const titleCjkFile = path.join(panelHome, "title-cjk.jsonl");
+    await fs.writeFile(
+      titleCjkFile,
+      JSON.stringify({ type: "user", message: { role: "user", content: "检查数据库查询计划" } }) + "\n",
+      "utf8"
+    );
+    const bodyCjkFile = path.join(panelHome, "body-cjk.jsonl");
+    await fs.writeFile(
+      bodyCjkFile,
+      JSON.stringify({ type: "user", message: { role: "user", content: "这里顺便提了一次优化建议，以及其他无关日志 ".repeat(30) } }) + "\n",
+      "utf8"
+    );
+
+    // 3. Full-body session vs empty-body stub mentioning "react"
+    const richReactFile = path.join(panelHome, "rich-react.jsonl");
+    await fs.writeFile(
+      richReactFile,
+      [
+        JSON.stringify({ type: "user", message: { role: "user", content: "Implement react virtualized table" } }),
+        JSON.stringify({ type: "assistant", message: { role: "assistant", content: "Built the react virtualized table with memoized rows." } })
+      ].join("\n"),
+      "utf8"
+    );
+
+    // 4. Note with weak body match for global RRF test
+    const noteRel = "notes/library/weak-note.md";
+    const noteAbs = path.join(panelHome, noteRel);
+    await fs.mkdir(path.dirname(noteAbs), { recursive: true });
+    await fs.writeFile(noteAbs, "---\nid: weak-note\nscope: library\n---\n\nMentions react once in passing.\n", "utf8");
+
+    // 5. Claude history.jsonl fallback (no .jsonl transcript on disk)
+    await fs.writeFile(
+      path.join(claudeHome, "history.jsonl"),
+      JSON.stringify({ sessionId: "claude-hist-only", display: "Investigate claude-history-only-token", project: "/tmp/proj", timestamp: now }) + "\n",
+      "utf8"
+    );
+
+    await runSqliteTransaction(catalogDb, [
+      `INSERT INTO sessions (provider, agent_session_id, title, project_path, updated_at_ms, hidden, transcript_kind, transcript_refs)
+       VALUES ('claude', 's-cjk', '红利分析任务', '/tmp/proj', ${now}, 0, 'jsonl', '${JSON.stringify({ kind: "jsonl", paths: [cjkFile] })}')`,
+      `INSERT INTO sessions (provider, agent_session_id, title, project_path, updated_at_ms, hidden, transcript_kind, transcript_refs)
+       VALUES ('claude', 's-title-cjk', '搜索性能优化方案', '/tmp/proj', ${now - 86_400_000 * 5}, 0, 'jsonl', '${JSON.stringify({ kind: "jsonl", paths: [titleCjkFile] })}')`,
+      `INSERT INTO sessions (provider, agent_session_id, title, project_path, updated_at_ms, hidden, transcript_kind, transcript_refs)
+       VALUES ('claude', 's-body-cjk', '日常杂项记录', '/tmp/proj', ${now + 1000}, 0, 'jsonl', '${JSON.stringify({ kind: "jsonl", paths: [bodyCjkFile] })}')`,
+      `INSERT INTO sessions (provider, agent_session_id, title, project_path, updated_at_ms, hidden, transcript_kind, transcript_refs, session_summary)
+       VALUES ('claude', 's-rich-react', 'React table performance', '/tmp/proj', ${now - 2000}, 0, 'jsonl', '${JSON.stringify({ kind: "jsonl", paths: [richReactFile] })}', 'React virtualized table')`,
+      `INSERT INTO sessions (provider, agent_session_id, title, project_path, updated_at_ms, hidden, transcript_kind, transcript_refs, session_summary)
+       VALUES ('codex', 's-empty-react', 'Frontend task', '/tmp/proj', ${now + 2000}, 0, 'unavailable', '{}', 'Discussed react component')`,
+      `INSERT INTO sessions (provider, agent_session_id, title, project_path, updated_at_ms, hidden, source)
+       VALUES ('claude', 'claude-hist-only', 'Claude History Only', '/tmp/proj', ${now - 3000}, 0, 'history')`,
+      `INSERT INTO notes (note_id, scope, filename, rel_dir, rel_md_path, title, content_preview, created_at_ms, updated_at_ms)
+       VALUES ('weak-note', 'library', 'weak-note.md', 'notes/library', '${noteRel}', 'Misc Notes', 'General scratchpad', ${now + 3000}, ${now + 3000})`
+    ]);
+
+    await syncSearchIndex({
+      catalogDbPath: catalogDb,
+      indexDbPath: indexDb,
+      panelHome,
+      homes: { claude: claudeHome }
+    });
+
+    // A. Unspaced long CJK phrase ("分红奶牛榜单") finds "分红奶牛的榜单"
+    const cjkPhraseRes = await queryUnifiedSearch({ indexDbPath: indexDb, query: "分红奶牛榜单" });
+    assert.equal(cjkPhraseRes.sessions.total, 1);
+    assert.equal(cjkPhraseRes.sessions.items[0].id, "s-cjk");
+
+    // B. Mixed unspaced CJK+ASCII ("修复bug") and punctuation-heavy queries split cleanly
+    const mixedRes = await queryUnifiedSearch({ indexDbPath: indexDb, query: "修复bug" });
+    assert.ok(mixedRes.sessions.items.some((item) => item.id === "s-cjk"));
+    const punctRes = await queryUnifiedSearch({ indexDbPath: indexDb, query: "修复 bug，然后：分红奶牛！" });
+    assert.ok(punctRes.sessions.items.some((item) => item.id === "s-cjk"));
+    const colonRes = await queryUnifiedSearch({ indexDbPath: indexDb, query: "任务：react" });
+    assert.ok(colonRes.sessions.items.some((item) => item.id === "s-rich-react"));
+
+    // C. CJK 2-gram "优化" ranks older TITLE hit above newer BODY-only hit via 2-col BM25
+    const cjkRankRes = await queryUnifiedSearch({ indexDbPath: indexDb, query: "优化" });
+    assert.equal(cjkRankRes.sessions.items[0].id, "s-title-cjk");
+
+    // D. Rich full-body session outranks empty-body summary-only stub, and stub carries hasTranscript=false
+    const reactRes = await queryUnifiedSearch({ indexDbPath: indexDb, query: "react" });
+    assert.equal(reactRes.sessions.items[0].id, "s-rich-react");
+    assert.equal(reactRes.sessions.items[0].hasTranscript, undefined);
+    const stubHit = reactRes.sessions.items.find((item) => item.id === "s-empty-react");
+    assert.equal(stubHit?.hasTranscript, false);
+
+    // E. Global merged multi-query RRF keeps stronger session above weak rank-#0 note
+    const mergedRrf = await queryUnifiedSearch({
+      indexDbPath: indexDb,
+      queries: ["react", "virtualized"],
+      mergeColumns: true,
+      mergedPage: { offset: 0, limit: 5 }
+    });
+    assert.equal(mergedRrf.merged?.items[0].id, "s-rich-react");
+
+    // F. Claude history.jsonl fallbackBody indexed without .jsonl transcript file
+    const claudeHistRes = await queryUnifiedSearch({
+      indexDbPath: indexDb,
+      query: "claude-history-only-token"
+    });
+    assert.equal(claudeHistRes.sessions.total, 1);
+    assert.equal(claudeHistRes.sessions.items[0].id, "claude-hist-only");
+
+    // G. Metadata-only update (GTD change) updates search_docs without touching body_sig
+    await runSqliteTransaction(catalogDb, [
+      `INSERT INTO session_gtd (provider, agent_session_id, status, updated_at_ms) VALUES ('claude', 's-cjk', 'next', ${now + 5000})`
+    ]);
+    const metaSync = await syncSearchIndex({
+      catalogDbPath: catalogDb,
+      indexDbPath: indexDb,
+      panelHome,
+      homes: { claude: claudeHome }
+    });
+    assert.equal(metaSync.updatedDocs, 1);
+    const gtdAfterMeta = await queryUnifiedSearch({ indexDbPath: indexDb, gtdFilter: "next" });
+    assert.equal(gtdAfterMeta.sessions.items[0].id, "s-cjk");
+
+    // H. get_session(view='around') shares CJK tokenizer AND prioritizes highest-scoring later cluster under tight maxChars
+    const cjkRefs = JSON.stringify({ kind: "jsonl", paths: [cjkFile] });
+    const aroundCjk = await readSessionTranscriptSlice({
+      panelHome,
+      indexDbPath: indexDb,
+      provider: "claude",
+      sessionId: "s-cjk",
+      transcriptRefsRaw: cjkRefs,
+      view: "around",
+      aroundQuery: "分红奶牛榜单",
+      contextTurns: 0
+    });
+    assert.deepEqual(aroundCjk.matchedTurnIndices, [3, 4]);
+
+    const aroundBudget = await readSessionTranscriptSlice({
+      panelHome,
+      indexDbPath: indexDb,
+      provider: "claude",
+      sessionId: "s-cjk",
+      transcriptRefsRaw: cjkRefs,
+      view: "around",
+      aroundQuery: "alpha beta gamma",
+      contextTurns: 0,
+      maxChars: 550
+    });
+    // Turn #3 and #4 match all 3 terms (alpha, beta, gamma) while Turn #1 only matches alpha with huge filler.
+    // Cluster-priority budget MUST preserve Turn #3 & #4 instead of letting Turn #1 consume maxChars!
+    assert.ok(aroundBudget.turns.some((t) => t.index === 3), "best match turn #3 must survive tight maxChars");
+    assert.ok(aroundBudget.turns.some((t) => t.index === 4), "best match turn #4 must survive tight maxChars");
   } finally {
     closeSearchReadConnections(indexDb);
     await fs.rm(panelHome, { recursive: true, force: true });

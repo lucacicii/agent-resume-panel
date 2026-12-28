@@ -260,6 +260,17 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
       );
       assert.equal(searchAfterArchive.total, 0);
 
+      // archiveScope="archived" can now search panel-archived sessions directly
+      const searchInArchived = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "standalone stdio", archiveScope: "archived" }
+        })
+      );
+      assert.equal(searchInArchived.total, 1);
+      assert.equal(searchInArchived.items[0].id, "sess-123");
+      assert.equal(searchInArchived.items[0].panelArchived, true);
+
       // Transcript file must remain intact on disk
       const transcriptText = await fs.readFile(transcriptFile, "utf8");
       assert.match(transcriptText, /standalone stdio CLI package/);
@@ -545,8 +556,46 @@ test("MCP server queries notes, sessions, projects, and unified search", async (
       assert.equal(mergedRes.mode, "merged");
       assert.equal(mergedRes.total, 1);
       assert.equal(mergedRes.items[0].id, "sess-123");
+      assert.equal(mergedRes.items[0].docKey, undefined, "compact MCP hit omits redundant docKey");
+      assert.equal(mergedRes.items[0].updatedAt, undefined, "compact MCP hit omits numeric updatedAt");
+      assert.ok(typeof mergedRes.items[0].projectPath === "string" && mergedRes.items[0].projectPath.length > 0);
       assert.ok(mergedRes.items[0].lastAssistantSnippet?.includes("standalone stdio CLI package"));
       assert.ok(typeof mergedRes.lastSyncedAt === "string");
+
+      // Pagination nextOffset in both merged and columns modes
+      const mergedPaged = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "", types: ["session"], limit: 1, offset: 0 }
+        })
+      );
+      assert.equal(mergedPaged.hasMore, true);
+      assert.equal(mergedPaged.nextOffset, 1);
+
+      const colsPaged = parseToolJson(
+        await client.callTool({
+          name: "search_agent_resume",
+          arguments: { query: "", mode: "columns", types: ["session"], limit: 1, offset: 0 }
+        })
+      );
+      assert.equal(colsPaged.sessions.hasMore, true);
+      assert.equal(colsPaged.sessions.nextOffset, 1);
+
+      // list_sessions supports since/until time filters
+      const listRecent = parseToolJson(
+        await client.callTool({
+          name: "list_sessions",
+          arguments: { since: "2020-01-01", until: "2030-01-01" }
+        })
+      );
+      assert.equal(listRecent.total, 2);
+      const listFuture = parseToolJson(
+        await client.callTool({
+          name: "list_sessions",
+          arguments: { since: "2099-01-01" }
+        })
+      );
+      assert.equal(listFuture.total, 0);
 
       // Upgraded get_session: default head view omits duplicate turns; includeTurns=true returns turns
       const headDetail = parseToolJson(

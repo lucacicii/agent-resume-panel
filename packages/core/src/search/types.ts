@@ -42,6 +42,10 @@ export interface UnifiedSearchRequest {
   notesPage?: SearchPageSpec;
   /** Optional subset of columns to query (defaults to all three in parallel). */
   columns?: SearchDocType[];
+  /** When true, also compute a cross-column globally ranked merged result. */
+  mergeColumns?: boolean;
+  /** Pagination spec for merged mode (used when mergeColumns=true). */
+  mergedPage?: SearchPageSpec;
 }
 
 export interface UnifiedSearchHit {
@@ -66,6 +70,9 @@ export interface UnifiedSearchHit {
   updatedAt: number;
   updatedAtIso?: string;
   archived?: boolean;
+  panelArchived?: boolean;
+  /** Present and false when a session/ACP hit has no indexed transcript body. */
+  hasTranscript?: boolean;
   /** Primary context snippet extracted around the highest-density matched region. */
   snippet?: string;
   /** Top non-overlapping context snippets for body/content hits. */
@@ -91,6 +98,8 @@ export interface UnifiedSearchResult {
   sessions: UnifiedSearchColumnResult;
   acp: UnifiedSearchColumnResult;
   notes: UnifiedSearchColumnResult;
+  /** Populated when UnifiedSearchRequest.mergeColumns is true. */
+  merged?: UnifiedSearchColumnResult;
   indexedCounts: {
     sessions: number;
     acp: number;
@@ -121,6 +130,12 @@ export interface SearchIndexSyncStats {
   durationMs: number;
 }
 
+export interface SearchIndexMeta {
+  schemaVersion?: string;
+  lastSyncedAtMs?: number;
+  lastCatalogMtimeMs?: number;
+}
+
 export interface SearchDocRowInput {
   docType: SearchDocType;
   docKey: string;
@@ -140,13 +155,40 @@ export interface SearchDocRowInput {
   filename: string;
   linkedSessionKey: string;
   body: string;
-  cjkBigrams: string;
+  bodyLen: number;
+  cjkMeta: string;
+  cjkBody: string;
   lastAssistantSnippet: string;
   turnCount: number;
   createdAtMs: number;
   updatedAtMs: number;
   archived: number;
-  sourceSig: string;
+  panelArchived: number;
+  metaSig: string;
+  bodySig: string;
+}
+
+export interface SearchDocMetaUpdateInput {
+  docKey: string;
+  provider: string;
+  acpProvider: string;
+  title: string;
+  nativeTitle?: string;
+  summary: string;
+  projectPath: string;
+  projectId: string;
+  projectsText: string;
+  branch: string;
+  gtdStatus: string;
+  scope: string;
+  relMdPath: string;
+  filename: string;
+  linkedSessionKey: string;
+  cjkMeta: string;
+  updatedAtMs: number;
+  archived: number;
+  panelArchived: number;
+  metaSig: string;
 }
 
 export type _UnusedAgentProviderRef = AgentProvider;

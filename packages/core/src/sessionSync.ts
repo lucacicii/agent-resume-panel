@@ -721,15 +721,36 @@ async function loadCodex(
   }
   const showArchived = providerBooleanOption(options, "codex", "showArchivedCodex");
   const showSubagent = providerBooleanOption(options, "codex", "showSubagentCodex");
+  const columns = await runSqliteJson<{ name?: string }>(dbPath, "PRAGMA table_info(threads);");
+  const hasRolloutPath = columns.some((column) => column.name === "rollout_path");
   const clauses = [!showArchived ? "archived=0" : "", !showSubagent ? "(source IS NULL OR instr(source,'subagent')=0)" : ""].filter(Boolean);
-  const rows = await runSqliteJson<any>(dbPath, `SELECT id,title,cwd,updated_at_ms,updated_at,model,git_branch,archived,source,preview,first_user_message FROM threads ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""} ORDER BY coalesce(updated_at_ms,updated_at*1000) DESC`);
-  const rollouts = await cachedFiles(`codex:${codexHome}`, async () => [...await listJsonlFiles(path.join(codexHome, "sessions")), ...await listJsonlFiles(path.join(codexHome, "archived_sessions"))]);
-  const rolloutsBySessionId = indexCodexRollouts(rollouts);
+  const selectCols = hasRolloutPath
+    ? "id,title,cwd,updated_at_ms,updated_at,model,git_branch,archived,source,preview,first_user_message,rollout_path"
+    : "id,title,cwd,updated_at_ms,updated_at,model,git_branch,archived,source,preview,first_user_message";
+  const rows = await runSqliteJson<any>(dbPath, `SELECT ${selectCols} FROM threads ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""} ORDER BY coalesce(updated_at_ms,updated_at*1000) DESC`);
+
+  let rolloutsPromise: Promise<{ files: string[]; bySessionId: Map<string, string[]> }> | undefined;
+  const loadRolloutIndex = () => {
+    if (!rolloutsPromise) {
+      rolloutsPromise = cachedFiles(`codex:${codexHome}`, async () => [
+        ...await listJsonlFiles(path.join(codexHome, "sessions")),
+        ...await listJsonlFiles(path.join(codexHome, "archived_sessions"))
+      ]).then((files) => ({ files, bySessionId: indexCodexRollouts(files) }));
+    }
+    return rolloutsPromise;
+  };
+
   const excludedSessionIds = new Set(knownAcpSessionIds);
   const sessions: LoadedSession[] = [];
   for (const row of rows.filter((entry) => entry.id)) {
-    const files = rolloutsBySessionId.get(row.id)
-      ?? rollouts.filter((file) => path.basename(file).includes(row.id));
+    let files: string[] = [];
+    if (typeof row.rollout_path === "string" && row.rollout_path.trim() && await fileExists(row.rollout_path.trim())) {
+      files = [row.rollout_path.trim()];
+    } else {
+      const idx = await loadRolloutIndex();
+      files = idx.bySessionId.get(row.id)
+        ?? idx.files.filter((file) => path.basename(file).includes(row.id));
+    }
     if (excludedSessionIds.has(row.id) || await isCodexAcpRollout(row.source, files)) {
       excludedSessionIds.add(row.id);
       continue;

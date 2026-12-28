@@ -1,3 +1,4 @@
+import { loadClaudeHistoryFallbackMap } from "../../search/extract";
 import type { AgentPluginHooks, AgentPluginManifest } from "../../providers/types";
 
 export const manifest: AgentPluginManifest = {
@@ -51,4 +52,19 @@ export const manifest: AgentPluginManifest = {
   }
 };
 
-export const hooks: AgentPluginHooks = {};
+export const hooks: AgentPluginHooks = {
+  search: {
+    fallbackBody: async ({ sessionId, homePath, maxBodyChars, cache }) => {
+      if (!homePath) {
+        return "";
+      }
+      const key = `claude-history:${homePath}`;
+      let history = cache.get(key) as Map<string, string> | undefined;
+      if (!history) {
+        history = await loadClaudeHistoryFallbackMap(homePath);
+        cache.set(key, history);
+      }
+      return (history.get(sessionId) ?? "").slice(0, maxBodyChars);
+    }
+  }
+};

@@ -1,12 +1,14 @@
 import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { escapeSqlLiteral, runSqlite, runSqliteJson, runSqliteJsonRaw, runSqliteTransaction } from "../sqlite";
-import type { SearchDocRowInput } from "./types";
+import { escapeSqlLiteral, runSqlite, runSqliteJson, runSqliteJsonRaw, runSqliteReadOnlyJson, runSqliteTransaction } from "../sqlite";
+import type { SearchDocMetaUpdateInput, SearchDocRowInput, SearchIndexMeta } from "./types";
 
-export const SEARCH_SCHEMA_VERSION = "3";
+export const SEARCH_SCHEMA_VERSION = "4";
 const SQLITE_BUSY_TIMEOUT_MS = 15_000;
 const READ_CONN_IDLE_MS = 5_000;
+const FTS_OPTIMIZE_MUTATION_THRESHOLD = 500;
+const FTS_OPTIMIZE_SINGLE_BATCH_THRESHOLD = 200;
 
 type NodeDatabaseSyncType = {
   new (
@@ -112,6 +114,8 @@ export const SEARCH_INDEX_DROP_SQL = `
 DROP TRIGGER IF EXISTS search_docs_ai;
 DROP TRIGGER IF EXISTS search_docs_ad;
 DROP TRIGGER IF EXISTS search_docs_au;
+DROP TRIGGER IF EXISTS search_docs_au_fts;
+DROP TRIGGER IF EXISTS search_docs_au_cjk;
 DROP TABLE IF EXISTS search_docs_fts;
 DROP TABLE IF EXISTS search_docs_cjk_fts;
 DROP TABLE IF EXISTS search_docs;
@@ -143,24 +147,28 @@ CREATE TABLE IF NOT EXISTS search_docs (
   filename TEXT NOT NULL DEFAULT '',
   linked_session_key TEXT NOT NULL DEFAULT '',
   body TEXT NOT NULL DEFAULT '',
-  cjk_bigrams TEXT NOT NULL DEFAULT '',
+  body_len INTEGER NOT NULL DEFAULT 0,
+  cjk_meta TEXT NOT NULL DEFAULT '',
+  cjk_body TEXT NOT NULL DEFAULT '',
   last_assistant_snippet TEXT NOT NULL DEFAULT '',
   turn_count INTEGER NOT NULL DEFAULT 0,
   created_at_ms INTEGER NOT NULL DEFAULT 0,
   updated_at_ms INTEGER NOT NULL DEFAULT 0,
   archived INTEGER NOT NULL DEFAULT 0,
-  source_sig TEXT NOT NULL DEFAULT ''
+  panel_archived INTEGER NOT NULL DEFAULT 0,
+  meta_sig TEXT NOT NULL DEFAULT '',
+  body_sig TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_search_docs_type_updated ON search_docs(doc_type, updated_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_search_docs_type_panel_archived ON search_docs(doc_type, panel_archived, updated_at_ms DESC);
 CREATE INDEX IF NOT EXISTS idx_search_docs_type_project ON search_docs(doc_type, project_path);
 CREATE INDEX IF NOT EXISTS idx_search_docs_type_project_id ON search_docs(doc_type, project_id);
 CREATE INDEX IF NOT EXISTS idx_search_docs_type_gtd ON search_docs(doc_type, gtd_status);
 CREATE INDEX IF NOT EXISTS idx_search_docs_type_provider ON search_docs(doc_type, provider);
 CREATE INDEX IF NOT EXISTS idx_search_docs_type_archived ON search_docs(doc_type, archived);
--- Covering index for the per-sync change-detection scan; without it SQLite
--- walks the main table and reads every doc body (~50ms at 2k docs).
-CREATE INDEX IF NOT EXISTS idx_search_docs_sig ON search_docs(doc_key, source_sig);
+-- Covering index for the per-sync change-detection scan; avoids walking body blobs.
+CREATE INDEX IF NOT EXISTS idx_search_docs_sig ON search_docs(doc_key, meta_sig, body_sig);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS search_docs_fts USING fts5(
   title,
@@ -176,35 +184,55 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_docs_fts USING fts5(
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS search_docs_cjk_fts USING fts5(
-  cjk_bigrams,
+  cjk_meta,
+  cjk_body,
   content='search_docs',
   content_rowid='id',
-  tokenize='unicode61'
+  tokenize='unicode61',
+  detail=column
 );
 
 CREATE TRIGGER IF NOT EXISTS search_docs_ai AFTER INSERT ON search_docs BEGIN
   INSERT INTO search_docs_fts(rowid, title, native_title, summary, project_path, branch, filename, body)
   VALUES (new.id, new.title, new.native_title, new.summary, new.project_path, new.branch, new.filename, new.body);
-  INSERT INTO search_docs_cjk_fts(rowid, cjk_bigrams)
-  VALUES (new.id, new.cjk_bigrams);
+  INSERT INTO search_docs_cjk_fts(rowid, cjk_meta, cjk_body)
+  VALUES (new.id, new.cjk_meta, new.cjk_body);
 END;
 
 CREATE TRIGGER IF NOT EXISTS search_docs_ad AFTER DELETE ON search_docs BEGIN
   INSERT INTO search_docs_fts(search_docs_fts, rowid, title, native_title, summary, project_path, branch, filename, body)
   VALUES ('delete', old.id, old.title, old.native_title, old.summary, old.project_path, old.branch, old.filename, old.body);
-  INSERT INTO search_docs_cjk_fts(search_docs_cjk_fts, rowid, cjk_bigrams)
-  VALUES ('delete', old.id, old.cjk_bigrams);
+  INSERT INTO search_docs_cjk_fts(search_docs_cjk_fts, rowid, cjk_meta, cjk_body)
+  VALUES ('delete', old.id, old.cjk_meta, old.cjk_body);
 END;
 
-CREATE TRIGGER IF NOT EXISTS search_docs_au AFTER UPDATE ON search_docs BEGIN
+CREATE TRIGGER IF NOT EXISTS search_docs_au_fts AFTER UPDATE ON search_docs
+WHEN (
+  old.title IS NOT new.title OR
+  old.native_title IS NOT new.native_title OR
+  old.summary IS NOT new.summary OR
+  old.project_path IS NOT new.project_path OR
+  old.branch IS NOT new.branch OR
+  old.filename IS NOT new.filename OR
+  old.body IS NOT new.body
+)
+BEGIN
   INSERT INTO search_docs_fts(search_docs_fts, rowid, title, native_title, summary, project_path, branch, filename, body)
   VALUES ('delete', old.id, old.title, old.native_title, old.summary, old.project_path, old.branch, old.filename, old.body);
-  INSERT INTO search_docs_cjk_fts(search_docs_cjk_fts, rowid, cjk_bigrams)
-  VALUES ('delete', old.id, old.cjk_bigrams);
   INSERT INTO search_docs_fts(rowid, title, native_title, summary, project_path, branch, filename, body)
   VALUES (new.id, new.title, new.native_title, new.summary, new.project_path, new.branch, new.filename, new.body);
-  INSERT INTO search_docs_cjk_fts(rowid, cjk_bigrams)
-  VALUES (new.id, new.cjk_bigrams);
+END;
+
+CREATE TRIGGER IF NOT EXISTS search_docs_au_cjk AFTER UPDATE ON search_docs
+WHEN (
+  old.cjk_meta IS NOT new.cjk_meta OR
+  old.cjk_body IS NOT new.cjk_body
+)
+BEGIN
+  INSERT INTO search_docs_cjk_fts(search_docs_cjk_fts, rowid, cjk_meta, cjk_body)
+  VALUES ('delete', old.id, old.cjk_meta, old.cjk_body);
+  INSERT INTO search_docs_cjk_fts(rowid, cjk_meta, cjk_body)
+  VALUES (new.id, new.cjk_meta, new.cjk_body);
 END;
 `;
 
@@ -252,11 +280,83 @@ export function resetSearchIndexSchemaCache(indexDbPath?: string): void {
   }
 }
 
+export async function readSearchIndexMeta(indexDbPath: string): Promise<SearchIndexMeta> {
+  const resolved = path.resolve(indexDbPath);
+  if (!statFileIdentity(resolved)) {
+    return {};
+  }
+  try {
+    const rows = await runSearchRead(resolved, async (db) => {
+      if (db) {
+        return prepareCachedRead(
+          db,
+          "SELECT key, value FROM search_meta WHERE key IN ('schema_version', 'last_synced_at_ms', 'last_catalog_mtime_ms');"
+        ).all() as Array<{ key?: string; value?: string }>;
+      }
+      return runSqliteReadOnlyJson<{ key?: string; value?: string }>(
+        resolved,
+        "SELECT key, value FROM search_meta WHERE key IN ('schema_version', 'last_synced_at_ms', 'last_catalog_mtime_ms');"
+      );
+    });
+    const out: SearchIndexMeta = {};
+    for (const row of rows) {
+      if (row.key === "schema_version" && typeof row.value === "string") {
+        out.schemaVersion = row.value;
+      } else if (row.key === "last_synced_at_ms") {
+        const n = Number(row.value);
+        if (Number.isFinite(n) && n > 0) out.lastSyncedAtMs = Math.floor(n);
+      } else if (row.key === "last_catalog_mtime_ms") {
+        const n = Number(row.value);
+        if (Number.isFinite(n) && n > 0) out.lastCatalogMtimeMs = Math.floor(n);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function getIndexedSessionTurnCount(
+  indexDbPath: string,
+  docKey: string,
+  expectedBodySig: string
+): Promise<number | undefined> {
+  if (!expectedBodySig) return undefined;
+  const resolved = path.resolve(indexDbPath);
+  if (!statFileIdentity(resolved)) return undefined;
+  try {
+    const rows = await runSearchRead(resolved, async (db) => {
+      if (db) {
+        return prepareCachedRead(
+          db,
+          "SELECT turn_count FROM search_docs WHERE doc_key = ? AND body_sig = ? LIMIT 1;"
+        ).all(docKey, expectedBodySig) as Array<{ turn_count?: number }>;
+      }
+      return runSqliteReadOnlyJson<{ turn_count?: number }>(
+        resolved,
+        `SELECT turn_count FROM search_docs WHERE doc_key = ${sqlText(docKey)} AND body_sig = ${sqlText(expectedBodySig)} LIMIT 1;`
+      );
+    });
+    const raw = rows[0]?.turn_count;
+    return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function ensureSearchIndexSchema(indexDbPath: string): Promise<void> {
   const resolved = path.resolve(indexDbPath);
   if (ensuredIndexPaths.has(resolved)) {
     return;
   }
+  // Read-only fast path: skip DDL and write locks when the on-disk DB already
+  // matches SEARCH_SCHEMA_VERSION.
+  const existingMeta = await readSearchIndexMeta(resolved);
+  if (existingMeta.schemaVersion === SEARCH_SCHEMA_VERSION) {
+    ensuredIndexPaths.add(resolved);
+    return;
+  }
+
   await fs.mkdir(path.dirname(resolved), { recursive: true });
   await runSearchWrite(resolved, async (db) => {
     if (db) {
@@ -270,9 +370,26 @@ export async function ensureSearchIndexSchema(indexDbPath: string): Promise<void
         existingVersion = undefined;
       }
 
-      if (existingVersion !== SEARCH_SCHEMA_VERSION) {
-        closeSearchReadConnections(resolved);
-        db.exec(SEARCH_INDEX_DROP_SQL);
+      if (existingVersion === SEARCH_SCHEMA_VERSION) {
+        return;
+      }
+
+      const upgraded = existingVersion !== undefined;
+      closeSearchReadConnections(resolved);
+      db.exec(SEARCH_INDEX_DROP_SQL);
+      if (upgraded) {
+        // Reclaim stale FTS5 segment/freelist bloat immediately while tables are dropped.
+        try {
+          db.exec("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
+        } catch {
+          // ignore if VACUUM is disallowed
+        }
+      } else {
+        try {
+          db.exec("PRAGMA auto_vacuum = INCREMENTAL;");
+        } catch {
+          // ignore
+        }
       }
 
       db.exec(SEARCH_INDEX_SCHEMA_SQL);
@@ -280,6 +397,7 @@ export async function ensureSearchIndexSchema(indexDbPath: string): Promise<void
         "schema_version",
         SEARCH_SCHEMA_VERSION
       );
+      db.prepare("DELETE FROM search_meta WHERE key IN ('last_synced_at_ms', 'last_catalog_mtime_ms', 'mutations_since_optimize')").run();
       return;
     }
 
@@ -294,10 +412,24 @@ export async function ensureSearchIndexSchema(indexDbPath: string): Promise<void
       existingVersion = undefined;
     }
 
-    const prefix = existingVersion !== SEARCH_SCHEMA_VERSION ? `${SEARCH_INDEX_DROP_SQL}\n` : "";
+    if (existingVersion === SEARCH_SCHEMA_VERSION) {
+      return;
+    }
+
+    await runSqlite(resolved, SEARCH_INDEX_DROP_SQL);
+    try {
+      await runSqlite(
+        resolved,
+        existingVersion !== undefined
+          ? "PRAGMA auto_vacuum = INCREMENTAL;\nVACUUM;"
+          : "PRAGMA auto_vacuum = INCREMENTAL;"
+      );
+    } catch {
+      // Best-effort reclaim; never block schema creation if VACUUM is disallowed.
+    }
     await runSqlite(
       resolved,
-      `${prefix}${SEARCH_INDEX_SCHEMA_SQL}\nINSERT OR REPLACE INTO search_meta(key, value) VALUES ('schema_version', '${SEARCH_SCHEMA_VERSION}');`
+      `${SEARCH_INDEX_SCHEMA_SQL}\nINSERT OR REPLACE INTO search_meta(key, value) VALUES ('schema_version', '${SEARCH_SCHEMA_VERSION}');\nDELETE FROM search_meta WHERE key IN ('last_synced_at_ms', 'last_catalog_mtime_ms', 'mutations_since_optimize');`
     );
   });
   ensuredIndexPaths.add(resolved);
@@ -611,9 +743,10 @@ export async function upsertSearchDocsBatch(
         INSERT INTO search_docs (
           doc_type, doc_key, provider, acp_provider, item_id, title, native_title, summary,
           project_path, project_id, projects_text, branch, gtd_status, scope,
-          rel_md_path, filename, linked_session_key, body, cjk_bigrams,
-          last_assistant_snippet, turn_count, created_at_ms, updated_at_ms, archived, source_sig
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          rel_md_path, filename, linked_session_key, body, body_len, cjk_meta, cjk_body,
+          last_assistant_snippet, turn_count, created_at_ms, updated_at_ms,
+          archived, panel_archived, meta_sig, body_sig
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(doc_key) DO UPDATE SET
           doc_type = excluded.doc_type,
           provider = excluded.provider,
@@ -632,13 +765,17 @@ export async function upsertSearchDocsBatch(
           filename = excluded.filename,
           linked_session_key = excluded.linked_session_key,
           body = excluded.body,
-          cjk_bigrams = excluded.cjk_bigrams,
+          body_len = excluded.body_len,
+          cjk_meta = excluded.cjk_meta,
+          cjk_body = excluded.cjk_body,
           last_assistant_snippet = excluded.last_assistant_snippet,
           turn_count = excluded.turn_count,
           created_at_ms = excluded.created_at_ms,
           updated_at_ms = excluded.updated_at_ms,
           archived = excluded.archived,
-          source_sig = excluded.source_sig
+          panel_archived = excluded.panel_archived,
+          meta_sig = excluded.meta_sig,
+          body_sig = excluded.body_sig
       `);
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -662,13 +799,17 @@ export async function upsertSearchDocsBatch(
             d.filename,
             d.linkedSessionKey,
             d.body,
-            d.cjkBigrams,
+            Math.max(0, Math.floor(d.bodyLen)),
+            d.cjkMeta,
+            d.cjkBody,
             d.lastAssistantSnippet,
             Math.max(0, Math.floor(d.turnCount)),
             Math.max(0, Math.floor(d.createdAtMs)),
             Math.max(0, Math.floor(d.updatedAtMs)),
             d.archived ? 1 : 0,
-            d.sourceSig
+            d.panelArchived ? 1 : 0,
+            d.metaSig,
+            d.bodySig
           );
         }
         db.exec("COMMIT");
@@ -690,17 +831,20 @@ export async function upsertSearchDocsBatch(
         (d) => `INSERT INTO search_docs (
           doc_type, doc_key, provider, acp_provider, item_id, title, native_title, summary,
           project_path, project_id, projects_text, branch, gtd_status, scope,
-          rel_md_path, filename, linked_session_key, body, cjk_bigrams,
-          last_assistant_snippet, turn_count, created_at_ms, updated_at_ms, archived, source_sig
+          rel_md_path, filename, linked_session_key, body, body_len, cjk_meta, cjk_body,
+          last_assistant_snippet, turn_count, created_at_ms, updated_at_ms,
+          archived, panel_archived, meta_sig, body_sig
         ) VALUES (
           ${sqlText(d.docType)}, ${sqlText(d.docKey)}, ${sqlText(d.provider)}, ${sqlText(d.acpProvider)},
           ${sqlText(d.itemId)}, ${sqlText(d.title)}, ${sqlText(d.nativeTitle ?? "")}, ${sqlText(d.summary)},
           ${sqlText(d.projectPath)}, ${sqlText(d.projectId)}, ${sqlText(d.projectsText)},
           ${sqlText(d.branch)}, ${sqlText(d.gtdStatus)}, ${sqlText(d.scope)},
           ${sqlText(d.relMdPath)}, ${sqlText(d.filename)}, ${sqlText(d.linkedSessionKey)},
-          ${sqlText(d.body)}, ${sqlText(d.cjkBigrams)}, ${sqlText(d.lastAssistantSnippet)},
+          ${sqlText(d.body)}, ${Math.max(0, Math.floor(d.bodyLen))}, ${sqlText(d.cjkMeta)}, ${sqlText(d.cjkBody)},
+          ${sqlText(d.lastAssistantSnippet)},
           ${Math.max(0, Math.floor(d.turnCount))}, ${Math.max(0, Math.floor(d.createdAtMs))},
-          ${Math.max(0, Math.floor(d.updatedAtMs))}, ${d.archived ? 1 : 0}, ${sqlText(d.sourceSig)}
+          ${Math.max(0, Math.floor(d.updatedAtMs))}, ${d.archived ? 1 : 0}, ${d.panelArchived ? 1 : 0},
+          ${sqlText(d.metaSig)}, ${sqlText(d.bodySig)}
         )
         ON CONFLICT(doc_key) DO UPDATE SET
           doc_type = excluded.doc_type,
@@ -720,15 +864,217 @@ export async function upsertSearchDocsBatch(
           filename = excluded.filename,
           linked_session_key = excluded.linked_session_key,
           body = excluded.body,
-          cjk_bigrams = excluded.cjk_bigrams,
+          body_len = excluded.body_len,
+          cjk_meta = excluded.cjk_meta,
+          cjk_body = excluded.cjk_body,
           last_assistant_snippet = excluded.last_assistant_snippet,
           turn_count = excluded.turn_count,
           created_at_ms = excluded.created_at_ms,
           updated_at_ms = excluded.updated_at_ms,
           archived = excluded.archived,
-          source_sig = excluded.source_sig`
+          panel_archived = excluded.panel_archived,
+          meta_sig = excluded.meta_sig,
+          body_sig = excluded.body_sig`
       );
       await runSqliteTransaction(indexDbPath, statements);
+    }
+  });
+}
+
+export async function updateSearchDocsMetaBatch(
+  indexDbPath: string,
+  docs: SearchDocMetaUpdateInput[]
+): Promise<void> {
+  if (!docs.length) {
+    return;
+  }
+  await runSearchWrite(indexDbPath, async (db) => {
+    if (db) {
+      const stmt = db.prepare(`
+        UPDATE search_docs SET
+          provider = ?,
+          acp_provider = ?,
+          title = ?,
+          native_title = ?,
+          summary = ?,
+          project_path = ?,
+          project_id = ?,
+          projects_text = ?,
+          branch = ?,
+          gtd_status = ?,
+          scope = ?,
+          rel_md_path = ?,
+          filename = ?,
+          linked_session_key = ?,
+          cjk_meta = ?,
+          updated_at_ms = ?,
+          archived = ?,
+          panel_archived = ?,
+          meta_sig = ?
+        WHERE doc_key = ?
+      `);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const d of docs) {
+          stmt.run(
+            d.provider,
+            d.acpProvider,
+            d.title,
+            d.nativeTitle ?? "",
+            d.summary,
+            d.projectPath,
+            d.projectId,
+            d.projectsText,
+            d.branch,
+            d.gtdStatus,
+            d.scope,
+            d.relMdPath,
+            d.filename,
+            d.linkedSessionKey,
+            d.cjkMeta,
+            Math.max(0, Math.floor(d.updatedAtMs)),
+            d.archived ? 1 : 0,
+            d.panelArchived ? 1 : 0,
+            d.metaSig,
+            d.docKey
+          );
+        }
+        db.exec("COMMIT");
+      } catch (err) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+      return;
+    }
+
+    const CHUNK = 40;
+    for (let i = 0; i < docs.length; i += CHUNK) {
+      const slice = docs.slice(i, i + CHUNK);
+      const statements = slice.map(
+        (d) => `UPDATE search_docs SET
+          provider = ${sqlText(d.provider)},
+          acp_provider = ${sqlText(d.acpProvider)},
+          title = ${sqlText(d.title)},
+          native_title = ${sqlText(d.nativeTitle ?? "")},
+          summary = ${sqlText(d.summary)},
+          project_path = ${sqlText(d.projectPath)},
+          project_id = ${sqlText(d.projectId)},
+          projects_text = ${sqlText(d.projectsText)},
+          branch = ${sqlText(d.branch)},
+          gtd_status = ${sqlText(d.gtdStatus)},
+          scope = ${sqlText(d.scope)},
+          rel_md_path = ${sqlText(d.relMdPath)},
+          filename = ${sqlText(d.filename)},
+          linked_session_key = ${sqlText(d.linkedSessionKey)},
+          cjk_meta = ${sqlText(d.cjkMeta)},
+          updated_at_ms = ${Math.max(0, Math.floor(d.updatedAtMs))},
+          archived = ${d.archived ? 1 : 0},
+          panel_archived = ${d.panelArchived ? 1 : 0},
+          meta_sig = ${sqlText(d.metaSig)}
+        WHERE doc_key = ${sqlText(d.docKey)}`
+      );
+      await runSqliteTransaction(indexDbPath, statements);
+    }
+  });
+}
+
+export async function writeSearchIndexSyncMeta(
+  indexDbPath: string,
+  meta: { lastSyncedAtMs: number; lastCatalogMtimeMs: number; mutatedCount: number }
+): Promise<void> {
+  await runSearchWrite(indexDbPath, async (db) => {
+    if (db) {
+      let prevMutations = 0;
+      try {
+        const row = db
+          .prepare("SELECT value FROM search_meta WHERE key = 'mutations_since_optimize'")
+          .get() as { value?: string } | undefined;
+        prevMutations = Number(row?.value) || 0;
+      } catch {
+        prevMutations = 0;
+      }
+      const nextMutations = prevMutations + Math.max(0, Math.floor(meta.mutatedCount));
+      const shouldOptimize =
+        meta.mutatedCount >= FTS_OPTIMIZE_SINGLE_BATCH_THRESHOLD ||
+        nextMutations >= FTS_OPTIMIZE_MUTATION_THRESHOLD;
+
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const upsert = db.prepare("INSERT OR REPLACE INTO search_meta(key, value) VALUES (?, ?)");
+        upsert.run("last_synced_at_ms", String(Math.floor(meta.lastSyncedAtMs)));
+        if (meta.lastCatalogMtimeMs > 0) {
+          upsert.run("last_catalog_mtime_ms", String(Math.floor(meta.lastCatalogMtimeMs)));
+        }
+        if (shouldOptimize) {
+          db.exec(
+            "INSERT INTO search_docs_fts(search_docs_fts) VALUES('optimize'); INSERT INTO search_docs_cjk_fts(search_docs_cjk_fts) VALUES('optimize');"
+          );
+          upsert.run("mutations_since_optimize", "0");
+        } else if (meta.mutatedCount > 0) {
+          upsert.run("mutations_since_optimize", String(nextMutations));
+        }
+        db.exec("COMMIT");
+      } catch (err) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+      if (shouldOptimize) {
+        try {
+          db.exec("PRAGMA incremental_vacuum(200);");
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
+    let prevMutations = 0;
+    try {
+      const rows = await runSqliteReadOnlyJson<{ value?: string }>(
+        indexDbPath,
+        "SELECT value FROM search_meta WHERE key = 'mutations_since_optimize' LIMIT 1;"
+      );
+      prevMutations = Number(rows[0]?.value) || 0;
+    } catch {
+      prevMutations = 0;
+    }
+    const nextMutations = prevMutations + Math.max(0, Math.floor(meta.mutatedCount));
+    const shouldOptimize =
+      meta.mutatedCount >= FTS_OPTIMIZE_SINGLE_BATCH_THRESHOLD ||
+      nextMutations >= FTS_OPTIMIZE_MUTATION_THRESHOLD;
+
+    const statements = [
+      `INSERT OR REPLACE INTO search_meta(key, value) VALUES ('last_synced_at_ms', ${sqlText(String(Math.floor(meta.lastSyncedAtMs)))})`
+    ];
+    if (meta.lastCatalogMtimeMs > 0) {
+      statements.push(
+        `INSERT OR REPLACE INTO search_meta(key, value) VALUES ('last_catalog_mtime_ms', ${sqlText(String(Math.floor(meta.lastCatalogMtimeMs)))})`
+      );
+    }
+    if (shouldOptimize) {
+      statements.push("INSERT INTO search_docs_fts(search_docs_fts) VALUES('optimize')");
+      statements.push("INSERT INTO search_docs_cjk_fts(search_docs_cjk_fts) VALUES('optimize')");
+      statements.push("INSERT OR REPLACE INTO search_meta(key, value) VALUES ('mutations_since_optimize', '0')");
+    } else if (meta.mutatedCount > 0) {
+      statements.push(
+        `INSERT OR REPLACE INTO search_meta(key, value) VALUES ('mutations_since_optimize', ${sqlText(String(nextMutations))})`
+      );
+    }
+    await runSqliteTransaction(indexDbPath, statements);
+    if (shouldOptimize) {
+      try {
+        await runSqlite(indexDbPath, "PRAGMA incremental_vacuum(200);");
+      } catch {
+        // ignore
+      }
     }
   });
 }
