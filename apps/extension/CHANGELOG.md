@@ -10,6 +10,15 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **GPU Webview 终端主屏跨页选中增强**：放大拖拽边缘自动滚动热区并支持按越界距离加速；支持 `Shift+Click` 扩展现有选区；修复 macOS / Chromium 下 `Shift + 鼠标滚轮` 横向转换导致的滚动失效；拖拽滚轮期间实时更新选区终点并按 `restty_scrollbar_total` 动态放开行号钳制；非全屏模式下新增 `Shift+PageUp` / `Shift+PageDown` / `Shift+Home` / `Shift+End` 本地翻页且不清空选区。
+- **全屏 TUI 会话纯文本预览兜底**：Agent Terminal 右键菜单新增「打开会话纯文本预览」（未关联会话或 `preview: false` 的 provider 时保留并置灰），鼠标捕获提示条新增「预览」按钮并在全屏应用（Alternate Screen）下展示对应引导文案；Herdr 终端在缺少 `alma.session` / `argv` 时支持按 `provider + cwd + 标题`（仅精确匹配且跳过已被其他活跃终端占用的会话）回退关联。
+
+#### 修复
+
+- **修复自定义插件 Agent 会话预览与标题同步**：`loadSessionPreview`（及交接、搜索、摘要、重命名、报告等全部调用方）现优先调用插件 `hooks.search.loadTurns` 并支持读取 `catalog.db` 的 `transcript_refs`，不再要求文件名等于 `<sessionId>.jsonl`（修复如 `messages.jsonl` 类插件）；`loadAgy` 改读 `annotations/<id>.pbtxt` 作为原生标题；`loadClaude` 改为 `ai-title` 优先于首条用户消息；插件热重载或修改配置时同步重建 Herdr `runningSessionLookup` 并刷新预览可用性；`querySessionsByExactTitle` 对齐可见性查询条件。
+
 ### [2.52.1]
 
 #### 新增
@@ -1168,6 +1177,15 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **Enhanced primary-screen cross-page selection in GPU Webview terminals**: widened the drag auto-scroll edge zone with distance-based acceleration, added `Shift+Click` selection extension, fixed `Shift+Wheel` horizontal conversion (`deltaX` fallback) on macOS/Chromium, refreshed drag focus immediately on wheel scroll, scaled row bounds to `restty_scrollbar_total`, and added local `Shift+PageUp` / `Shift+PageDown` / `Shift+Home` / `Shift+End` paging outside alternate screen without clearing selections.
+- **Session Preview fallback for full-screen TUIs**: added **Open Session Preview** to the Agent Terminal context menu (kept visible and disabled when unmapped or when the provider sets `capabilities.preview: false`), added a quick **Preview** button and alternate-screen guidance to the mouse-capture hint bar, and added exact-title Herdr fallback matching (`provider + cwd + exact title`, skipping sessions claimed by other live terminals) when `alma.session` / `argv` IDs are absent.
+
+#### Fixed
+
+- **Custom plugin preview loading and native title sync**: `loadSessionPreview` (across preview, handoff, search, summarize, rename, and reports) now invokes `plugin.hooks.search.loadTurns` and supports `transcript_refs` paths from `catalog.db` instead of requiring `<sessionId>.jsonl` filenames (fixing plugins such as `messages.jsonl`-based layouts); `loadAgy` reads `annotations/<id>.pbtxt` for native titles; `loadClaude` prefers `ai-title` over the first user prompt; plugin reloads and config changes rebuild Herdr `runningSessionLookup` and refresh preview availability; and `querySessionsByExactTitle` aligns with catalog visibility filtering.
 
 ### [2.52.1]
 

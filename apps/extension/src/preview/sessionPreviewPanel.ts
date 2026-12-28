@@ -4,6 +4,7 @@ import * as vscode from "vscode";
 import { AcpChatManager } from "../acp/acpChatManager";
 import { panelHomeFromConfig } from "../acp/config";
 import { findAcpRecordByNativeSession, getAcpRecordByIdOrSessionId } from "../acp/store";
+import { loadCatalogSettings } from "../catalog/config";
 import { resolveSessionById } from "../catalog/resolve";
 import { AgentProvider, AgentSession } from "../history";
 import { loadSessionPreview } from "../history/preview";
@@ -409,7 +410,10 @@ async function refreshActivePreview(): Promise<void> {
 
 async function sendPreviewData(webview: vscode.Webview, session: AgentSession): Promise<void> {
   try {
-    const preview = await loadSessionPreview(session, loadRenameHomes());
+    const preview = await loadSessionPreview(session, loadRenameHomes(), {
+      panelHome: panelHomeFromConfig(),
+      dbPath: loadCatalogSettings().dbPath
+    });
     const llmConfigured = activeContext ? await isLlmConfigured(activeContext) : false;
     const llmConfig = activeContext ? await getLlmConfig(activeContext) : undefined;
     const cachedSummary =

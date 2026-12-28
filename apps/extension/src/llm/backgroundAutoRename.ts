@@ -5,6 +5,7 @@ import {
   markSessionAutoRenameDone,
   markSessionAutoRenameFailed
 } from "@agent-resume/core/extension";
+import { panelHomeFromConfig } from "../acp/config";
 import { renameSessionIfUnsetWithCatalog } from "../catalog/rename";
 import type { HcTerminal } from "../herdr/types";
 import { AgentSession } from "../history";
@@ -231,7 +232,10 @@ export class BackgroundAutoRenameController implements vscode.Disposable {
       // Transcript is the real message gate: catalog message_count is NULL for most
       // providers. Checked before claiming so too-short sessions stay eligible as they grow.
       const homes = loadRenameHomes();
-      const preview = await loadSessionPreview(session, homes);
+      const preview = await loadSessionPreview(session, homes, {
+        panelHome: panelHomeFromConfig(),
+        dbPath
+      });
       if (preview.messages.length < BACKGROUND_AUTO_RENAME_MIN_MESSAGES) {
         return false;
       }

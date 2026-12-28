@@ -36,7 +36,10 @@ export async function generatePeriodReport(input: GeneratePeriodReportInput): Pr
     llmConfig,
     formatConfig: input.formatConfig,
     resolveSessionDigest: async (session, _language, maxChars) => {
-      const preview = await loadSessionPreview(session as AgentSession, homes);
+      const preview = await loadSessionPreview(session as AgentSession, homes, {
+        panelHome: input.panelHome,
+        dbPath: input.catalogDbPath
+      });
       if (preview.messages.length === 0) {
         return "";
       }

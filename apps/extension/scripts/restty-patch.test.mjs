@@ -31,3 +31,17 @@ test("patchResttyBundle patches the installed restty bundle into valid ESM", () 
 test("patchResttyBundle fails loudly when an anchor is missing", () => {
   assert.throws(() => patchResttyBundle(""), /expected exactly 1 anchor match, found 0/);
 });
+
+test("patchResttyBundle covers scrollback selection and preview API hooks", () => {
+  const source = fs.readFileSync(bundlePath, "utf8");
+  const patched = patchResttyBundle(source);
+
+  assert.equal(patched.includes("var wo=28,lS=15;"), true);
+  assert.equal(patched.includes("V.shiftKey&&a.active&&a.anchor"), true);
+  assert.equal(patched.includes("B.shiftKey&&B.deltaY===0&&B.deltaX!==0?B.deltaX:B.deltaY"), true);
+  assert.equal(patched.includes("resttyOnAfterWheel(h)"), true);
+  assert.equal(patched.includes("scrollViewportByLines:t.scrollViewportByLines"), true);
+  assert.equal(patched.includes("getScrollMetrics:t.getScrollMetrics"), true);
+  assert.equal(patched.includes("isAltScreen:()=>x.isAltScreen()"), true);
+  assert.equal(patched.includes("resttyTotal+(I||24)"), true);
+});

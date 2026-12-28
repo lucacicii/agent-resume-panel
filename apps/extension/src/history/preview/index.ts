@@ -1,6 +1,8 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { providerRegistry } from "@agent-resume/core/extension";
+import { querySessionTranscriptRefs } from "../../catalog/query";
+import { parseTranscriptRefs } from "../../catalog/transcript/types";
 import { AgentSession } from "../types";
 import { RenameHomes } from "../rename";
 import { previewAcpSession } from "./acp";
@@ -34,26 +36,11 @@ const previewLoaders = new Map<string, PreviewLoader>([
 
 const MAX_EXTERNAL_PREVIEW_BYTES = 8 * 1024 * 1024;
 
-async function previewExternalJsonlSession(
-  session: AgentSession,
-  homes: RenameHomes,
-  syncSubdir?: string
-): Promise<SessionPreviewResult | undefined> {
-  const homeDir =
-    homes.homes[session.provider] || providerRegistry.resolveHome(session.provider);
-  if (!homeDir) {
-    return undefined;
-  }
-  const scanRoot = syncSubdir ? path.join(homeDir, syncSubdir) : homeDir;
-  const files = await listJsonlFiles(scanRoot);
-  const match = files.find((f) => path.basename(f, path.extname(f)) === session.id);
-  if (!match) {
-    return { title: session.title, messages: [], warning: `Transcript file not found for ${session.id}.` };
-  }
-  const st = await fs.stat(match);
+async function readPreviewMessagesFromJsonlFile(filePath: string): Promise<{ messages: PreviewMessage[]; parsedRows: number }> {
+  const st = await fs.stat(filePath);
   let content: string;
   if (st.size > MAX_EXTERNAL_PREVIEW_BYTES) {
-    const handle = await fs.open(match, "r");
+    const handle = await fs.open(filePath, "r");
     try {
       const buf = Buffer.alloc(MAX_EXTERNAL_PREVIEW_BYTES);
       const { bytesRead } = await handle.read(buf, 0, MAX_EXTERNAL_PREVIEW_BYTES, st.size - MAX_EXTERNAL_PREVIEW_BYTES);
@@ -62,7 +49,7 @@ async function previewExternalJsonlSession(
       await handle.close();
     }
   } else {
-    content = await fs.readFile(match, "utf8");
+    content = await fs.readFile(filePath, "utf8");
   }
   const messages: PreviewMessage[] = [];
   let parsedRows = 0;
@@ -102,18 +89,86 @@ async function previewExternalJsonlSession(
       // ignore malformed line
     }
   }
+  return { messages, parsedRows };
+}
+
+async function previewExternalJsonlFiles(
+  title: string,
+  filePaths: readonly string[]
+): Promise<SessionPreviewResult> {
+  const messages: PreviewMessage[] = [];
+  let parsedRows = 0;
+  for (const filePath of filePaths) {
+    try {
+      const part = await readPreviewMessagesFromJsonlFile(filePath);
+      messages.push(...part.messages);
+      parsedRows += part.parsedRows;
+    } catch {
+      // ignore missing/unreadable candidate file
+    }
+  }
   const warning =
     messages.length > 0
       ? undefined
       : parsedRows === 0
         ? "No readable JSONL messages in transcript."
         : "No user/assistant messages recognized in transcript.";
-  return finalizePreviewMessages(session.title, messages, warning);
+  return finalizePreviewMessages(title, messages, warning);
+}
+
+async function previewExternalJsonlSession(
+  session: AgentSession,
+  homes: RenameHomes,
+  syncSubdir?: string
+): Promise<SessionPreviewResult | undefined> {
+  const homeDir =
+    homes.homes[session.provider] || providerRegistry.resolveHome(session.provider);
+  if (!homeDir) {
+    return undefined;
+  }
+  const scanRoot = syncSubdir ? path.join(homeDir, syncSubdir) : homeDir;
+  const files = await listJsonlFiles(scanRoot);
+  const match = files.find((f) => path.basename(f, path.extname(f)) === session.id);
+  if (!match) {
+    return { title: session.title, messages: [], warning: `Transcript file not found for ${session.id}.` };
+  }
+  return previewExternalJsonlFiles(session.title, [match]);
+}
+
+type SearchTurnRefs = {
+  kind?: string;
+  dialect?: string;
+  paths?: string[];
+  dbPath?: string;
+  threadPath?: string;
+};
+
+function toSearchTurnRefs(raw: string | undefined): SearchTurnRefs | undefined {
+  const parsed = parseTranscriptRefs(raw);
+  if (!parsed) {
+    return undefined;
+  }
+  if (parsed.kind === "jsonl") {
+    return { kind: "jsonl", paths: parsed.paths };
+  }
+  if (parsed.kind === "sqlite") {
+    return { kind: "sqlite", dbPath: parsed.dbPath, dialect: parsed.dialect };
+  }
+  if (parsed.kind === "acp") {
+    return { kind: "acp", threadPath: parsed.threadPath };
+  }
+  return { kind: parsed.kind };
+}
+
+export interface LoadSessionPreviewOptions {
+  panelHome?: string;
+  dbPath?: string;
 }
 
 export async function loadSessionPreview(
   session: AgentSession,
-  homes: RenameHomes
+  homes: RenameHomes,
+  options?: LoadSessionPreviewOptions
 ): Promise<SessionPreviewResult> {
   const loader = previewLoaders.get(session.provider);
   if (loader) {
@@ -121,6 +176,49 @@ export async function loadSessionPreview(
   }
   const plugin = providerRegistry.get(session.provider);
   if (plugin?.manifest.capabilities.preview) {
+    const rawRefs = options?.dbPath
+      ? await querySessionTranscriptRefs(options.dbPath, session.provider, session.id).catch(() => undefined)
+      : undefined;
+    const refs = toSearchTurnRefs(rawRefs);
+    const homePath = homes.homes[session.provider] || providerRegistry.resolveHome(session.provider);
+    if (typeof plugin.hooks.search?.loadTurns === "function") {
+      try {
+        const turns = await plugin.hooks.search.loadTurns({
+          sessionId: session.id,
+          panelHome: options?.panelHome ?? "",
+          homePath,
+          refs
+        });
+        if (Array.isArray(turns)) {
+          const messages: PreviewMessage[] = turns
+            .filter(
+              (turn) =>
+                (turn.role === "user" || turn.role === "assistant") &&
+                typeof turn.text === "string" &&
+                turn.text.trim().length > 0
+            )
+            .map((turn) => ({
+              role: turn.role,
+              text: turn.text,
+              timestamp:
+                typeof turn.timestampMs === "number" && Number.isFinite(turn.timestampMs) && turn.timestampMs > 0
+                  ? new Date(turn.timestampMs).toISOString()
+                  : undefined
+            }));
+          if (messages.length > 0) {
+            return finalizePreviewMessages(session.title, messages);
+          }
+        }
+      } catch {
+        // fall through to generic transcript refs / JSONL filename scan
+      }
+    }
+    if (refs?.kind === "jsonl" && refs.paths?.length) {
+      const fromRefs = await previewExternalJsonlFiles(session.title, refs.paths);
+      if (fromRefs.messages.length > 0) {
+        return fromRefs;
+      }
+    }
     const fallback = await previewExternalJsonlSession(session, homes, plugin.manifest.sync?.sessionsSubdir);
     if (fallback) {
       return fallback;

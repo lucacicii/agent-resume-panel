@@ -779,7 +779,7 @@ async function loadClaude(home: string, showSubagents: boolean, snapshot?: Catal
     // Prefer the first transcript cwd (session start workspace). Claude Code rewrites later
     // rows' cwd after Bash `cd`, so last-cwd would mis-file monorepo sessions under subdirs.
     const rows = await readJsonLines<any>(file);
-    let id = path.basename(file, ".jsonl"), title = "", firstCwd = "", updated = 0, branch: string | undefined, model: string | undefined;
+    let id = path.basename(file, ".jsonl"), aiTitle = "", firstUserTitle = "", firstCwd = "", updated = 0, branch: string | undefined, model: string | undefined;
     let isSidechain = false;
     for (const row of rows) {
       id = row.sessionId || id;
@@ -788,9 +788,10 @@ async function loadClaude(home: string, showSubagents: boolean, snapshot?: Catal
       branch = row.gitBranch || branch;
       model = row.version || model;
       updated = Math.max(updated, Date.parse(row.timestamp || "") || 0);
-      if (!title && row.type === "ai-title") title = row.aiTitle || "";
-      if (!title && row.type === "user") title = contentText(row.message?.content);
+      if (row.type === "ai-title" && typeof row.aiTitle === "string" && row.aiTitle.trim()) aiTitle = row.aiTitle;
+      if (!firstUserTitle && row.type === "user") firstUserTitle = contentText(row.message?.content);
     }
+    const title = aiTitle || firstUserTitle;
     const normalizedPath = file.replace(/\\/g, "/");
     const isSubagent = normalizedPath.includes("/subagents/") || path.basename(file).startsWith("agent-") || isSidechain;
     if (!showSubagents && isSubagent) {
@@ -805,12 +806,44 @@ async function loadClaude(home: string, showSubagents: boolean, snapshot?: Catal
   return { provider: "claude", sessions: [...byId.values()].sort(byUpdated), excludedSubagentIds };
 }
 
+function parseAgyAnnotationTitle(raw: string): string | undefined {
+  const match = /(?:^|\s)title:\s*("(?:\\.|[^"\\])*")/.exec(raw);
+  if (!match) {
+    return undefined;
+  }
+  try {
+    return clean(JSON.parse(match[1]) as string) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function loadAgy(home: string): Promise<LoadedSession[]> {
   const byId = new Map<string, LoadedSession>();
   for (const root of candidateAgyRoots(home)) {
     const historyPath = path.join(root, "history.jsonl");
     for (const row of await readJsonLinesSafe<any>(historyPath)) if (row.conversationId) mergeLatest(byId, session("agy", row.conversationId, clean(row.display) || row.conversationId, row.workspace || os.homedir(), Number(row.timestamp || 0), { source: "history", transcriptKind: "jsonl", transcriptRefs: JSON.stringify({ kind: "jsonl", paths: [historyPath] }) }));
     try { const last = JSON.parse(await readTextFile(path.join(root, "cache", "last_conversations.json"))) as Record<string,string>; for (const [cwd,id] of Object.entries(last)) if (id && !byId.has(id)) byId.set(id, session("agy", id, path.basename(cwd) || id, cwd, await newestMtime([path.join(root,"conversations",`${id}.db`),path.join(root,"conversations",`${id}.pb`)]), { source: "last_conversations", transcriptKind: "unavailable", transcriptRefs: JSON.stringify({ kind: "unavailable", reason: "Antigravity metadata only" }) })); } catch { /* optional cache */ }
+    const annotationsDir = path.join(root, "annotations");
+    let annotationIds = new Set<string>();
+    try {
+      const entries = await fs.readdir(annotationsDir);
+      annotationIds = new Set(entries.filter((name) => name.endsWith(".pbtxt")).map((name) => name.slice(0, -6)));
+    } catch {
+      // optional annotations directory
+    }
+    const annotatedIds = [...byId.keys()].filter((id) => annotationIds.has(id));
+    await mapWithConcurrency(annotatedIds, FILE_IO_CONCURRENCY, async (id) => {
+      try {
+        const title = parseAgyAnnotationTitle(await readTextFile(path.join(annotationsDir, `${id}.pbtxt`)));
+        const existing = byId.get(id);
+        if (title && existing) {
+          existing.title = title;
+        }
+      } catch {
+        // ignore unreadable annotation file
+      }
+    });
   }
   return [...byId.values()].sort(byUpdated);
 }

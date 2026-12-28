@@ -113,11 +113,17 @@ test("syncs ten providers, preserves local enhancements, and isolates provider f
   sqlite(codexDb, "CREATE TABLE threads(id TEXT,title TEXT,cwd TEXT,updated_at_ms INTEGER,updated_at INTEGER,model TEXT,git_branch TEXT,archived INTEGER,source TEXT,preview TEXT,first_user_message TEXT); INSERT INTO threads VALUES('codex-1','Codex native','/tmp/codex',1000,NULL,'gpt','main',0,NULL,NULL,NULL);");
   await jsonl(path.join(homes.codexHome, "sessions", "rollout-codex-1.jsonl"), [{ type: "message" }]);
   await jsonl(path.join(homes.claudeHome, "projects", "-tmp-claude", "claude-1.jsonl"), [
-    { type: "user", sessionId: "claude-1", cwd: "/tmp/claude", timestamp: "2026-01-01T00:00:02Z", message: { content: "Claude title" } }
+    { type: "user", sessionId: "claude-1", cwd: "/tmp/claude", timestamp: "2026-01-01T00:00:02Z", message: { content: "/new" } },
+    { type: "ai-title", sessionId: "claude-1", aiTitle: "Claude AI title", timestamp: "2026-01-01T00:00:03Z" }
   ]);
   await jsonl(path.join(homes.antigravityHome, "history.jsonl"), [
-    { conversationId: "agy-1", display: "Agy title", workspace: "/tmp/agy", timestamp: 3000 }
+    { conversationId: "agy-1", display: "/settings", workspace: "/tmp/agy", timestamp: 3000 }
   ]);
+  await mkdir(path.join(homes.antigravityHome, "annotations"), { recursive: true });
+  await writeFile(
+    path.join(homes.antigravityHome, "annotations", "agy-1.pbtxt"),
+    'title:"Agy title"  last_user_view_time:{seconds:1798443038 nanos:0}\n'
+  );
   const grokDir = path.join(homes.grokHome, "sessions", "group", "grok-1");
   await mkdir(grokDir, { recursive: true });
   await writeFile(path.join(grokDir, "summary.json"), JSON.stringify({ info: { id: "grok-1", cwd: "/tmp/grok" }, generated_title: "Grok title", updated_at: "2026-01-01T00:00:04Z", num_chat_messages: 2 }));
@@ -188,6 +194,12 @@ test("syncs ten providers, preserves local enhancements, and isolates provider f
   const cursor = first.sessions.find((item) => item.provider === "cursor");
   assert.equal(cursor?.title, "Cursor CLI title");
   assert.equal(cursor?.projectPath, "/tmp/cursor");
+  const agy = first.sessions.find((item) => item.provider === "agy");
+  assert.equal(agy?.title, "Agy title");
+  assert.equal(agy?.projectPath, "/tmp/agy");
+  const claude = first.sessions.find((item) => item.provider === "claude");
+  assert.equal(claude?.title, "Claude AI title");
+  assert.equal(claude?.projectPath, "/tmp/claude");
   const prime = first.sessions.find((item) => item.provider === "prime");
   assert.equal(prime?.title, "Prime title");
   assert.equal(prime?.projectPath, "/tmp/prime");

@@ -78,6 +78,10 @@ export function cleanTerminalTitle(title: string): string {
   return cleaned.replace(/\s+/g, " ").trim();
 }
 
+export function herdrTerminalTitle(term: Pick<HcTerminal, "title" | "status">): string {
+  return cleanTerminalTitle(term.title) || cleanTerminalTitle(term.status?.title ?? "");
+}
+
 export function detectTerminalProvider(term: HcTerminal): AgentProvider | undefined {
   const sessionLabel = term.labels?.["alma.session"];
   if (sessionLabel) {
@@ -197,7 +201,7 @@ function buildMatchFromTerminal(
 }
 
 export function matchSessionToHerdr(
-  session: Pick<AgentSession, "provider" | "id" | "title" | "projectPath" | "nativeProjectPath">,
+  session: Pick<AgentSession, "provider" | "id" | "title" | "nativeTitle" | "projectPath" | "nativeProjectPath">,
   terminals: HcTerminal[],
   spaceNames: Map<string, string>,
   recordedMap: Map<string, HerdrRecordedSession>,
@@ -257,9 +261,11 @@ export function matchSessionToHerdr(
       .map((p) => normalizeDirPath(p))
       .filter(Boolean)
   );
-  const normalizedTitle = session.title.trim().toLowerCase();
+  const candidateTitles = [session.nativeTitle, session.title]
+    .map((value) => (value ?? "").trim().toLowerCase())
+    .filter((value) => value.length >= 8);
 
-  if (targetDirs.size > 0 && normalizedTitle.length >= 8) {
+  if (targetDirs.size > 0 && candidateTitles.length > 0) {
     for (const term of ordered) {
       if (term.labels?.["alma.session.unlinked"]) {
         continue;
@@ -281,10 +287,10 @@ export function matchSessionToHerdr(
         continue;
       }
 
-      const termTitle = cleanTerminalTitle(term.title).toLowerCase();
+      const termTitle = herdrTerminalTitle(term).toLowerCase();
       if (
         termTitle.length >= 8 &&
-        (termTitle.includes(normalizedTitle) || normalizedTitle.includes(termTitle))
+        candidateTitles.some((title) => termTitle.includes(title) || title.includes(termTitle))
       ) {
         return buildMatchFromTerminal(term, spaceNames);
       }

@@ -3,6 +3,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import type { SearchDocType } from "@agent-resume/core/extension";
 import { AcpChatManager } from "../acp/acpChatManager";
+import { panelHomeFromConfig } from "../acp/config";
 import { findAcpRecordByNativeSession, getAcpRecord } from "../acp/store";
 import {
   archiveSessionsInCatalog,
@@ -380,7 +381,10 @@ async function handlePreviewMessage(
     const preview =
       provider === "chat"
         ? await loadAcpChatPreview(id, session.title)
-        : await loadSessionPreview(session, loadRenameHomes());
+        : await loadSessionPreview(session, loadRenameHomes(), {
+            panelHome: panelHomeFromConfig(),
+            dbPath: loadCatalogSettings().dbPath
+          });
     const llmConfigured = await isLlmConfigured(context);
     const llmConfig = await getLlmConfig(context);
     const cachedSummary = llmConfig

@@ -329,7 +329,12 @@ body {
   white-space: nowrap;
 }
 
-.terminal-context-menu-item:hover {
+.terminal-context-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.terminal-context-menu-item:not(:disabled):hover {
   background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.25)));
   color: var(--vscode-menu-selectionForeground, inherit);
 }
@@ -339,7 +344,7 @@ body {
   font-size: 11px;
 }
 
-.terminal-context-menu-item:hover .terminal-context-menu-shortcut {
+.terminal-context-menu-item:not(:disabled):hover .terminal-context-menu-shortcut {
   color: inherit;
   opacity: 0.8;
 }
@@ -384,6 +389,27 @@ body {
 
 .terminal-mouse-hint-text {
   flex: 1 1 auto;
+}
+
+.terminal-mouse-hint-action {
+  flex: 0 0 auto;
+  appearance: none;
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: 4px;
+  background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.22));
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground, #cccccc));
+  padding: 1px 7px;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.terminal-mouse-hint-action:hover {
+  background: var(--vscode-button-secondaryHoverBackground, rgba(128, 128, 128, 0.36));
+}
+
+.terminal-mouse-hint-action[hidden] {
+  display: none;
 }
 
 .terminal-mouse-hint-close {

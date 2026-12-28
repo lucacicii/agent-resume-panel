@@ -90,12 +90,17 @@ export class HerdrSessionTracker implements vscode.Disposable {
   constructor(
     private readonly context: vscode.ExtensionContext,
     socketPath = "",
-    private readonly running: RunningSessionLookup = createRunningSessionLookup({}),
+    private running: RunningSessionLookup = createRunningSessionLookup({}),
     autoStartDaemon = true
   ) {
     this.client = new HcClient(socketPath);
     this.autoStartDaemon = autoStartDaemon;
     this.loadRecordedSessions();
+  }
+
+  setRunningSessionLookup(running: RunningSessionLookup): void {
+    this.running = running;
+    this.resolveCache.clear();
   }
 
   private loadRecordedSessions(): void {

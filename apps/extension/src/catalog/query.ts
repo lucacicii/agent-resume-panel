@@ -735,6 +735,51 @@ export async function querySessionById(
   return row ? toAgentSession(row) : undefined;
 }
 
+export async function querySessionsByExactTitle(
+  dbPath: string,
+  provider: AgentSession["provider"],
+  title: string
+): Promise<AgentSession[]> {
+  const trimmed = title.trim();
+  if (!trimmed) {
+    return [];
+  }
+  const escapedProvider = escapeSql(provider);
+  const escapedTitle = escapeSql(trimmed);
+  const rows = await runSqliteJson<CatalogSessionRow>(
+    dbPath,
+    `SELECT s.provider, s.agent_session_id, s.title, s.project_path, s.updated_at_ms, s.archived,
+      s.message_count, s.model, s.branch, s.source, s.acp_provider, s.user_title, s.hidden, s.panel_archived_at_ms, s.last_synced_at_ms,
+      s.session_summary, s.session_summary_language, s.session_summary_at_ms, s.project_id, s.native_project_path
+     FROM sessions s
+     LEFT JOIN projects p ON p.project_id = s.project_id
+     WHERE s.provider = '${escapedProvider}'
+       AND s.hidden = 0
+       AND COALESCE(p.hidden, 0) = 0
+       AND (lower(trim(s.title)) = lower(trim('${escapedTitle}'))
+         OR lower(trim(COALESCE(s.user_title, ''))) = lower(trim('${escapedTitle}')))
+     ORDER BY s.updated_at_ms DESC
+     LIMIT 20;`
+  );
+  return rows.map((row) => toAgentSession(row));
+}
+
+export async function querySessionTranscriptRefs(
+  dbPath: string,
+  provider: AgentSession["provider"],
+  id: string
+): Promise<string | undefined> {
+  const rows = await runSqliteJson<{ transcript_refs?: string | null }>(
+    dbPath,
+    `SELECT transcript_refs
+     FROM sessions
+     WHERE provider = '${escapeSql(provider)}' AND agent_session_id = '${escapeSql(id)}'
+     LIMIT 1;`
+  );
+  const raw = rows[0]?.transcript_refs;
+  return typeof raw === "string" && raw.trim() ? raw : undefined;
+}
+
 function buildArchiveScopeClause(
   sessionAlias: string,
   projectAlias: string,

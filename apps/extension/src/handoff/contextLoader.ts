@@ -1,3 +1,5 @@
+import { panelHomeFromConfig } from "../acp/config";
+import { loadCatalogSettings } from "../catalog/config";
 import { AgentSession } from "../history";
 import { t } from "../i18n";
 import { loadSessionPreview } from "../history/preview";
@@ -5,7 +7,10 @@ import { loadRenameHomes } from "../history/rename/homes";
 import { HandoffSessionContext } from "./types";
 
 export async function loadCliHandoffContext(session: AgentSession): Promise<HandoffSessionContext> {
-  const preview = await loadSessionPreview(session, loadRenameHomes());
+  const preview = await loadSessionPreview(session, loadRenameHomes(), {
+    panelHome: panelHomeFromConfig(),
+    dbPath: loadCatalogSettings().dbPath
+  });
 
   if (!preview.messages.length) {
     throw new Error(t("error.handoffEmptySession"));

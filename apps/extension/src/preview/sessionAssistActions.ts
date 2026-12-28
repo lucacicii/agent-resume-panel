@@ -1,4 +1,6 @@
 import * as vscode from "vscode";
+import { panelHomeFromConfig } from "../acp/config";
+import { loadCatalogSettings } from "../catalog/config";
 import { AgentSession } from "../history";
 import { loadSessionPreview } from "../history/preview";
 import {
@@ -46,7 +48,10 @@ export async function runSummarize(
   webview?.postMessage({ type: "summaryLoading" });
 
   try {
-    const preview = await loadSessionPreview(session, loadRenameHomes());
+    const preview = await loadSessionPreview(session, loadRenameHomes(), {
+      panelHome: panelHomeFromConfig(),
+      dbPath: loadCatalogSettings().dbPath
+    });
     const llmConfig = await getLlmConfig(context);
     const summary = await summarizeSession(context, preview.messages);
     if (llmConfig) {
@@ -80,7 +85,10 @@ export async function runAutoRename(
   options?.webview?.postMessage({ type: "autoRenameLoading" });
 
   try {
-    const preview = await loadSessionPreview(session, loadRenameHomes());
+    const preview = await loadSessionPreview(session, loadRenameHomes(), {
+      panelHome: panelHomeFromConfig(),
+      dbPath: loadCatalogSettings().dbPath
+    });
     const newTitle = await suggestSessionTitle(context, session, preview.messages);
 
     if (!newTitle) {

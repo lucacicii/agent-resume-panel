@@ -19,6 +19,7 @@ import {
   archiveSessionsInCatalog,
   loadCatalogSettings,
   queryRecentSessionsPage,
+  querySessionsByExactTitle,
   querySessionsByKeys,
   queryVisibleSessionCount,
   renameSessionWithCatalog,
@@ -56,6 +57,11 @@ import {
   TERMINAL_PANEL_VIEW_ID,
   terminalPanelViewProvider
 } from "./terminal/terminalPanelView";
+import {
+  extractHerdrTitleLookupKey,
+  resolveHerdrTerminalSessionRef,
+  type TerminalSessionRef
+} from "./terminal/terminalSessionRef";
 import { resumeTerminalSetting } from "./terminal/terminalLocation";
 import { HerdrSessionTracker } from "./herdr/herdrSessionTracker";
 import {
@@ -578,23 +584,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
   tree.setFavoriteProjects(initialFavorites);
   tree.setSectionOrder(loadSectionOrder(context));
   tree.setProjectSessionSortMode((projectPath) => getProjectSessionSortMode(context, projectPath));
-  const initialConfig = vscode.workspace.getConfiguration("agentResume");
-  const initialPluginSettings = resolvePluginSettings(providerRegistry, (key) => initialConfig.get(key));
-  tree.setNestProjectsByDirectory(initialConfig.get<boolean>("nestProjectsByDirectory", true));
-  const runningSessionHomes: Record<string, string> = {};
-  const runningSessionSubdirs: Record<string, string> = {};
-  for (const plugin of providerRegistry.all()) {
-    const subdir = plugin.manifest.runningSessionSubdir;
-    const home = subdir ? initialPluginSettings.homes[plugin.manifest.id] : undefined;
-    if (subdir && home) {
-      runningSessionHomes[plugin.manifest.id] = home;
-      runningSessionSubdirs[plugin.manifest.id] = subdir;
+  const buildRunningSessionLookup = (config: vscode.WorkspaceConfiguration) => {
+    const pluginSettings = resolvePluginSettings(providerRegistry, (key) => config.get(key));
+    const runningSessionHomes: Record<string, string> = {};
+    const runningSessionSubdirs: Record<string, string> = {};
+    for (const plugin of providerRegistry.all()) {
+      const subdir = plugin.manifest.runningSessionSubdir;
+      const home = subdir ? pluginSettings.homes[plugin.manifest.id] : undefined;
+      if (subdir && home) {
+        runningSessionHomes[plugin.manifest.id] = home;
+        runningSessionSubdirs[plugin.manifest.id] = subdir;
+      }
     }
-  }
+    return createRunningSessionLookup(runningSessionHomes, undefined, runningSessionSubdirs);
+  };
+  const initialConfig = vscode.workspace.getConfiguration("agentResume");
+  tree.setNestProjectsByDirectory(initialConfig.get<boolean>("nestProjectsByDirectory", true));
   const herdrTracker = new HerdrSessionTracker(
     context,
     initialConfig.get<string>("herdrSocketPath", ""),
-    createRunningSessionLookup(runningSessionHomes, undefined, runningSessionSubdirs),
+    buildRunningSessionLookup(initialConfig),
     initialConfig.get<boolean>("herdrAutoStartDaemon", true)
   );
   setHerdrSessionTracker(herdrTracker);
@@ -675,6 +684,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
   syncPluginNewSessionCommands();
   pluginHost.setReloadHandler(() => {
     syncPluginNewSessionCommands();
+    herdrTracker.setRunningSessionLookup(
+      buildRunningSessionLookup(vscode.workspace.getConfiguration("agentResume"))
+    );
+    terminalPanelViewProvider.refreshPreviewAvailability();
+    editorWebviewTerminalHost.refreshPreviewAvailability();
     void syncPanelPluginSettings().catch(() => undefined);
     void refreshSettingsPanel();
     tree.refresh();
@@ -683,6 +697,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
   });
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
     if (event.affectsConfiguration("agentResume")) {
+      herdrTracker.setRunningSessionLookup(
+        buildRunningSessionLookup(vscode.workspace.getConfiguration("agentResume"))
+      );
+      terminalPanelViewProvider.refreshPreviewAvailability();
+      editorWebviewTerminalHost.refreshPreviewAvailability();
       void syncPanelPluginSettings().catch(() => undefined);
     }
   }));
@@ -750,6 +769,38 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
     ]);
   };
 
+  const openTerminalSessionPreview = async (ref: TerminalSessionRef): Promise<void> => {
+    const session = await resolveSessionById(tree, ref.provider, ref.id);
+    if (!session) {
+      void vscode.window.showInformationMessage(t("notification.terminalNoPreviewSession"));
+      return;
+    }
+    await openSessionPreviewPanel(session, tree, refreshAfterPreviewChange, context, acpChatManager);
+  };
+  const resolveHerdrPreviewFallback = async (
+    term: Parameters<typeof extractHerdrTitleLookupKey>[0],
+    claimedSessionKeys: ReadonlySet<string>
+  ): Promise<TerminalSessionRef | undefined> => {
+    const lookup = extractHerdrTitleLookupKey(term);
+    if (!lookup) {
+      return undefined;
+    }
+    const candidates = await querySessionsByExactTitle(
+      loadCatalogSettings().dbPath,
+      lookup.provider,
+      lookup.title
+    );
+    return resolveHerdrTerminalSessionRef(term, undefined, candidates, claimedSessionKeys);
+  };
+  terminalPanelViewProvider.setSessionPreviewHandler(
+    openTerminalSessionPreview,
+    resolveHerdrPreviewFallback
+  );
+  editorWebviewTerminalHost.setSessionPreviewHandler(
+    openTerminalSessionPreview,
+    resolveHerdrPreviewFallback
+  );
+
   const refreshAfterSearchChange = async () => {
     await Promise.all([
       refresh(tree, false),
@@ -771,6 +822,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
     }),
     tree.onDidChangeTreeData(() => {
       sessionStatusService.invalidateCaches();
+      terminalPanelViewProvider.refreshPreviewAvailability();
+      editorWebviewTerminalHost.refreshPreviewAvailability();
       sidebarProvider.markTabsDirty(["sessions"]);
       sidebarProvider.scheduleRefresh();
     }),
@@ -804,6 +857,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
       }
     },
     { dispose: () => setHerdrSessionTracker(undefined) },
+    {
+      dispose: () => {
+        terminalPanelViewProvider.setSessionPreviewHandler(undefined);
+        editorWebviewTerminalHost.setSessionPreviewHandler(undefined);
+      }
+    },
     { dispose: () => disposeBuiltInHerdrTerminals() },
     { dispose: () => acpChatManager.dispose() },
     vscode.window.registerWebviewPanelSerializer("agentResume.settings", {

@@ -143,6 +143,26 @@ test("matchSessionToHerdr falls back to cwd + provider + title and then recorded
   );
   assert.equal(recMatch?.kind, "recorded");
   assert.equal(recMatch?.spaceName, "web-consignor");
+
+  const statusTitleTerm = makeTerminal({
+    address: "t92",
+    cwd: "/tmp/my-app",
+    title: "",
+    status: { state: "working", app: "antigravity", title: "Plan WebGPU WebView cross-page text selection" }
+  });
+  const statusTitleMatch = matchSessionToHerdr(
+    {
+      provider: "agy",
+      id: "sess-agy",
+      title: "Plan WebGPU WebView cross-page text selection",
+      projectPath: "/tmp/my-app"
+    },
+    [statusTitleTerm],
+    spaceNames,
+    recorded
+  );
+  assert.equal(statusTitleMatch?.kind, "live");
+  assert.equal(statusTitleMatch?.address, "t92");
 });
 
 test("a stale label loses to the session the terminal actually runs", () => {

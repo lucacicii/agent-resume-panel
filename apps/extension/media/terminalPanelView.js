@@ -58,6 +58,8 @@ const acpDraftStore = {
 let contextMenuEl = null;
 let menuReturnFocus = null;
 let mouseHintEl = null;
+let mouseHintTextEl = null;
+let mouseHintActionEl = null;
 let mouseHintDismissed = false;
 
 function effectiveFontSize() {
@@ -657,6 +659,9 @@ function ensureTab(tab, activate, deferRender = false) {
   }
   const existing = tabs.get(tab.tabId);
   if (existing) {
+    if (typeof tab.canPreview === "boolean") {
+      existing.canPreview = tab.canPreview;
+    }
     if (applyTabProject(existing, tab) && !deferRender) {
       renderTabGroups();
     }
@@ -693,6 +698,7 @@ function ensureTab(tab, activate, deferRender = false) {
     projectKey: "",
     projectLabel: "",
     projectPath: "",
+    canPreview: Boolean(tab.canPreview),
     mountSeq: 0,
     disposed: false
   };
@@ -876,7 +882,7 @@ function createContextMenu() {
   menu.setAttribute("role", "menu");
   menu.addEventListener("contextmenu", (event) => event.preventDefault());
   menu.addEventListener("keydown", (event) => {
-    const items = Array.from(menu.querySelectorAll(".terminal-context-menu-item"));
+    const items = Array.from(menu.querySelectorAll(".terminal-context-menu-item:not(:disabled)"));
     if (!items.length) {
       return;
     }
@@ -912,6 +918,10 @@ function appendContextMenuItem(menu, entry) {
   item.className = "terminal-context-menu-item";
   item.setAttribute("role", "menuitem");
   item.title = entry.title || entry.label;
+  if (entry.disabled) {
+    item.disabled = true;
+    item.setAttribute("aria-disabled", "true");
+  }
   const labelEl = document.createElement("span");
   labelEl.className = "terminal-context-menu-label";
   labelEl.textContent = entry.label;
@@ -922,10 +932,12 @@ function appendContextMenuItem(menu, entry) {
     shortcutEl.textContent = entry.shortcut;
     item.append(shortcutEl);
   }
-  item.addEventListener("click", () => {
-    closeContextMenu();
-    entry.action();
-  });
+  if (!entry.disabled) {
+    item.addEventListener("click", () => {
+      closeContextMenu();
+      entry.action();
+    });
+  }
   menu.append(item);
 }
 
@@ -942,7 +954,7 @@ function positionContextMenu(menu, clientX, clientY, minY) {
     document.activeElement instanceof HTMLElement && document.activeElement !== document.body
       ? document.activeElement
       : null;
-  menu.querySelector(".terminal-context-menu-item")?.focus?.();
+  menu.querySelector(".terminal-context-menu-item:not(:disabled)")?.focus?.();
 }
 
 function openActionMenu(clientX, clientY, entries) {
@@ -968,8 +980,14 @@ function openContextMenu(clientX, clientY, record) {
   closeContextMenu();
 
   const menu = createContextMenu();
-  const addItem = (label, shortcut, action) => {
-    appendContextMenuItem(menu, { label, shortcut, action });
+  const addItem = (label, shortcut, action, options) => {
+    appendContextMenuItem(menu, {
+      label,
+      shortcut,
+      action,
+      disabled: options?.disabled,
+      title: options?.title
+    });
   };
 
   const addSeparator = () => {
@@ -991,18 +1009,38 @@ function openContextMenu(clientX, clientY, record) {
   addItem(uiText.find || "Find", primaryShortcut("F"), () => {
     instance.openSearch?.({ selectAll: true });
   });
+  addItem(
+    uiText.openSessionPreview || "Open Session Preview",
+    "",
+    () => {
+      vscode.postMessage({ type: "openSessionPreview", tabId: record.tabId });
+    },
+    record.canPreview
+      ? undefined
+      : {
+          disabled: true,
+          title: uiText.openSessionPreviewDisabled || "No matching session record for this terminal"
+        }
+  );
 
   let mouseActive = false;
+  let altScreen = false;
   try {
     mouseActive = Boolean(instance.getMouseStatus?.()?.active);
+    altScreen = Boolean(instance.getActivePane?.()?.runtime?.interaction?.isAltScreen?.());
   } catch {
     mouseActive = false;
+    altScreen = false;
   }
   if (mouseActive) {
     addSeparator();
     const hint = document.createElement("div");
     hint.className = "terminal-context-menu-hint";
-    hint.textContent = uiText.mouseMenuHint || "Hold Shift while dragging to select text";
+    hint.textContent =
+      altScreen && record.canPreview
+        ? uiText.mouseAltScreenHint ||
+          "Full-screen app active — hold Shift to select the current page, or open Session Preview to copy across pages."
+        : uiText.mouseMenuHint || "Hold Shift while dragging to select text";
     menu.append(hint);
   }
 
@@ -1012,11 +1050,14 @@ function openContextMenu(clientX, clientY, record) {
 function updateMouseHint() {
   const active = activeTabId ? tabs.get(activeTabId) : null;
   let mouseActive = false;
+  let altScreen = false;
   if (active?.restty) {
     try {
       mouseActive = Boolean(active.restty.getMouseStatus?.()?.active);
+      altScreen = Boolean(active.restty.getActivePane?.()?.runtime?.interaction?.isAltScreen?.());
     } catch {
       mouseActive = false;
+      altScreen = false;
     }
   }
   if (mouseHintDismissed || !mouseActive) {
@@ -1030,8 +1071,17 @@ function updateMouseHint() {
     hint.className = "terminal-mouse-hint";
     const text = document.createElement("span");
     text.className = "terminal-mouse-hint-text";
-    text.textContent =
-      uiText.mouseHint || "Terminal is capturing mouse input. Hold Shift while dragging to select text.";
+    const action = document.createElement("button");
+    action.type = "button";
+    action.className = "terminal-mouse-hint-action";
+    action.textContent = uiText.previewHintButton || "Preview";
+    action.title = uiText.openSessionPreview || "Open Session Preview";
+    action.addEventListener("click", () => {
+      const rec = activeTabId ? tabs.get(activeTabId) : null;
+      if (rec?.canPreview) {
+        vscode.postMessage({ type: "openSessionPreview", tabId: rec.tabId });
+      }
+    });
     const close = document.createElement("button");
     close.type = "button";
     close.className = "terminal-mouse-hint-close";
@@ -1044,9 +1094,22 @@ function updateMouseHint() {
       const rec = activeTabId ? tabs.get(activeTabId) : null;
       rec?.restty?.focus?.();
     });
-    hint.append(text, close);
+    hint.append(text, action, close);
     mouseHintEl = hint;
+    mouseHintTextEl = text;
+    mouseHintActionEl = action;
     stageEl.append(hint);
+  }
+  if (mouseHintTextEl) {
+    mouseHintTextEl.textContent =
+      altScreen && active?.canPreview
+        ? uiText.mouseAltScreenHint ||
+          "Full-screen app active: use Session Preview to select and copy across pages."
+        : uiText.mouseHint ||
+          "Terminal is capturing mouse input. Hold Shift while dragging to select text.";
+  }
+  if (mouseHintActionEl) {
+    mouseHintActionEl.hidden = !active?.canPreview;
   }
   if (mouseHintEl) {
     mouseHintEl.hidden = false;
@@ -1094,6 +1157,16 @@ window.addEventListener("message", (event) => {
       const rec = typeof msg.tabId === "string" ? tabs.get(msg.tabId) : null;
       if (rec && applyTabProject(rec, msg)) {
         renderTabGroups();
+      }
+      break;
+    }
+    case "updateTabPreview": {
+      const rec = typeof msg.tabId === "string" ? tabs.get(msg.tabId) : null;
+      if (rec && typeof msg.canPreview === "boolean") {
+        rec.canPreview = msg.canPreview;
+        if (rec.tabId === activeTabId) {
+          updateMouseHint();
+        }
       }
       break;
     }
@@ -1207,6 +1280,44 @@ window.addEventListener("focus", () => {
 window.addEventListener(
   "keydown",
   (event) => {
+    const active = activeTabId ? tabs.get(activeTabId) : null;
+    if (
+      active?.restty &&
+      event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !isEditableNonTerminalTarget(event.target) &&
+      (event.key === "PageUp" ||
+        event.key === "PageDown" ||
+        event.key === "Home" ||
+        event.key === "End")
+    ) {
+      const interaction = active.restty.getActivePane?.()?.runtime?.interaction;
+      if (interaction?.scrollViewportByLines && !interaction.isAltScreen?.()) {
+        event.preventDefault();
+        event.stopPropagation();
+        const metrics = interaction.getScrollMetrics?.();
+        const pageLines = Math.max(1, (metrics?.len || 24) - 1);
+        if (event.key === "PageUp") {
+          interaction.scrollViewportByLines(-pageLines);
+        } else if (event.key === "PageDown") {
+          interaction.scrollViewportByLines(pageLines);
+        } else if (event.key === "Home") {
+          const offset = metrics?.offset || 0;
+          if (offset > 0) {
+            interaction.scrollViewportByLines(-offset);
+          }
+        } else if (metrics) {
+          const delta = Math.max(0, (metrics.total || 0) - (metrics.len || 0) - (metrics.offset || 0));
+          if (delta > 0) {
+            interaction.scrollViewportByLines(delta);
+          }
+        }
+        return;
+      }
+    }
+
     const mod = isMacPlatform ? event.metaKey : event.ctrlKey;
     if (!mod || event.altKey) {
       return;
@@ -1228,7 +1339,6 @@ window.addEventListener(
       return;
     }
 
-    const active = activeTabId ? tabs.get(activeTabId) : null;
     if (!active?.restty) {
       return;
     }

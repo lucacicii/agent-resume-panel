@@ -37,6 +37,14 @@ import {
 import { type LocalPtyProcess, spawnLocalPty } from "./localPty";
 import { resolveTerminalProjectGroup } from "./terminalProjectGroup";
 import {
+  collectClaimedHerdrSessionKeys,
+  extractHerdrTitleLookupKey,
+  parseLocalTerminalSessionRef,
+  resolveHerdrTerminalSessionRef,
+  type TerminalSessionRef
+} from "./terminalSessionRef";
+import type { HcTerminal } from "../herdr/types";
+import {
   onDidChangeWebviewTerminalConfig,
   readWebviewTerminalConfig,
   type WebviewTerminalConfig
@@ -147,6 +155,7 @@ interface BasePanelSession {
   projectSourcePath: string;
   projectLoaded: boolean;
   projectSeq: number;
+  canPreview: boolean;
   batcher?: OutputBatcher;
   kittyState?: KittyMediaRewriteState;
   bracketedPaste: BracketedPasteTracker;
@@ -164,6 +173,9 @@ interface HerdrPanelSession extends BasePanelSession {
   waitingForDaemon: boolean;
   seenLive: boolean;
   verifyingExit: boolean;
+  previewRef?: TerminalSessionRef;
+  previewLookupKey?: string;
+  previewSeq: number;
 }
 
 interface LocalPanelSession extends BasePanelSession {
@@ -357,8 +369,12 @@ function buildMultiTabWebviewHtml(
       copy: t("webview.terminalPanel.copy"),
       paste: t("webview.terminalPanel.paste"),
       mouseHint: t("webview.terminalPanel.mouseHint"),
+      mouseAltScreenHint: t("webview.terminalPanel.mouseAltScreenHint"),
       mouseMenuHint: t("webview.terminalPanel.mouseMenuHint"),
       mouseHintDismiss: t("webview.terminalPanel.mouseHintDismiss"),
+      openSessionPreview: t("webview.terminalPanel.openSessionPreview"),
+      openSessionPreviewDisabled: t("webview.terminalPanel.openSessionPreviewDisabled"),
+      previewHintButton: t("webview.terminalPanel.previewHintButton"),
       ungrouped: t("webview.terminalPanel.ungrouped"),
       openProject: t("menu.project.openProject"),
       openInProject: t("webview.terminalPanel.openInProject")
@@ -419,6 +435,12 @@ export function agentTerminalNewSessionAction(): AgentTerminalNewSessionAction {
   return value === "terminal" ? "terminal" : "defaultAgent";
 }
 
+type SessionPreviewHandler = (ref: TerminalSessionRef) => void | Promise<void>;
+type SessionFallbackResolver = (
+  term: HcTerminal,
+  claimedSessionKeys: ReadonlySet<string>
+) => Promise<TerminalSessionRef | undefined>;
+
 class MultiTabWebviewTerminalHost {
   readonly sessions = new Map<string, PanelSession>();
   activeTabId: string | undefined;
@@ -429,6 +451,9 @@ class MultiTabWebviewTerminalHost {
   private webviewFocused = false;
   protected extensionUri: vscode.Uri | undefined;
   protected tracker: HerdrSessionTracker | undefined;
+  private sessionPreviewHandler: SessionPreviewHandler | undefined;
+  private sessionFallbackResolver: SessionFallbackResolver | undefined;
+  private previewRevision = 0;
   private trackerListener: vscode.Disposable | undefined;
   private themeListener: vscode.Disposable | undefined;
   private configListener: vscode.Disposable | undefined;
@@ -470,6 +495,24 @@ class MultiTabWebviewTerminalHost {
       }
       void this.webview.postMessage({ type: "updateConfig", config, ...(fontUrls ? { fontUrls } : {}) });
     });
+  }
+
+  setSessionPreviewHandler(
+    handler: SessionPreviewHandler | undefined,
+    fallbackResolver?: SessionFallbackResolver
+  ): void {
+    this.sessionPreviewHandler = handler;
+    this.sessionFallbackResolver = fallbackResolver;
+    this.refreshPreviewAvailability();
+  }
+
+  refreshPreviewAvailability(): void {
+    this.previewRevision += 1;
+    for (const session of this.sessions.values()) {
+      if (session.kind === "herdr") {
+        this.syncPreviewAvailability(session);
+      }
+    }
   }
 
   setTracker(tracker: HerdrSessionTracker | undefined): void {
@@ -522,6 +565,7 @@ class MultiTabWebviewTerminalHost {
             });
         }
         this.refreshProjectGroup(session);
+        this.syncPreviewAvailability(session);
         if (daemonAvailable && session.waitingForDaemon && !session.stream) {
           session.waitingForDaemon = false;
           void this.attachHerdrSession(session);
@@ -531,6 +575,7 @@ class MultiTabWebviewTerminalHost {
     for (const session of this.sessions.values()) {
       if (session.kind === "herdr") {
         this.refreshProjectGroup(session);
+        this.syncPreviewAvailability(session);
       }
     }
   }
@@ -832,11 +877,13 @@ class MultiTabWebviewTerminalHost {
       projectSourcePath: "",
       projectLoaded: false,
       projectSeq: 0,
+      canPreview: Boolean(this.resolveDirectHerdrSessionRef(tracker, address)),
       bracketedPaste: new BracketedPasteTracker(),
       pendingPrefill: [],
       waitingForDaemon: false,
       seenLive: (this.tracker ?? tracker).getTerminalByAddress(address)?.state === "live",
       verifyingExit: false,
+      previewSeq: 0,
       onFallbackToNative
     };
     this.sessions.set(tabId, session);
@@ -847,6 +894,7 @@ class MultiTabWebviewTerminalHost {
     this.notifyAcpSurfaceActive();
     this.notifyWebviewTabOpened(session, activate);
     this.refreshProjectGroup(session);
+    this.syncPreviewAvailability(session);
     if (activate && revealSurface) {
       this.surface.ensureSurfaceVisible(preserveFocus);
     }
@@ -885,6 +933,7 @@ class MultiTabWebviewTerminalHost {
       projectSourcePath: "",
       projectLoaded: false,
       projectSeq: 0,
+      canPreview: Boolean(parseLocalTerminalSessionRef(options.key, options.provider)),
       bracketedPaste: new BracketedPasteTracker(),
       hibernated: false,
       replayBuffer: "",
@@ -938,6 +987,7 @@ class MultiTabWebviewTerminalHost {
       projectSourcePath: "",
       projectLoaded: false,
       projectSeq: 0,
+      canPreview: false,
       bracketedPaste: new BracketedPasteTracker(),
       acpProjectPath: request.projectPath,
       acpCreate: request.create,
@@ -1135,6 +1185,7 @@ class MultiTabWebviewTerminalHost {
     projectKey: string;
     projectLabel: string;
     projectPath: string;
+    canPreview: boolean;
     kind: PanelSession["kind"];
     chatId?: string;
   } {
@@ -1145,9 +1196,140 @@ class MultiTabWebviewTerminalHost {
       projectKey: session.projectKey,
       projectLabel: session.projectLabel,
       projectPath: session.projectPath,
+      canPreview: session.canPreview,
       kind: session.kind,
       ...(session.kind === "acp" ? { chatId: session.chatId } : {})
     };
+  }
+
+  private resolveDirectHerdrSessionRef(
+    tracker: HerdrSessionTracker | undefined,
+    address: string
+  ): TerminalSessionRef | undefined {
+    const activeTracker = this.tracker ?? tracker;
+    const term = activeTracker?.getTerminalByAddress(address);
+    return resolveHerdrTerminalSessionRef(
+      term,
+      activeTracker ? (t, provider) => activeTracker.runningSessionOf(t, provider) : undefined
+    );
+  }
+
+  private async resolveSessionRefForPreview(
+    session: PanelSession
+  ): Promise<TerminalSessionRef | undefined> {
+    if (session.kind === "local") {
+      return parseLocalTerminalSessionRef(session.options.key, session.options.provider);
+    }
+    if (session.kind !== "herdr") {
+      return undefined;
+    }
+    const direct = this.resolveDirectHerdrSessionRef(session.tracker, session.address);
+    if (direct) {
+      return direct;
+    }
+    const activeTracker = this.tracker ?? session.tracker;
+    const term = activeTracker?.getTerminalByAddress(session.address);
+    const lookup = extractHerdrTitleLookupKey(term);
+    if (!term || !this.sessionFallbackResolver || !lookup) {
+      session.previewSeq += 1;
+      session.previewRef = undefined;
+      session.previewLookupKey = undefined;
+      this.publishCanPreview(session, false);
+      return undefined;
+    }
+    const claimed = collectClaimedHerdrSessionKeys(
+      activeTracker?.getTerminals() ?? [],
+      session.address,
+      activeTracker ? (t, provider) => activeTracker.runningSessionOf(t, provider) : undefined
+    );
+    const lookupKey = `${this.previewRevision}\0${lookup.provider}\0${lookup.title.toLowerCase()}\0${lookup.dirs.join("|")}\0${[...claimed].sort().join(",")}`;
+    if (session.previewLookupKey === lookupKey && session.previewRef) {
+      return session.previewRef;
+    }
+    session.previewLookupKey = lookupKey;
+    session.previewRef = undefined;
+    const seq = ++session.previewSeq;
+    const ref = await this.sessionFallbackResolver(term, claimed).catch(() => undefined);
+    if (session.previewSeq === seq && this.sessions.get(session.tabId) === session) {
+      session.previewRef = ref;
+      this.publishCanPreview(session, Boolean(ref));
+      return ref;
+    }
+    return undefined;
+  }
+
+  private publishCanPreview(session: PanelSession, canPreview: boolean): void {
+    if (session.canPreview === canPreview) {
+      return;
+    }
+    session.canPreview = canPreview;
+    if (!this.webview || !this.viewReady) {
+      return;
+    }
+    void this.webview.postMessage({
+      type: "updateTabPreview",
+      tabId: session.tabId,
+      canPreview
+    });
+  }
+
+  private syncPreviewAvailability(session: PanelSession): void {
+    if (session.kind === "local") {
+      this.publishCanPreview(
+        session,
+        Boolean(parseLocalTerminalSessionRef(session.options.key, session.options.provider))
+      );
+      return;
+    }
+    if (session.kind !== "herdr") {
+      this.publishCanPreview(session, false);
+      return;
+    }
+    const direct = this.resolveDirectHerdrSessionRef(session.tracker, session.address);
+    if (direct) {
+      session.previewSeq += 1;
+      session.previewRef = direct;
+      session.previewLookupKey = undefined;
+      this.publishCanPreview(session, true);
+      return;
+    }
+    const activeTracker = this.tracker ?? session.tracker;
+    const term = activeTracker?.getTerminalByAddress(session.address);
+    const lookup = extractHerdrTitleLookupKey(term);
+    if (!term || !lookup || !this.sessionFallbackResolver) {
+      session.previewSeq += 1;
+      session.previewRef = undefined;
+      session.previewLookupKey = undefined;
+      this.publishCanPreview(session, false);
+      return;
+    }
+    const claimed = collectClaimedHerdrSessionKeys(
+      activeTracker?.getTerminals() ?? [],
+      session.address,
+      activeTracker ? (t, provider) => activeTracker.runningSessionOf(t, provider) : undefined
+    );
+    const lookupKey = `${this.previewRevision}\0${lookup.provider}\0${lookup.title.toLowerCase()}\0${lookup.dirs.join("|")}\0${[...claimed].sort().join(",")}`;
+    if (session.previewLookupKey === lookupKey) {
+      return;
+    }
+    session.previewLookupKey = lookupKey;
+    session.previewRef = undefined;
+    this.publishCanPreview(session, false);
+    const seq = ++session.previewSeq;
+    void this.sessionFallbackResolver(term, claimed)
+      .then((ref) => {
+        if (session.previewSeq !== seq || this.sessions.get(session.tabId) !== session) {
+          return;
+        }
+        session.previewRef = ref;
+        this.publishCanPreview(session, Boolean(ref));
+      })
+      .catch(() => {
+        if (session.previewSeq !== seq || this.sessions.get(session.tabId) !== session) {
+          return;
+        }
+        session.previewLookupKey = undefined;
+      });
   }
 
   private projectSourcePathFor(session: PanelSession): string {
@@ -1317,6 +1499,23 @@ class MultiTabWebviewTerminalHost {
         if (session) {
           void this.openSessionProject(session, true);
         }
+        return;
+      }
+      case "openSessionPreview": {
+        const tabId = typeof msg.tabId === "string" ? msg.tabId : this.activeTabId;
+        const session = tabId ? this.sessions.get(tabId) : undefined;
+        if (!session || !this.sessionPreviewHandler) {
+          void vscode.window.showInformationMessage(t("notification.terminalNoPreviewSession"));
+          return;
+        }
+        const handler = this.sessionPreviewHandler;
+        void this.resolveSessionRefForPreview(session).then((ref) => {
+          if (!ref) {
+            void vscode.window.showInformationMessage(t("notification.terminalNoPreviewSession"));
+            return;
+          }
+          void handler(ref);
+        });
         return;
       }
       case "hibernateTab": {
@@ -1931,6 +2130,17 @@ export class TerminalPanelViewProvider implements vscode.WebviewViewProvider {
     this.host.setTracker(tracker);
   }
 
+  setSessionPreviewHandler(
+    handler: SessionPreviewHandler | undefined,
+    fallbackResolver?: SessionFallbackResolver
+  ): void {
+    this.host.setSessionPreviewHandler(handler, fallbackResolver);
+  }
+
+  refreshPreviewAvailability(): void {
+    this.host.refreshPreviewAvailability();
+  }
+
   resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.view = webviewView;
     this.host.attachWebview(webviewView.webview);
@@ -2081,6 +2291,17 @@ export class EditorWebviewTerminalHost {
   setTracker(tracker: HerdrSessionTracker | undefined): void {
     this.tracker = tracker;
     this.host.setTracker(tracker);
+  }
+
+  setSessionPreviewHandler(
+    handler: SessionPreviewHandler | undefined,
+    fallbackResolver?: SessionFallbackResolver
+  ): void {
+    this.host.setSessionPreviewHandler(handler, fallbackResolver);
+  }
+
+  refreshPreviewAvailability(): void {
+    this.host.refreshPreviewAvailability();
   }
 
   hasHerdr(address: string): boolean {
