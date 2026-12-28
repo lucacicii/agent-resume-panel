@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.53.0]
+
 #### 新增
 
 - **GPU Webview 终端主屏跨页选中增强**：放大拖拽边缘自动滚动热区并支持按越界距离加速；支持 `Shift+Click` 扩展现有选区；修复 macOS / Chromium 下 `Shift + 鼠标滚轮` 横向转换导致的滚动失效；拖拽滚轮期间实时更新选区终点并按 `restty_scrollbar_total` 动态放开行号钳制；非全屏模式下新增 `Shift+PageUp` / `Shift+PageDown` / `Shift+Home` / `Shift+End` 本地翻页且不清空选区。
@@ -1177,6 +1179,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.53.0]
 
 #### Added
 
