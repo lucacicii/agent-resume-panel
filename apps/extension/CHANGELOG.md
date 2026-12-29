@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **召回 Hook 可选注入日志**：在面板设置文件 `settings.json` 中开启 `recallHookLog: true` 后，召回 Hook 会把每次注入事件以 JSONL 追加到 `recall-hook.log`（时间戳、提示词哈希、会话 ID、Hook 提供方、工作目录、命中会话），默认关闭且失败时静默。
+
 ### [2.54.0]
 
 #### 新增
@@ -1188,6 +1192,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **Opt-in recall hook injection log**: when `recallHookLog: true` is set in the panel `settings.json`, the recall hook appends each injection event as JSONL to `recall-hook.log` (timestamp, prompt hash, session ID, hook provider, working directory, hit sessions). Off by default and silent on failure.
 
 ### [2.54.0]
 
