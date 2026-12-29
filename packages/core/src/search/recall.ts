@@ -55,6 +55,8 @@ export interface SessionRecallRequest {
   cwd?: string;
   /** Trust an ordinary single moderately-rare term when the prompt has a recall cue. */
   allowSingleRare?: boolean;
+  /** Only consider documents updated at or before this timestamp (ms). Used for time-sliced evaluation. */
+  asOfMs?: number;
 }
 
 export interface SessionRecallHit {
@@ -272,12 +274,20 @@ export function querySessionRecall(request: SessionRecallRequest): SessionRecall
     const currentSessionParams = request.currentSessionId
       ? [request.currentSessionId, request.currentProvider ?? null, request.currentProvider ?? null, request.currentSessionId]
       : [];
+    const asOfMs =
+      typeof request.asOfMs === "number" && Number.isFinite(request.asOfMs)
+        ? request.asOfMs
+        : undefined;
+    const timeFilter = asOfMs !== undefined ? " AND d.updated_at_ms <= ?" : "";
+    const timeParams = asOfMs !== undefined ? [asOfMs] : [];
+    const extraFilter = `${currentSessionFilter}${timeFilter}`;
+    const extraParams = [...currentSessionParams, ...timeParams];
 
     const countFtsTrigramStmt = db.prepare(
       `SELECT COUNT(*) AS cnt FROM (
          SELECT 1
          FROM search_docs_fts CROSS JOIN search_docs d ON d.id = search_docs_fts.rowid
-         WHERE search_docs_fts MATCH ? AND d.doc_type IN ('session', 'acp') AND d.panel_archived = 0${currentSessionFilter}
+         WHERE search_docs_fts MATCH ? AND d.doc_type IN ('session', 'acp') AND d.panel_archived = 0${extraFilter}
          LIMIT ${DF_COUNT_LIMIT}
        );`
     );
@@ -285,7 +295,7 @@ export function querySessionRecall(request: SessionRecallRequest): SessionRecall
       `SELECT COUNT(*) AS cnt FROM (
          SELECT 1
          FROM search_docs_cjk_fts CROSS JOIN search_docs d ON d.id = search_docs_cjk_fts.rowid
-         WHERE search_docs_cjk_fts MATCH ? AND d.doc_type IN ('session', 'acp') AND d.panel_archived = 0${currentSessionFilter}
+         WHERE search_docs_cjk_fts MATCH ? AND d.doc_type IN ('session', 'acp') AND d.panel_archived = 0${extraFilter}
          LIMIT ${DF_COUNT_LIMIT}
        );`
     );
@@ -298,7 +308,7 @@ export function querySessionRecall(request: SessionRecallRequest): SessionRecall
         try {
           const row = (kind === "cjk" ? countFtsCjkStmt : countFtsTrigramStmt).get(
             escapeFtsTerm(entry.term),
-            ...currentSessionParams
+            ...extraParams
           ) as { cnt?: unknown } | undefined;
           stat.df = Number(row?.cnt) || 0;
         } catch {
@@ -320,7 +330,7 @@ export function querySessionRecall(request: SessionRecallRequest): SessionRecall
               d.project_path, d.branch, d.body_len, d.turn_count, d.updated_at_ms, d.last_assistant_snippet,
               bm25(search_docs_fts, 10.0, 8.0, 5.0, 2.0, 2.0, 5.0, 1.0) AS fts_rank
        FROM search_docs_fts CROSS JOIN search_docs d ON d.id = search_docs_fts.rowid
-       WHERE search_docs_fts MATCH ? AND d.doc_type IN ('session', 'acp') AND d.panel_archived = 0
+       WHERE search_docs_fts MATCH ? AND d.doc_type IN ('session', 'acp') AND d.panel_archived = 0${extraFilter}
        ORDER BY fts_rank ASC, d.updated_at_ms DESC
        LIMIT ${CANDIDATES_PER_TERM};`
     );
@@ -329,7 +339,7 @@ export function querySessionRecall(request: SessionRecallRequest): SessionRecall
               d.project_path, d.branch, d.body_len, d.turn_count, d.updated_at_ms, d.last_assistant_snippet,
               bm25(search_docs_cjk_fts, 8.0, 1.0) AS fts_rank
        FROM search_docs_cjk_fts CROSS JOIN search_docs d ON d.id = search_docs_cjk_fts.rowid
-       WHERE search_docs_cjk_fts MATCH ? AND d.doc_type IN ('session', 'acp') AND d.panel_archived = 0
+       WHERE search_docs_cjk_fts MATCH ? AND d.doc_type IN ('session', 'acp') AND d.panel_archived = 0${extraFilter}
        ORDER BY fts_rank ASC, d.updated_at_ms DESC
        LIMIT ${CANDIDATES_PER_TERM};`
     );
@@ -340,7 +350,7 @@ export function querySessionRecall(request: SessionRecallRequest): SessionRecall
       const stmt = entry.kind === "cjk" ? candidateCjkStmt : candidateTrigramStmt;
       let rows: SessionDocRow[];
       try {
-        rows = stmt.all(escapeFtsTerm(entry.term)) as SessionDocRow[];
+        rows = stmt.all(escapeFtsTerm(entry.term), ...extraParams) as SessionDocRow[];
       } catch {
         continue;
       }
@@ -438,13 +448,13 @@ export function querySessionRecall(request: SessionRecallRequest): SessionRecall
           params.push(cjkTerms.map((stat) => escapeFtsTerm(stat.term)).join(" "));
           rankExpr = "bm25(search_docs_cjk_fts, 8.0, 1.0)";
         }
-        params.push(...currentSessionParams);
+        params.push(...extraParams);
         const sql =
           `SELECT d.id, d.doc_type, d.doc_key, d.provider, d.acp_provider, d.item_id, d.title, d.summary,
                   d.project_path, d.branch, d.body_len, d.turn_count, d.updated_at_ms, d.last_assistant_snippet,
                   ${rankExpr} AS fts_rank
            FROM ${fromClause}
-           WHERE ${whereFts} AND d.doc_type IN ('session', 'acp') AND d.panel_archived = 0${currentSessionFilter}
+           WHERE ${whereFts} AND d.doc_type IN ('session', 'acp') AND d.panel_archived = 0${extraFilter}
            ORDER BY fts_rank ASC, d.updated_at_ms DESC
            LIMIT ${AND_CANDIDATE_LIMIT};`;
         try {
