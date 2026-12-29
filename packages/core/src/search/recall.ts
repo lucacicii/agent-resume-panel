@@ -15,6 +15,8 @@ const BODY_READ_LIMIT = 3;
 const AND_TERM_LIMIT = 5;
 const AND_CANDIDATE_LIMIT = 50;
 const RARE_CJK_MIN_LENGTH = 4;
+const ENTITY_RECENCY_MAX_BONUS = 1.5;
+const ENTITY_RECENCY_SCALE_MS = 60 * 24 * 60 * 60 * 1000;
 
 type NodeDatabaseSyncType = {
   new (
@@ -532,14 +534,32 @@ export function querySessionRecall(request: SessionRecallRequest): SessionRecall
     }
 
     const limit = Math.max(1, Math.min(request.limit ?? 3, 5));
+    const entries = [...combined.values()];
+    const maxUpdatedAtMs = entries.reduce(
+      (max, candidate) => Math.max(max, Number(candidate.row.updated_at_ms) || 0),
+      0
+    );
+    const sortRankByKey = new Map<string, number>();
+    for (const candidate of entries) {
+      let rank = candidate.bestRank;
+      // Bounded recency boost for equal-entity ties: breaks near-tied BM25 length
+      // differences in favor of newer updates without letting tangential recent hits
+      // override strongly focused older sessions.
+      if (candidate.entityCount > 0 && maxUpdatedAtMs > 0) {
+        const ageMs = Math.max(0, maxUpdatedAtMs - (Number(candidate.row.updated_at_ms) || 0));
+        rank -= ENTITY_RECENCY_MAX_BONUS * Math.exp(-ageMs / ENTITY_RECENCY_SCALE_MS);
+      }
+      sortRankByKey.set(candidate.row.doc_key, rank);
+    }
     const ranked = dedupeIdenticalTitles(
-      [...combined.values()].sort(
+      entries.sort(
         (a, b) =>
           Number(b.titleContainsAll) - Number(a.titleContainsAll) ||
           b.entityCount - a.entityCount ||
           b.conceptCount - a.conceptCount ||
           Number(b.sameProject) - Number(a.sameProject) ||
-          a.bestRank - b.bestRank ||
+          (sortRankByKey.get(a.row.doc_key) ?? a.bestRank) -
+            (sortRankByKey.get(b.row.doc_key) ?? b.bestRank) ||
           b.row.updated_at_ms - a.row.updated_at_ms
       )
     ).slice(0, limit);

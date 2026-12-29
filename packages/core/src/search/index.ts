@@ -33,12 +33,17 @@ export {
   segmentCjkTermForFallback
 } from "./tokenize";
 export {
+  RECALL_CUE_RE,
   extractRecallTerms,
   isRecallEntityTerm,
   isRecallStopword,
   type RecallTerm
 } from "./recallTerms";
-export { syncSearchIndex } from "./indexer";
+export {
+  MAX_CJK_META_BIGRAMS,
+  MAX_CJK_BODY_BIGRAMS,
+  syncSearchIndex
+} from "./indexer";
 export {
   queryUnifiedSearch,
   fuzzySubsequenceScore,

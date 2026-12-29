@@ -45,6 +45,9 @@ const RECALL_PHRASES_ZH = [
   "帮我看看", "帮我看一下", "帮我看", "有没有问题", "后来", "之前", "上次"
 ].sort((a, b) => b.length - a.length);
 
+export const RECALL_CUE_RE =
+  /(之前聊过|之前|以前|上次|上一回|前几天|那次|那个方案|当时怎么|后来怎么|记得|回忆|做过|改过|哪次|in the past|previously|last time|what did we decide|did we already|earlier today|last session|earlier|previous|remember|recall)/i;
+
 const RECALL_CUE_EN_RE =
   /\b(?:what did we decide|did we already|earlier today|last session|in the past|previously|last time|remember|recall|earlier|previous|ask)\b/gi;
 

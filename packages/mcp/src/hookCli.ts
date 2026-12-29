@@ -3,6 +3,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
+  RECALL_CUE_RE,
   extractRecallTerms,
   querySessionRecall,
   resolvePanelHome,
@@ -20,9 +21,6 @@ const POINTER_FOOTER =
   "The index may be stale; call search_agent_resume to search more if needed.";
 const RECALL_OPEN = "<agent-resume-recall>";
 const RECALL_CLOSE = "</agent-resume-recall>";
-
-const RECALL_CUE_RE =
-  /(之前聊过|之前|以前|上次|上一回|前几天|那次|那个方案|当时怎么|后来怎么|记得|回忆|做过|改过|哪次|in the past|previously|last time|what did we decide|did we already|earlier today|last session|earlier|previous|remember|recall)/i;
 
 const SLASH_COMMAND_RE = /^\/[A-Za-z][\w:-]*(?:\s|$)/;
 

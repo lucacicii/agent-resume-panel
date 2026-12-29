@@ -768,3 +768,122 @@ test("recall hook AND fallback drops the zero-df non-entity term instead of the 
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("recall hook ranks the newer session first when equal entity matches collide", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agent-resume-hook-recency-"));
+  const panelHome = path.join(tmpRoot, "panel-home");
+  const indexDbPath = searchIndexDbPath(panelHome);
+  try {
+    await ensureSearchIndexSchema(indexDbPath);
+    insertSessionDoc(indexDbPath, {
+      provider: "claude",
+      sessionId: "decision-old",
+      title: "Billing webhook v1 decision",
+      body: "BILLING_MODE_SPEC decided to keep Stripe webhook v1.",
+      updatedAtMs: Date.UTC(2026, 10, 1, 10, 0, 0)
+    });
+    insertSessionDoc(indexDbPath, {
+      provider: "claude",
+      sessionId: "decision-new",
+      title: "Billing webhook v2 migration",
+      body: "BILLING_MODE_SPEC updated decision: migrated to Stripe webhook v2.",
+      updatedAtMs: Date.UTC(2026, 11, 20, 10, 0, 0)
+    });
+
+    const result = runHook(
+      {
+        hook_event_name: "UserPromptSubmit",
+        prompt: "BILLING_MODE_SPEC"
+      },
+      panelHome
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+    assert.match(context, /\[claude:decision-new\]/);
+    assert.match(context, /\[claude:decision-old\]/);
+    assert.ok(
+      context.indexOf("[claude:decision-new]") < context.indexOf("[claude:decision-old]"),
+      "newer session should outrank shorter stale decision on equal entity matches"
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("recall hook preserves focused entity hit over marginally newer tangential session", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agent-resume-hook-focused-"));
+  const panelHome = path.join(tmpRoot, "panel-home");
+  const indexDbPath = searchIndexDbPath(panelHome);
+  try {
+    await ensureSearchIndexSchema(indexDbPath);
+    insertSessionDoc(indexDbPath, {
+      provider: "claude",
+      sessionId: "focused-old",
+      title: "Configure extraPathDirs plugin option",
+      body: "extraPathDirs is declared in plugin manifests for extraPathDirs lookup.",
+      updatedAtMs: Date.UTC(2026, 11, 16, 10, 0, 0)
+    });
+    insertSessionDoc(indexDbPath, {
+      provider: "claude",
+      sessionId: "tangential-new",
+      title: "General refactoring notes",
+      body: `${"unrelated refactoring note ".repeat(200)}extraPathDirs mentioned once in passing.`,
+      updatedAtMs: Date.UTC(2026, 11, 17, 10, 0, 0)
+    });
+
+    const result = runHook(
+      {
+        hook_event_name: "UserPromptSubmit",
+        prompt: "extraPathDirs"
+      },
+      panelHome
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+    assert.ok(
+      context.indexOf("[claude:focused-old]") < context.indexOf("[claude:tangential-new]"),
+      "strong focused BM25 hit must beat a 1-day-newer tangential mention"
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("recall hook keeps BM25 order for non-entity matches even when the better match is older", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agent-resume-hook-bm25-nonentity-"));
+  const panelHome = path.join(tmpRoot, "panel-home");
+  const indexDbPath = searchIndexDbPath(panelHome);
+  try {
+    await ensureSearchIndexSchema(indexDbPath);
+    insertSessionDoc(indexDbPath, {
+      provider: "claude",
+      sessionId: "focused-zh",
+      title: "缓存穿透方案",
+      body: "讨论缓存穿透与布隆过滤器方案。",
+      updatedAtMs: Date.UTC(2026, 10, 1, 10, 0, 0)
+    });
+    insertSessionDoc(indexDbPath, {
+      provider: "claude",
+      sessionId: "tangential-zh",
+      title: "日常记录",
+      body: `${"无关内容说明 ".repeat(200)}顺便提到缓存穿透和布隆过滤器。`,
+      updatedAtMs: Date.UTC(2026, 11, 20, 10, 0, 0)
+    });
+
+    const result = runHook(
+      {
+        hook_event_name: "UserPromptSubmit",
+        prompt: "缓存穿透 布隆过滤器"
+      },
+      panelHome
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+    assert.ok(
+      context.indexOf("[claude:focused-zh]") < context.indexOf("[claude:tangential-zh]"),
+      "non-entity matches must keep pure BM25 relevance order"
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

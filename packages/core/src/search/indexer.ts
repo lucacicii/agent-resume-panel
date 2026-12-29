@@ -33,8 +33,8 @@ import type {
   SyncSearchIndexOptions
 } from "./types";
 
-const MAX_CJK_META_BIGRAMS = 2_000;
-const MAX_CJK_BODY_BIGRAMS = 12_000;
+export const MAX_CJK_META_BIGRAMS = 2_000;
+export const MAX_CJK_BODY_BIGRAMS = 12_000;
 
 interface CatalogSessionSyncRow {
   provider: string;
