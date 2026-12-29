@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.54.0]
+
 #### 新增
 
 - **主动召回 Hook（Claude Code）**：新增命令「Configure Recall Hook…」，可注册 / 注销 Claude Code 的 `UserPromptSubmit` Hook；每次提交提示词前，Hook 只用本地搜索索引做一次只读 FTS 查询，仅在命中稀有词门槛时把最多 3 条早前会话指针（含 `provider:sessionId`、日期、标题、项目、轮数、正文长度与截断摘录，包裹在 `<agent-resume-recall>` 标签内）注入上下文，同项目会话优先，不调用模型、跳过 `/` 命令、查询失败时静默退出；要阅读或引用原文需调用 MCP `get_session`，注册 Hook 时若缺少对应 MCP 配置会自动补装。
@@ -1186,6 +1188,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.54.0]
 
 #### Added
 
