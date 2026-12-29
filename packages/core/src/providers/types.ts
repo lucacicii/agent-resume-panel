@@ -135,6 +135,30 @@ export interface AgentMcpHooks {
   };
 }
 
+export type AgentHookConfigFormat = "json-claude-settings";
+
+export interface AgentHookSpec {
+  /** Optional hook client id override when it differs from provider id. */
+  clientId?: string;
+  label: string;
+  format: AgentHookConfigFormat;
+  /** Prompt-submit hook event name, e.g. "UserPromptSubmit". */
+  event: string;
+  /** Path template supporting {homeDir}, {xdgConfigHome}, {appDataDir}, {platform}. */
+  configPath?: string;
+  /** Path templates supporting {homeDir}, {xdgConfigHome}, {appDataDir}, {platform}. */
+  detectPaths?: string[];
+  /** Ascending display order among hook clients; plugins without an order keep registry order. */
+  order?: number;
+}
+
+export interface AgentHookHooks {
+  resolvePaths?: (env: AgentMcpEnv) => {
+    configPath: string;
+    detectPaths: string[];
+  };
+}
+
 export interface AgentAliasRule {
   match: "includes" | "word";
   token: string;
@@ -276,6 +300,7 @@ export interface AgentPluginManifest {
   cli?: AgentCliSpec;
   acp?: AgentAcpSpec;
   mcp?: AgentMcpSpec;
+  hook?: AgentHookSpec;
 }
 
 export interface ProviderSyncSession extends AgentSession {
@@ -336,6 +361,7 @@ export interface AgentPluginHooks {
   cli?: AgentCliHooks;
   acp?: AgentAcpHooks;
   mcp?: AgentMcpHooks;
+  hook?: AgentHookHooks;
   handoff?: AgentHandoffHooks;
   search?: AgentSearchHooks;
   /** Host-specific hooks (extension preview/rename/terminal hooks or external integrations). */

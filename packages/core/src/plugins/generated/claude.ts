@@ -49,6 +49,14 @@ export const manifest: AgentPluginManifest = {
     format: "json-mcpServers",
     configPath: "{homeDir}/.claude.json",
     detectPaths: ["{homeDir}/.claude.json", "{homeDir}/.claude"]
+  },
+  hook: {
+    label: "Claude Code",
+    order: 1,
+    format: "json-claude-settings",
+    event: "UserPromptSubmit",
+    configPath: "{homeDir}/.claude/settings.json",
+    detectPaths: ["{homeDir}/.claude/settings.json", "{homeDir}/.claude", "{homeDir}/.claude.json"]
   }
 };
 

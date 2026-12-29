@@ -32,6 +32,12 @@ export {
   extractMatchTermsForSnippet,
   segmentCjkTermForFallback
 } from "./tokenize";
+export {
+  extractRecallTerms,
+  isRecallEntityTerm,
+  isRecallStopword,
+  type RecallTerm
+} from "./recallTerms";
 export { syncSearchIndex } from "./indexer";
 export {
   queryUnifiedSearch,
@@ -39,3 +45,9 @@ export {
   extractBestSnippet,
   extractTopSnippets
 } from "./query";
+export {
+  querySessionRecall,
+  type SessionRecallRequest,
+  type SessionRecallHit,
+  type SessionRecallResult
+} from "./recall";

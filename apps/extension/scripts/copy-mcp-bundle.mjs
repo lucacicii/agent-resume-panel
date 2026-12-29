@@ -5,14 +5,25 @@ import { dirname, join } from "node:path";
 
 const extensionRoot = join(import.meta.dirname, "..");
 const repoRoot = join(extensionRoot, "..", "..");
-const src = join(repoRoot, "packages", "mcp", "dist", "agent-resume-mcp.cjs");
-const dest = join(extensionRoot, "out", "mcp-server.cjs");
+const bundles = [
+  {
+    label: "MCP bundle",
+    src: join(repoRoot, "packages", "mcp", "dist", "agent-resume-mcp.cjs"),
+    dest: join(extensionRoot, "out", "mcp-server.cjs")
+  },
+  {
+    label: "recall hook bundle",
+    src: join(repoRoot, "packages", "mcp", "dist", "agent-resume-hook.cjs"),
+    dest: join(extensionRoot, "out", "hook.cjs")
+  }
+];
 
-if (!existsSync(src)) {
-  throw new Error(`Missing MCP bundle: ${src}. Run pnpm run build:mcp first.`);
+for (const { label, src, dest } of bundles) {
+  if (!existsSync(src)) {
+    throw new Error(`Missing ${label}: ${src}. Run pnpm run build:mcp first.`);
+  }
+  mkdirSync(dirname(dest), { recursive: true });
+  copyFileSync(src, dest);
+  chmodSync(dest, 0o755);
+  console.log(`Copied ${label} → ${dest}`);
 }
-
-mkdirSync(dirname(dest), { recursive: true });
-copyFileSync(src, dest);
-chmodSync(dest, 0o755);
-console.log(`Copied MCP bundle → ${dest}`);

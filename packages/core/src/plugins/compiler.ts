@@ -159,6 +159,18 @@ export function compileDeclarativeRuntime(
       })
     };
   }
+  const hook = manifest.hook;
+  if (hook && !hooks.hook?.resolvePaths && hook.configPath) {
+    const configTemplate = hook.configPath;
+    const detectTemplates = hook.detectPaths ?? [configTemplate];
+    hooks.hook = {
+      ...(provided.hook ?? {}),
+      resolvePaths: (env) => ({
+        configPath: renderPathTemplate(configTemplate, manifest, env),
+        detectPaths: detectTemplates.map((template) => renderPathTemplate(template, manifest, env))
+      })
+    };
+  }
   return hooks;
 }
 
@@ -172,6 +184,7 @@ export function mergePluginHooks(
     cli: compiled.cli || provided.cli ? { ...(compiled.cli ?? {}), ...(provided.cli ?? {}) } : undefined,
     acp: compiled.acp || provided.acp ? { ...(compiled.acp ?? {}), ...(provided.acp ?? {}) } : undefined,
     mcp: compiled.mcp || provided.mcp ? { ...(compiled.mcp ?? {}), ...(provided.mcp ?? {}) } : undefined,
+    hook: compiled.hook || provided.hook ? { ...(compiled.hook ?? {}), ...(provided.hook ?? {}) } : undefined,
     extension:
       compiled.extension || provided.extension
         ? { ...(compiled.extension ?? {}), ...(provided.extension ?? {}) }
@@ -180,6 +193,7 @@ export function mergePluginHooks(
   if (!merged.cli) delete merged.cli;
   if (!merged.acp) delete merged.acp;
   if (!merged.mcp) delete merged.mcp;
+  if (!merged.hook) delete merged.hook;
   if (!merged.extension) delete merged.extension;
   return merged;
 }

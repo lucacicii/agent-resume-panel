@@ -102,6 +102,10 @@ export class ProviderRegistry {
     return this.all().filter((p) => Boolean(p.manifest.mcp));
   }
 
+  hookPlugins(): AgentPlugin[] {
+    return this.all().filter((p) => Boolean(p.manifest.hook));
+  }
+
   newSessionPlugins(): AgentPlugin[] {
     return this.all().filter((p) => p.manifest.capabilities.newSession);
   }

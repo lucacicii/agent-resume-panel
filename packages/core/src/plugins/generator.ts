@@ -14,6 +14,7 @@ import type {
   AgentCapabilities,
   AgentCliSpec,
   AgentHomeSpec,
+  AgentHookConfigFormat,
   AgentIconSpec,
   AgentMcpConfigFormat,
   AgentPluginManifest,
@@ -64,6 +65,15 @@ export interface AgentPluginGenerationInput {
     clientId?: string;
     label?: string;
     format?: AgentMcpConfigFormat;
+    configPath?: string;
+    detectPaths?: string[];
+    order?: number;
+  };
+  hook?: {
+    clientId?: string;
+    label?: string;
+    format?: AgentHookConfigFormat;
+    event?: string;
     configPath?: string;
     detectPaths?: string[];
     order?: number;
@@ -204,6 +214,19 @@ export function generateExternalPluginArtifacts(
             ...(input.mcp.configPath ? { configPath: input.mcp.configPath } : {}),
             ...(input.mcp.detectPaths?.length ? { detectPaths: input.mcp.detectPaths } : {}),
             ...(typeof input.mcp.order === "number" ? { order: input.mcp.order } : {})
+          }
+        }
+      : {}),
+    ...(input.hook
+      ? {
+          hook: {
+            ...(input.hook.clientId ? { clientId: input.hook.clientId } : {}),
+            label: input.hook.label ?? input.label,
+            format: input.hook.format ?? "json-claude-settings",
+            ...(input.hook.event ? { event: input.hook.event } : {}),
+            ...(input.hook.configPath ? { configPath: input.hook.configPath } : {}),
+            ...(input.hook.detectPaths?.length ? { detectPaths: input.hook.detectPaths } : {}),
+            ...(typeof input.hook.order === "number" ? { order: input.hook.order } : {})
           }
         }
       : {}),

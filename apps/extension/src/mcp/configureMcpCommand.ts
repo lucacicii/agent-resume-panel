@@ -45,7 +45,7 @@ async function findExecutableOnPath(command: string): Promise<string | undefined
   }
 }
 
-function resolveBundledMcpSource(extensionPath: string): string | undefined {
+export function resolveBundledMcpSource(extensionPath: string): string | undefined {
   const candidates = [
     path.join(extensionPath, "out", "mcp-server.cjs"),
     path.resolve(extensionPath, "..", "..", "packages", "mcp", "dist", BUNDLED_MCP_FILENAME),
@@ -62,7 +62,7 @@ function findWorkspaceMcpCli(extensionPath: string): string | undefined {
   return candidates.find((candidate) => fs.existsSync(candidate));
 }
 
-function resolveConfiguredPanelHome(config: vscode.WorkspaceConfiguration): {
+export function resolveConfiguredPanelHome(config: vscode.WorkspaceConfiguration): {
   panelHome: string;
   env: Record<string, string> | undefined;
 } {
@@ -123,7 +123,7 @@ export function installBundledMcpServer(context: vscode.ExtensionContext, panelH
   return target;
 }
 
-async function resolveStableNodeCommand(): Promise<string> {
+export async function resolveStableNodeCommand(): Promise<string> {
   const home = os.homedir();
   const candidates =
     process.platform === "win32"

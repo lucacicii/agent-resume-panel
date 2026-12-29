@@ -23,6 +23,8 @@ export interface McpClientDefinition {
   configPath: string;
   detectPaths: string[];
   format: McpConfigFormat;
+  /** Provider id for plugin-declared clients; used to link related capabilities such as hooks. */
+  providerId?: string;
 }
 
 export interface DetectedMcpClient extends McpClientDefinition {
@@ -71,7 +73,8 @@ export function getMcpClientDefinitions(env: McpDetectEnvironment = {}): McpClie
         label: mcp.label,
         configPath: resolved.configPath,
         detectPaths: resolved.detectPaths,
-        format: mcp.format
+        format: mcp.format,
+        providerId: plugin.manifest.id
       };
       return [{ order: mcp.order ?? Number.MAX_SAFE_INTEGER, index, client }];
     })

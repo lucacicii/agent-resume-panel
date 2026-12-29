@@ -3,17 +3,23 @@ import { join } from "node:path";
 import { build } from "esbuild";
 
 const pkgRoot = join(import.meta.dirname, "..");
-const entry = join(pkgRoot, "dist", "cli.js");
-const outfile = join(pkgRoot, "dist", "agent-resume-mcp.cjs");
 
-await build({
-  entryPoints: [entry],
-  bundle: true,
-  platform: "node",
-  target: "node22",
-  format: "cjs",
-  minify: true,
-  outfile
-});
+const bundles = [
+  { entry: "cli.js", outfile: "agent-resume-mcp.cjs" },
+  { entry: "hookCli.js", outfile: "agent-resume-hook.cjs" }
+];
 
-chmodSync(outfile, 0o755);
+for (const { entry, outfile } of bundles) {
+  const outPath = join(pkgRoot, "dist", outfile);
+  await build({
+    entryPoints: [join(pkgRoot, "dist", entry)],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "cjs",
+    minify: true,
+    banner: entry === "hookCli.js" ? { js: "process.emitWarning = () => {};" } : undefined,
+    outfile: outPath
+  });
+  chmodSync(outPath, 0o755);
+}

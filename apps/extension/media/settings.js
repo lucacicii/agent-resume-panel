@@ -59,6 +59,8 @@
   let mcpStatus = null;
   /** @type {Array<{name: string, description: string}>} */
   let mcpTools = [];
+  /** @type {{ hookInstalled?: boolean; hookPath?: string; registeredClients?: Array<{id: string, label: string, configPath: string, persisted?: boolean}> } | null} */
+  let recallHookStatus = null;
 
   let pluginHealthOverview = null;
   let pluginHealthError = "";
@@ -82,6 +84,8 @@
   const mcpExamplesList = document.getElementById("mcp-examples-list");
   const mcpToolsList = document.getElementById("mcp-tools-list");
   const mcpClientsList = document.getElementById("mcp-clients-list");
+  const recallHookStatusCard = document.getElementById("recall-hook-status-card");
+  const configureRecallHookBtn = document.getElementById("configure-recall-hook-btn");
   const pluginActions = document.getElementById("plugin-actions");
   const runPluginHealthBtn = document.getElementById("run-plugin-health-btn");
   const pluginHealthResult = document.getElementById("plugin-health-result");
@@ -166,6 +170,10 @@
     vscode.postMessage({ type: "configureMcp" });
   });
 
+  configureRecallHookBtn?.addEventListener("click", () => {
+    vscode.postMessage({ type: "configureRecallHook" });
+  });
+
   verifyMcpBtn?.addEventListener("click", () => {
     if (verifyMcpBtn) {
       verifyMcpBtn.disabled = true;
@@ -203,6 +211,7 @@
       docLinks = message.docLinks || {};
       mcpStatus = message.mcpStatus || null;
       mcpTools = Array.isArray(message.mcpTools) ? message.mcpTools : [];
+      recallHookStatus = message.recallHookStatus || null;
       apiKeyInput = "";
       saveBtn.disabled = false;
       loadProjectMenuState(message.projectMenu);
@@ -629,6 +638,39 @@
         mcpClientsList.appendChild(row);
       }
     }
+  }
+
+  function renderRecallHookStatus() {
+    if (!recallHookStatusCard) {
+      return;
+    }
+    recallHookStatusCard.innerHTML = "";
+    const runtime = document.createElement("div");
+    runtime.className = "settings-mcp-status-line";
+    runtime.textContent = (
+      recallHookStatus?.hookInstalled
+        ? uiStrings.recallHookRuntimeInstalled || "Installed ({0})"
+        : uiStrings.recallHookRuntimeNotInstalled || "Not installed"
+    ).replace("{0}", recallHookStatus?.hookPath || "");
+    recallHookStatusCard.appendChild(runtime);
+    const clients = document.createElement("div");
+    clients.className = "settings-mcp-status-line";
+    const registered = recallHookStatus?.registeredClients || [];
+    clients.textContent = (
+      registered.length > 0
+        ? uiStrings.recallHookRegisteredLabel || "Registered clients: {0}"
+        : uiStrings.recallHookClientsNone || "No clients registered yet."
+    ).replace(
+      "{0}",
+      registered
+        .map((client) =>
+          client.persisted
+            ? `${client.label} (${uiStrings.recallHookPersistedTag || "plugin unloaded"})`
+            : client.label
+        )
+        .join(", ")
+    );
+    recallHookStatusCard.appendChild(clients);
   }
 
   function renderMcpVerifyResult(result) {
@@ -1626,6 +1668,18 @@
     if (openMcpGuideBtn) {
       openMcpGuideBtn.textContent = uiStrings.mcpButtonGuide || "MCP Guide";
     }
+    if (configureRecallHookBtn) {
+      configureRecallHookBtn.textContent = uiStrings.recallHookButtonConfigure || "Configure Recall Hook…";
+    }
+    const recallHookTitle = document.getElementById("recall-hook-title");
+    if (recallHookTitle) {
+      recallHookTitle.textContent = uiStrings.recallHookTitle || "Automatic Recall Hook";
+    }
+    const recallHookDesc = document.getElementById("recall-hook-desc");
+    if (recallHookDesc) {
+      recallHookDesc.textContent = uiStrings.recallHookDescription || "";
+    }
+    renderRecallHookStatus();
     const mcpExamplesTitle = document.getElementById("mcp-examples-title");
     if (mcpExamplesTitle) {
       mcpExamplesTitle.textContent = uiStrings.mcpExamplesSectionTitle || "What You Can Ask Your Agent";

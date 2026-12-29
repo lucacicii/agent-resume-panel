@@ -934,7 +934,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     {
       title: "Search Notes & Agent Sessions",
       description:
-        "Search the user's local coding-agent history (Claude, Codex, Antigravity, Pi, Alma, OpenCode, ACP chats) and Markdown notes/tasks. USE THIS FIRST whenever the user asks to recall past work ('我记得...', '之前/本周做过...', 'A做了没有', '什么时候改的/提交的', '哪个项目/分支', '最近跑了哪些任务'), locate which project/branch/session handled a topic, or check task conclusions — before scanning the filesystem. Pass 2-6 synonym/alias variants in `queries` for fuzzy topics. Returns compact leads (projectPath, branch, updatedAtIso, snippets, lastAssistantSnippet) so you can follow up with get_session or local git/code tools.",
+        "Search the user's local coding-agent history (Claude, Codex, Antigravity, Pi, Alma, OpenCode, ACP chats) and Markdown notes/tasks. USE THIS FIRST whenever the user asks to recall past work ('我记得...', '之前/本周做过...', 'A做了没有', '什么时候改的/提交的', '哪个项目/分支', '最近跑了哪些任务'), locate which project/branch/session handled a topic, or check task conclusions — before scanning the filesystem. Pass 2-6 synonym/alias variants in `queries` for fuzzy topics. Returns compact leads (projectPath, branch, updatedAtIso, snippets, lastAssistantSnippet) so you can follow up with get_session or local git/code tools. Snippets are truncated leads only: before quoting, answering, or relying on a conclusion from an earlier session, call get_session with its provider and sessionId and read the original transcript.",
       inputSchema: {
         query: z
           .string()
@@ -3564,7 +3564,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     {
       title: "Create Agent Resume Panel Plugin",
       description:
-        "Generate an Agent Resume Panel plugin (manifest.json, deterministic SVG icon, and plugin.cjs hook scaffold) for a new coding agent. Writes to <panelHome>/plugins/<id>/<version>/ and marks it pending approval: it is NOT loaded or executed until the user trusts it in VS Code (or enables agentResume.plugins.autoApproveGenerated). Provide at least one capability (sync, cli, acp, mcp, settings, capabilities) and a home spec when sync is enabled. Code plugins must keep the generated first-line marker and export { manifest, hooks }. Declarative capabilities: home {settingKey, defaultPath, envVar}, sync {kind:'jsonl', sessionsSubdir, cwdField, titleField}, cli {resumeTemplate, newSessionTemplate, handoffTemplate} using {id},{cwd},{prompt},{handoffFile}, acp {command,args,description,supportsHandoff,clientCapabilitiesMeta}, mcp {clientId,label,format,configPath,detectPaths}, settings, capabilities; set newSessionActionId to the command id consumed by project/editor new-session UI.",
+        "Generate an Agent Resume Panel plugin (manifest.json, deterministic SVG icon, and plugin.cjs hook scaffold) for a new coding agent. Writes to <panelHome>/plugins/<id>/<version>/ and marks it pending approval: it is NOT loaded or executed until the user trusts it in VS Code (or enables agentResume.plugins.autoApproveGenerated). Provide at least one capability (sync, cli, acp, mcp, hook, settings, capabilities) and a home spec when sync is enabled. Code plugins must keep the generated first-line marker and export { manifest, hooks }. Declarative capabilities: home {settingKey, defaultPath, envVar}, sync {kind:'jsonl', sessionsSubdir, cwdField, titleField}, cli {resumeTemplate, newSessionTemplate, handoffTemplate} using {id},{cwd},{prompt},{handoffFile}, acp {command,args,description,supportsHandoff,clientCapabilitiesMeta}, mcp {clientId,label,format,configPath,detectPaths}, hook {clientId,label,format,event,configPath,detectPaths} (currently only format 'json-claude-settings'), settings, capabilities; set newSessionActionId to the command id consumed by project/editor new-session UI.",
       inputSchema: {
         id: z.string().optional().describe("Lowercase plugin id; derived from name when omitted."),
         name: z.string().min(1).describe("Display/name source for id derivation."),
@@ -3614,6 +3614,15 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
           format: z.enum(["json-mcpServers", "json-vscode-servers", "json-opencode", "toml-mcp_servers"]).optional(),
           configPath: z.string().optional(),
           detectPaths: z.array(z.string()).optional()
+        }).optional(),
+        hook: z.object({
+          clientId: z.string().optional(),
+          label: z.string().optional(),
+          format: z.enum(["json-claude-settings"]).optional(),
+          event: z.string().optional(),
+          configPath: z.string().optional(),
+          detectPaths: z.array(z.string()).optional(),
+          order: z.number().optional()
         }).optional(),
         settings: z.array(
           z.object({

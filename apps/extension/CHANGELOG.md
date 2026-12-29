@@ -10,6 +10,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **主动召回 Hook（Claude Code）**：新增命令「Configure Recall Hook…」，可注册 / 注销 Claude Code 的 `UserPromptSubmit` Hook；每次提交提示词前，Hook 只用本地搜索索引做一次只读 FTS 查询，仅在命中稀有词门槛时把最多 3 条早前会话指针（含 `provider:sessionId`、日期、标题、项目、轮数、正文长度与截断摘录，包裹在 `<agent-resume-recall>` 标签内）注入上下文，同项目会话优先，不调用模型、跳过 `/` 命令、查询失败时静默退出；要阅读或引用原文需调用 MCP `get_session`，注册 Hook 时若缺少对应 MCP 配置会自动补装。
+  - 支持插件声明 Hook 客户端：插件 manifest 新增 `hook` 字段（`format: "json-claude-settings"`、`event`、`configPath`、`detectPaths`、`order`），外部插件注册后会自动出现在「Configure Recall Hook…」的客户端列表中，无需修改扩展代码；`create_agent_plugin` 也支持生成该字段。
+  - 召回质量改进：中文按词切分并恢复「弹窗 / 间距 / 数据库」等复合词；`TMS-81510`、`MINIMAX_DATA_DIR` 等强标识符可单术语直通；多词查询在稀有词未命中时使用 FTS AND + 标题包含筛选；完全相同标题只保留排序最高的一条；ACP 会话纳入候选并按 `item_id` 排除当前会话。
+  - 设置页「本地 MCP」新增「主动召回 Hook」状态与配置入口；并在 `docs/panel/mcp.md` 补充配置说明。
+
 ### [2.53.0]
 
 #### 新增
@@ -1179,6 +1186,13 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **Proactive recall hook for Claude Code**: added the **Configure Recall Hook…** command to register or unregister a Claude Code `UserPromptSubmit` hook. Before each prompt, the hook runs one read-only FTS query against the local search index; only when a rarity gate matches does it inject up to 3 pointers to earlier sessions (`provider:sessionId`, date, title, project, turn count, body size, and truncated snippet wrapped in an `<agent-resume-recall>` tag), prioritizing the same project. It makes no model calls, skips `/` commands, and exits silently on failures. Reading or citing original content still requires the MCP `get_session` tool; registering the hook also auto-installs the matching MCP config when missing.
+  - Hook clients are now plugin-declared: plugin manifests can add a `hook` field (`format: "json-claude-settings"`, `event`, `configPath`, `detectPaths`, `order`). Once an external plugin is approved/loaded, it appears in **Configure Recall Hook…** automatically with no extension code changes; `create_agent_plugin` can also generate the field.
+  - Recall quality improvements: Chinese prompts are word-segmented with compound recovery (e.g. 弹窗 / 间距 / 数据库); strong identifiers such as `TMS-81510` and `MINIMAX_DATA_DIR` pass as a single term; multi-term queries fall back to FTS AND with title-containment filtering when no rare-term candidate exists; identical titles keep only the highest-ranked hit; ACP sessions are included as candidates and the current ACP session is excluded by `item_id`.
+  - The Local MCP settings section now shows recall hook status with a configure entry; setup details are documented in `docs/panel/mcp.md`.
 
 ### [2.53.0]
 

@@ -111,6 +111,7 @@
     "onCommand:agentResume.checkPlugins",
     "onCommand:agentResume.showWhatsNew",
     "onCommand:agentResume.configureMcp",
+    "onCommand:agentResume.configureRecallHook",
     "onCommand:agentResume.autoRenameSession",
     "onCommand:agentResume.handoffTo.codex",
     "onCommand:agentResume.handoffTo.claude",
@@ -1101,6 +1102,12 @@
         "title": "Configure Local MCP Server…",
         "category": "Agent Resume",
         "icon": "$(plug)"
+      },
+      {
+        "command": "agentResume.configureRecallHook",
+        "title": "Configure Recall Hook…",
+        "category": "Agent Resume",
+        "icon": "$(history)"
       },
       {
         "command": "agentResume.handoffTo.codex",

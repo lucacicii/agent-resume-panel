@@ -225,6 +225,7 @@ import {
 import { projectUri, sessionQuickPickLabel, SessionTreeProvider } from "./tree/sessionTree";
 import { PANEL_DOC_ISSUES, PANEL_DOC_README } from "./constants/docLinks";
 import { configureMcpCommand, syncBundledMcpIfInstalled } from "./mcp/configureMcpCommand";
+import { configureRecallHookCommand, syncBundledHookIfInstalled } from "./hooks/configureRecallHookCommand";
 import { SidebarWebviewProvider } from "./sidebar/sidebarWebviewProvider";
 import { ExtensionPluginHost } from "./plugins/pluginHost";
 import { checkPluginsCommand, setPluginHealthHost } from "./plugins/pluginHealth";
@@ -402,6 +403,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
   void syncPanelPluginSettings().catch(() => undefined);
   const reloadPrompt = promptReloadIfContributionsStale(context);
   syncBundledMcpIfInstalled(context);
+  syncBundledHookIfInstalled(context);
   const tree = new SessionTreeProvider(context.extensionUri);
   const acpTree = new AcpChatTreeProvider(context.extensionUri);
   const catalogDbPath = loadCatalogSettings().dbPath;
@@ -1182,6 +1184,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
     vscode.commands.registerCommand("agentResume.configureMcp", async () => {
       await configureMcpCommand(context);
       sidebarProvider.scheduleRefresh(50);
+    }),
+    vscode.commands.registerCommand("agentResume.configureRecallHook", async () => {
+      await configureRecallHookCommand(context);
     }),
     vscode.commands.registerCommand("agentResume.openDocumentation", () =>
       vscode.env.openExternal(vscode.Uri.parse(PANEL_DOC_README))

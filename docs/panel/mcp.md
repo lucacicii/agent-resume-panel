@@ -44,6 +44,15 @@ You can also copy ready-to-paste JSON / TOML snippets or copy a **Self-Install P
 3. Pick **Built-in Local MCP Runtime** (recommended). The extension installs a self-contained runtime to `~/.agent-resume-panel/bin/agent-resume-mcp.cjs` and writes the `agent-resume` MCP entry into each selected client config.
 4. Restart or reload the target AI client if needed.
 
+### Proactive Recall Hook
+
+MCP tools are passive: the model only calls them when it remembers to. For clients with user-prompt hooks, the extension can additionally inject a small **pointer card** before each prompt:
+
+- **Read-only, rarity-gated injection**: the hook skips slash commands, extracts a few terms from the prompt, and runs a dedicated FTS-only read-only query with a 200 ms SQLite busy timeout (no body `LIKE` scans, no fuzzy fallback, no index writes). A term is usable only if it exists in at most 5 sessions; injection requires either a very rare term (≤2 sessions), at least 2 rare terms, or an explicit recall cue with 1 rare term. Same-working-directory sessions win ties, and at most **3** hits (≤120-character excerpts) are injected, wrapped in `<agent-resume-recall>` with title, project, turn count, and body size. It always exits silently on errors or misses.
+- **Original transcript required**: the injected card only points at candidate sessions; the agent must call `get_session` before quoting or relying on a conclusion. Hits exclude the current session (matching by provider + session ID).
+- **Setup**: run **`Agent Resume: Configure Recall Hook…`** from the Command Palette or click **Configure Recall Hook…** in **Agent Resume Settings → Local MCP**. Registration installs `~/.agent-resume-panel/bin/agent-resume-hook.cjs` and a `UserPromptSubmit` hook into each selected client's settings; if that client's MCP server is not registered yet, it is registered automatically. Unregistering removes only entries containing the `--agent-resume-hook` marker and preserves your own hooks.
+- **Claude-compatible by default**: Claude Code declares this hook in its plugin manifest. External agent plugins can declare a `hook` section in `manifest.json` (`format: "json-claude-settings"`, `event`, `configPath`, optional `clientId`, `label`, `detectPaths`, `order`). **Protocol boundary:** both the config file writer and the stdin/stdout hook I/O protocol currently support only Claude Code's `json-claude-settings` format; supporting another agent protocol requires an extension addition with the matching config writer and Hook I/O adapter.
+
 ### Let an Agent Install & Configure Itself (Prompt)
 
 Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (or in **`Agent Resume: Configure Local MCP Server…`**). The extension automatically ensures `~/.agent-resume-panel/bin/agent-resume-mcp.cjs` is up to date, puts a complete prompt containing your exact runtime command and all client config schemas into your clipboard, and lets you paste it directly into any coding agent so it configures itself safely.
@@ -129,6 +138,15 @@ Click **Copy Agent Install Prompt** in **Agent Resume Settings → Local MCP** (
 2. 选择 **注册 / 更新本地客户端…** 并勾选需要接入的客户端。
 3. 选择 **内置本地 MCP 运行时**（推荐）：扩展会把单文件运行时释放到 `~/.agent-resume-panel/bin/agent-resume-mcp.cjs`，并自动按各客户端规范增量写入配置。
 4. 按目标客户端要求重启或重载 MCP 连接即可使用。
+
+### 主动召回 Hook
+
+MCP 工具是被动的，只有模型想起来调用时才会检索。对于支持 user-prompt hook 的客户端，扩展可以在每次提问前额外注入一张轻量**线索卡**：
+
+- **只读、稀有度门控注入**：Hook 会跳过 slash 命令，从提问中提取少量关键词，并执行独立的只读纯 FTS 查询（SQLite busy_timeout 200ms；不扫 body 的 `LIKE`、不做 fuzzy 兜底、不写索引）。只有出现在至多 5 个会话中的词才算有效；触发注入需要至少一个极稀有词（≤2 个会话）、至少两个稀有词，或存在明确回忆提示且命中一个稀有词。同一工作目录的会话在排序中优先，最多注入 **3** 条历史会话线索（每条 ≤120 字符摘录），并用 `<agent-resume-recall>` 包裹，附带标题、项目、轮次与原文大小。出错或无命中时静默退出。
+- **必须读取原文**：线索卡只是候选会话指针；回答、引用或复述前必须先调用 `get_session` 读取原文。结果会按 provider + session ID 排除当前会话。
+- **配置方式**：在命令面板运行 **`Agent Resume: Configure Recall Hook…`**，或在 **Agent Resume 设置 → 本地 MCP** 点击 **配置召回 Hook…**。注册会安装 `~/.agent-resume-panel/bin/agent-resume-hook.cjs`，并向所选客户端的设置写入 `UserPromptSubmit` hook；若该客户端尚未注册 MCP，会自动补注册。注销只移除包含 `--agent-resume-hook` 标记的条目，保留用户自己的 hook。
+- **插件式扩展**：Claude Code 在其插件 manifest 中声明此能力；外部 Agent 插件也可以在 `manifest.json` 的 `hook` 段声明（`format: "json-claude-settings"`、`event`、`configPath`，以及可选的 `clientId`、`label`、`detectPaths`、`order`）。**协议边界**：配置写入器与 stdin/stdout Hook I/O 协议目前都只支持 Claude Code 的 `json-claude-settings` 格式；接入其他 Agent 协议需要扩展同时实现对应的配置写入器与 Hook I/O 适配器。
 
 ### 复制提示词让 Agent 自主安装
 

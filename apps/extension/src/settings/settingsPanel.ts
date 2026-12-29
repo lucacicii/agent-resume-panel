@@ -19,6 +19,7 @@ import {
   openMcpDocumentation,
   verifyMcpRegistration
 } from "../mcp/configureMcpCommand";
+import { getRecallHookStatusSummary } from "../hooks/configureRecallHookCommand";
 import { applySettingsPatch, loadSettingsSnapshot } from "./settingsIO";
 import { runPluginSelfCheck } from "../plugins/pluginHealth";
 
@@ -173,6 +174,14 @@ async function attachSettingsPanel(
       return;
     }
 
+    if (message.type === "configureRecallHook") {
+      await vscode.commands.executeCommand("agentResume.configureRecallHook");
+      if (settingsPanel) {
+        await sendInit(settingsPanel.webview, ctx);
+      }
+      return;
+    }
+
     if (message.type === "copyMcpPrompt") {
       await copyAgentInstallPrompt(ctx);
       if (settingsPanel) {
@@ -267,6 +276,7 @@ async function sendInit(webview: vscode.Webview, context: vscode.ExtensionContex
     sessionMenu: snapshot.sessionMenu,
     mcpStatus: getMcpStatusSummary(),
     mcpTools: getMcpToolsCatalog(),
+    recallHookStatus: getRecallHookStatusSummary(),
     activeSection,
     uiStrings: getSettingsUiStrings(),
     docLinks: {

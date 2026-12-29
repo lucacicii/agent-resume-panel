@@ -3,6 +3,7 @@ import type {
   AgentAliasRule,
   AgentCapabilities,
   AgentCliSpec,
+  AgentHookConfigFormat,
   AgentIconSpec,
   AgentMcpConfigFormat,
   AgentPluginManifest,
@@ -31,6 +32,8 @@ const MCP_FORMATS = new Set<AgentMcpConfigFormat>([
   "json-opencode",
   "toml-mcp_servers"
 ]);
+
+const HOOK_FORMATS: Record<AgentHookConfigFormat, true> = { "json-claude-settings": true };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -394,6 +397,41 @@ function normalizeMcp(raw: unknown, source: string): AgentPluginManifest["mcp"] 
   };
 }
 
+function normalizeHook(raw: unknown, source: string, fallbackLabel: string): AgentPluginManifest["hook"] {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!isRecord(raw)) {
+    throw new Error(`Invalid hook in ${source}: expected an object.`);
+  }
+  const format = raw.format === undefined ? "json-claude-settings" : raw.format;
+  if (typeof format !== "string" || !HOOK_FORMATS[format as AgentHookConfigFormat]) {
+    throw new Error(`Invalid hook.format in ${source}.`);
+  }
+  const configPath = asString(raw.configPath) ?? "{homeDir}/.{id}/settings.json";
+  validatePathTemplate(configPath, "hook.configPath", source);
+  const detectRaw = raw.detectPaths;
+  if (detectRaw !== undefined && (!Array.isArray(detectRaw) || detectRaw.some((x) => typeof x !== "string"))) {
+    throw new Error(`Invalid hook.detectPaths in ${source}: expected string[].`);
+  }
+  const detectPaths = Array.isArray(detectRaw)
+    ? (detectRaw as string[]).filter((x) => x.trim()).map((x) => x.trim())
+    : [configPath];
+  for (const item of detectPaths) {
+    validatePathTemplate(item, "hook.detectPaths", source);
+  }
+  const order = typeof raw.order === "number" && Number.isFinite(raw.order) ? raw.order : undefined;
+  return {
+    ...(asString(raw.clientId) ? { clientId: asString(raw.clientId) } : {}),
+    label: asString(raw.label) ?? fallbackLabel,
+    format: format as AgentHookConfigFormat,
+    event: asString(raw.event) ?? "UserPromptSubmit",
+    configPath,
+    detectPaths,
+    ...(order !== undefined ? { order } : {})
+  };
+}
+
 const TURN_FORMATS = new Set<AgentTurnFormat>(["generic", "chat", "codex", "claude", "pi", "grok", "cursor"]);
 
 function normalizeTurnSchema(raw: unknown, source: string): AgentTurnSchema | undefined {
@@ -502,6 +540,7 @@ export function validateAgentPluginManifest(
   const cli = normalizeCli(raw.cli, source);
   const acp = normalizeAcp(raw.acp, source);
   const mcp = normalizeMcp(raw.mcp, source);
+  const hook = normalizeHook(raw.hook, source, label);
   const sync = normalizeSync(raw.sync, source, home);
   const icon = normalizeIcon(raw.icon, id, source);
   const aliases = normalizeAliases(raw.aliases, source);
@@ -550,7 +589,8 @@ export function validateAgentPluginManifest(
     ...(turnSchema ? { turnSchema } : {}),
     ...(cli ? { cli } : {}),
     ...(acp ? { acp } : {}),
-    ...(mcp ? { mcp } : {})
+    ...(mcp ? { mcp } : {}),
+    ...(hook ? { hook } : {})
   };
 }
 
