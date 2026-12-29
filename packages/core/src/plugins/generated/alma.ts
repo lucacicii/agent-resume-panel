@@ -38,6 +38,14 @@ export const manifest: AgentPluginManifest = {
     format: "json-mcpServers",
     configPath: "{homeDir}/.config/alma/mcp.json",
     detectPaths: ["{homeDir}/.config/alma"]
+  },
+  hook: {
+    label: "Alma",
+    order: 10,
+    format: "json-alma-hooks",
+    event: "chat.message.willSend",
+    configPath: "{homeDir}/.config/alma/hooks.json",
+    detectPaths: ["{homeDir}/.config/alma/hooks.json", "{homeDir}/.config/alma"]
   }
 };
 

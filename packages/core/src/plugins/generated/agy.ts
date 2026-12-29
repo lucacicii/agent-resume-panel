@@ -62,6 +62,20 @@ export const manifest: AgentPluginManifest = {
       "{homeDir}/.gemini/antigravity",
       "{homeDir}/.gemini/config"
     ]
+  },
+  hook: {
+    clientId: "antigravity",
+    label: "Antigravity",
+    order: 3,
+    format: "json-agy-hooks",
+    event: "PreInvocation",
+    configPath: "{homeDir}/.gemini/config/hooks.json",
+    detectPaths: [
+      "{homeDir}/.gemini/config/hooks.json",
+      "{homeDir}/.gemini/antigravity-cli",
+      "{homeDir}/.gemini/antigravity",
+      "{homeDir}/.gemini/config"
+    ]
   }
 };
 

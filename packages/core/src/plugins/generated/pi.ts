@@ -52,6 +52,14 @@ export const manifest: AgentPluginManifest = {
     format: "json-mcpServers",
     configPath: "{homeDir}/.pi/agent/mcp.json",
     detectPaths: ["{homeDir}/.pi/agent"]
+  },
+  hook: {
+    label: "Pi",
+    order: 7,
+    format: "pi-extension",
+    event: "before_agent_start",
+    configPath: "{homeDir}/.pi/agent/extensions/agent-resume-recall.ts",
+    detectPaths: ["{homeDir}/.pi/agent/extensions/agent-resume-recall.ts", "{homeDir}/.pi/agent"]
   }
 };
 

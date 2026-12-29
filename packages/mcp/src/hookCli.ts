@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import {
   RECALL_CUE_RE,
@@ -31,37 +33,141 @@ interface HookCliArgs {
   hookProvider?: string;
 }
 
-interface HookAdapter {
-  parseInput(input: Record<string, unknown>): {
-    prompt: string;
-    sessionId?: string;
-    eventName?: string;
-    cwd?: string;
-  };
-  formatOutput(hookEventName: string, additionalContext: string): unknown;
+const AGY_SEEN_FILENAME = "agent-resume-hook-agy-seen.json";
+const AGY_SEEN_MAX_ENTRIES = 64;
+
+interface ParsedHookInput {
+  prompt: string;
+  sessionId?: string;
+  eventName?: string;
+  cwd?: string;
 }
 
+interface HookAdapter {
+  parseInput(input: Record<string, unknown>): ParsedHookInput;
+  shouldSkip?(parsed: ParsedHookInput): boolean;
+  formatOutput(hookEventName: string, additionalContext: string, parsed: ParsedHookInput): unknown;
+}
+
+function asNonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function agySeenStatePath(): string {
+  return path.join(os.tmpdir(), AGY_SEEN_FILENAME);
+}
+
+function hashPromptText(prompt: string): string {
+  return crypto.createHash("sha256").update(prompt).digest("hex").slice(0, 16);
+}
+
+function hasAgySeenPrompt(sessionId: string, prompt: string): boolean {
+  const hash = hashPromptText(prompt);
+  const statePath = agySeenStatePath();
+  let entries: Record<string, string> = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(statePath, "utf8")) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      entries = parsed as Record<string, string>;
+    }
+  } catch {
+    // ignore missing or corrupt cache
+  }
+  if (entries[sessionId] === hash) {
+    return true;
+  }
+  delete entries[sessionId];
+  entries[sessionId] = hash;
+  const keys = Object.keys(entries);
+  if (keys.length > AGY_SEEN_MAX_ENTRIES) {
+    for (const staleKey of keys.slice(0, keys.length - AGY_SEEN_MAX_ENTRIES)) {
+      delete entries[staleKey];
+    }
+  }
+  try {
+    const tmpPath = `${statePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(entries), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmpPath, statePath);
+  } catch {
+    // non-fatal dedupe cache write failure
+  }
+  return false;
+}
+
+const claudeHookAdapter: HookAdapter = {
+  parseInput(input) {
+    const sessionId = asNonEmptyString(input.session_id);
+    const eventName = typeof input.hook_event_name === "string" ? input.hook_event_name : undefined;
+    const cwd = asNonEmptyString(input.cwd);
+    return {
+      prompt: typeof input.prompt === "string" ? input.prompt : "",
+      ...(sessionId ? { sessionId } : {}),
+      ...(eventName ? { eventName } : {}),
+      ...(cwd ? { cwd } : {})
+    };
+  },
+  formatOutput(hookEventName, additionalContext) {
+    return {
+      hookSpecificOutput: {
+        hookEventName,
+        additionalContext
+      }
+    };
+  }
+};
+
 const HOOK_ADAPTERS: Record<string, HookAdapter> = {
-  "json-claude-settings": {
+  "json-claude-settings": claudeHookAdapter,
+  "json-mcode-hooks": claudeHookAdapter,
+  "json-agy-hooks": {
     parseInput(input) {
-      const sessionId =
-        typeof input.session_id === "string" && input.session_id.trim()
-          ? input.session_id.trim()
-          : undefined;
-      const eventName = typeof input.hook_event_name === "string" ? input.hook_event_name : undefined;
-      const cwd = typeof input.cwd === "string" && input.cwd.trim() ? input.cwd.trim() : undefined;
+      const sessionId = asNonEmptyString(input.conversationId);
+      const eventName = typeof input.hookEventName === "string" ? input.hookEventName : undefined;
+      const cwd = asNonEmptyString(input.cwd);
       return {
-        prompt: typeof input.prompt === "string" ? input.prompt : "",
+        prompt: typeof input.lastUserInput === "string" ? input.lastUserInput : "",
         ...(sessionId ? { sessionId } : {}),
         ...(eventName ? { eventName } : {}),
         ...(cwd ? { cwd } : {})
       };
     },
-    formatOutput(hookEventName, additionalContext) {
+    shouldSkip(parsed) {
+      const prompt = parsed.prompt.trim();
+      if (!prompt || !parsed.sessionId) {
+        return false;
+      }
+      return hasAgySeenPrompt(parsed.sessionId, prompt);
+    },
+    formatOutput(_hookEventName, additionalContext) {
       return {
-        hookSpecificOutput: {
-          hookEventName,
-          additionalContext
+        injectSteps: [
+          {
+            systemMessage: {
+              systemMessage: additionalContext
+            }
+          }
+        ]
+      };
+    }
+  },
+  "json-alma-hooks": {
+    parseInput(input) {
+      const payload =
+        input.input && typeof input.input === "object" && !Array.isArray(input.input)
+          ? (input.input as Record<string, unknown>)
+          : {};
+      const sessionId = asNonEmptyString(payload.threadId);
+      const eventName = typeof input.hook === "string" ? input.hook : undefined;
+      return {
+        prompt: typeof payload.content === "string" ? payload.content : "",
+        ...(sessionId ? { sessionId } : {}),
+        ...(eventName ? { eventName } : {})
+      };
+    },
+    formatOutput(_hookEventName, additionalContext, parsed) {
+      return {
+        updatedInput: {
+          content: `${additionalContext}\n\n${parsed.prompt}`
         }
       };
     }
@@ -180,7 +286,7 @@ function runRecallHook(
   hookEvent: string,
   hookProvider: string | undefined,
   adapter: HookAdapter
-): string | undefined {
+): { pointerCard: string; parsedInput: ParsedHookInput } | undefined {
   const trimmed = rawInput.trim();
   if (!trimmed) {
     return undefined;
@@ -202,6 +308,9 @@ function runRecallHook(
   }
   const prompt = parsedInput.prompt.trim();
   if (prompt.length < 2 || SLASH_COMMAND_RE.test(prompt)) {
+    return undefined;
+  }
+  if (adapter.shouldSkip?.(parsedInput)) {
     return undefined;
   }
 
@@ -226,7 +335,7 @@ function runRecallHook(
   if (!recall || recall.hits.length === 0) {
     return undefined;
   }
-  return formatPointerCard(recall.hits);
+  return { pointerCard: formatPointerCard(recall.hits), parsedInput };
 }
 
 function main(): void {
@@ -240,15 +349,15 @@ function main(): void {
     // querySessionRecall is synchronous but bounded: FTS-only queries with a 200ms
     // SQLite busy timeout and a hard result cap. No timeout race is needed because
     // a blocking sync call would not yield to timers anyway.
-    const pointerCard = runRecallHook(
+    const result = runRecallHook(
       rawInput,
       args.panelHome,
       args.hookEvent,
       args.hookProvider,
       adapter
     );
-    if (pointerCard) {
-      const output = adapter.formatOutput(args.hookEvent, pointerCard);
+    if (result) {
+      const output = adapter.formatOutput(args.hookEvent, result.pointerCard, result.parsedInput);
       fs.writeSync(1, `${JSON.stringify(output)}\n`);
     }
   } catch {

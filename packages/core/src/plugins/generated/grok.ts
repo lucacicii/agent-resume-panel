@@ -50,6 +50,14 @@ export const manifest: AgentPluginManifest = {
     format: "toml-mcp_servers",
     configPath: "{homeDir}/.grok/config.toml",
     detectPaths: ["{homeDir}/.grok"]
+  },
+  hook: {
+    label: "Grok Build",
+    order: 6,
+    format: "json-claude-settings",
+    event: "UserPromptSubmit",
+    configPath: "{homeDir}/.grok/hooks/agent-resume-recall.json",
+    detectPaths: ["{homeDir}/.grok/hooks/agent-resume-recall.json", "{homeDir}/.grok"]
   }
 };
 
@@ -61,6 +69,16 @@ export const hooks: AgentPluginHooks = {
       return {
         configPath: path.join(root, "config.toml"),
         detectPaths: [root]
+      };
+    }
+  },
+  hook: {
+    resolvePaths: ({ homeDir }) => {
+      const root = process.env.GROK_HOME?.trim() || path.join(homeDir, ".grok");
+      const configPath = path.join(root, "hooks", "agent-resume-recall.json");
+      return {
+        configPath,
+        detectPaths: [configPath, root]
       };
     }
   }

@@ -3564,7 +3564,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     {
       title: "Create Agent Resume Panel Plugin",
       description:
-        "Generate an Agent Resume Panel plugin (manifest.json, deterministic SVG icon, and plugin.cjs hook scaffold) for a new coding agent. Writes to <panelHome>/plugins/<id>/<version>/ and marks it pending approval: it is NOT loaded or executed until the user trusts it in VS Code (or enables agentResume.plugins.autoApproveGenerated). Provide at least one capability (sync, cli, acp, mcp, hook, settings, capabilities) and a home spec when sync is enabled. Code plugins must keep the generated first-line marker and export { manifest, hooks }. Declarative capabilities: home {settingKey, defaultPath, envVar}, sync {kind:'jsonl', sessionsSubdir, cwdField, titleField}, cli {resumeTemplate, newSessionTemplate, handoffTemplate} using {id},{cwd},{prompt},{handoffFile}, acp {command,args,description,supportsHandoff,clientCapabilitiesMeta}, mcp {clientId,label,format,configPath,detectPaths}, hook {clientId,label,format,event,configPath,detectPaths} (currently only format 'json-claude-settings'), settings, capabilities; set newSessionActionId to the command id consumed by project/editor new-session UI.",
+        "Generate an Agent Resume Panel plugin (manifest.json, deterministic SVG icon, and plugin.cjs hook scaffold) for a new coding agent. Writes to <panelHome>/plugins/<id>/<version>/ and marks it pending approval: it is NOT loaded or executed until the user trusts it in VS Code (or enables agentResume.plugins.autoApproveGenerated). Provide at least one capability (sync, cli, acp, mcp, hook, settings, capabilities) and a home spec when sync is enabled. Code plugins must keep the generated first-line marker and export { manifest, hooks }. Declarative capabilities: home {settingKey, defaultPath, envVar}, sync {kind:'jsonl', sessionsSubdir, cwdField, titleField}, cli {resumeTemplate, newSessionTemplate, handoffTemplate} using {id},{cwd},{prompt},{handoffFile}, acp {command,args,description,supportsHandoff,clientCapabilitiesMeta}, mcp {clientId,label,format,configPath,detectPaths}, hook {clientId,label,format,event,configPath,detectPaths} (format: 'json-claude-settings' | 'json-mcode-hooks' | 'json-agy-hooks' | 'json-alma-hooks' | 'pi-extension' | 'opencode-plugin'), settings, capabilities; set newSessionActionId to the command id consumed by project/editor new-session UI.",
       inputSchema: {
         id: z.string().optional().describe("Lowercase plugin id; derived from name when omitted."),
         name: z.string().min(1).describe("Display/name source for id derivation."),
@@ -3618,7 +3618,7 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
         hook: z.object({
           clientId: z.string().optional(),
           label: z.string().optional(),
-          format: z.enum(["json-claude-settings"]).optional(),
+          format: z.enum(["json-claude-settings", "json-mcode-hooks", "json-agy-hooks", "json-alma-hooks", "pi-extension", "opencode-plugin"]).optional(),
           event: z.string().optional(),
           configPath: z.string().optional(),
           detectPaths: z.array(z.string()).optional(),

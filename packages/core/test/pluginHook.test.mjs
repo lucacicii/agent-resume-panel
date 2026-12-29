@@ -25,16 +25,24 @@ function writeCodePlugin(panelHome, manifest) {
   return dir;
 }
 
-test("built-in Claude manifest declares the recall hook client", () => {
+test("built-in manifests declare recall hook clients for supported agents", () => {
   const claude = providerRegistry.get("claude");
   assert.ok(claude?.manifest.hook);
   assert.equal(claude.manifest.hook.label, "Claude Code");
   assert.equal(claude.manifest.hook.format, "json-claude-settings");
   assert.equal(claude.manifest.hook.event, "UserPromptSubmit");
-  assert.deepEqual(
-    providerRegistry.hookPlugins().map((plugin) => plugin.manifest.id),
-    ["claude"]
-  );
+  const ids = providerRegistry.hookPlugins().map((plugin) => plugin.manifest.id);
+  for (const expected of ["claude", "codex", "agy", "opencode", "grok", "pi", "omp", "alma"]) {
+    assert.ok(ids.includes(expected), `expected built-in hook plugin ${expected}`);
+  }
+  assert.equal(providerRegistry.get("opencode")?.manifest.hook?.format, "opencode-plugin");
+  assert.equal(providerRegistry.get("opencode")?.manifest.hook?.event, "chat.message");
+  assert.equal(providerRegistry.get("agy")?.manifest.hook?.format, "json-agy-hooks");
+  assert.equal(providerRegistry.get("agy")?.manifest.hook?.event, "PreInvocation");
+  assert.equal(providerRegistry.get("pi")?.manifest.hook?.format, "pi-extension");
+  assert.equal(providerRegistry.get("omp")?.manifest.hook?.format, "pi-extension");
+  assert.equal(providerRegistry.get("alma")?.manifest.hook?.format, "json-alma-hooks");
+  assert.equal(providerRegistry.get("cursor")?.manifest.hook, undefined);
 });
 
 test("hook manifest defaults event and detectPaths and rejects invalid format/path", () => {
@@ -56,6 +64,21 @@ test("hook manifest defaults event and detectPaths and rejects invalid format/pa
     configPath: "{homeDir}/.{id}/settings.json",
     detectPaths: ["{homeDir}/.{id}/settings.json"]
   });
+
+  for (const format of [
+    "json-claude-settings",
+    "json-mcode-hooks",
+    "json-agy-hooks",
+    "json-alma-hooks",
+    "pi-extension",
+    "opencode-plugin"
+  ]) {
+    const parsed = validateAgentPluginManifest(
+      { id: "fmt-hook", label: "Fmt", hook: { format } },
+      "test"
+    );
+    assert.equal(parsed.hook?.format, format);
+  }
 
   assert.throws(
     () =>

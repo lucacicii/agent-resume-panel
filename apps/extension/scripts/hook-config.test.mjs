@@ -300,3 +300,142 @@ test("recall hook command is platform-quoted and marked", () => {
   assert.match(winSpecial, /"C:\\Users\\a&b\\hook\.cjs"/);
   assert.match(winSpecial, /"100%"/);
 });
+
+test("recall hook writers handle mcode, agy, alma, gemini, and pi/omp extensions", () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "agent-resume-hook-multi-"));
+  try {
+    const clients = detectHookClients({ homeDir: tmpHome, platform: "darwin" });
+    const byId = (id) => {
+      const found = clients.find((entry) => entry.id === id);
+      assert.ok(found, `expected hook client ${id}`);
+      return found;
+    };
+    const spec = {
+      command: "/usr/local/bin/node",
+      args: [
+        "/tmp/panel/bin/agent-resume-hook.cjs",
+        "--panel-home",
+        "/tmp/panel",
+        "--hook-format",
+        "placeholder",
+        "--hook-event",
+        "placeholder",
+        "--hook-provider",
+        "demo"
+      ]
+    };
+
+    // Gemini CLI uses BeforeAgent with matcher "*"
+    fs.mkdirSync(path.join(tmpHome, ".gemini"), { recursive: true });
+    const gemini = byId("gemini");
+    upsertHookClientConfig(gemini, spec);
+    const geminiCfg = JSON.parse(fs.readFileSync(gemini.configPath, "utf8"));
+    assert.equal(geminiCfg.hooks.BeforeAgent[0].matcher, "*");
+    assert.equal(removeHookClientConfig(gemini), true);
+
+    // Antigravity preserves sibling hook definitions under ~/.gemini/config/hooks.json
+    const agy = byId("antigravity");
+    fs.mkdirSync(path.dirname(agy.configPath), { recursive: true });
+    fs.writeFileSync(
+      agy.configPath,
+      JSON.stringify({ "other-hook": { SessionStart: [{ type: "command", command: "echo hi" }] } }),
+      "utf8"
+    );
+    upsertHookClientConfig(agy, spec);
+    let agyCfg = JSON.parse(fs.readFileSync(agy.configPath, "utf8"));
+    assert.ok(agyCfg["other-hook"]);
+    assert.equal(agyCfg["agent-resume-recall"].PreInvocation[0].timeout, 10);
+    assert.equal(detectHookClients({ homeDir: tmpHome, platform: "darwin" }).find((c) => c.id === "antigravity")?.registered, true);
+    assert.equal(removeHookClientConfig(agy), true);
+    agyCfg = JSON.parse(fs.readFileSync(agy.configPath, "utf8"));
+    assert.ok(agyCfg["other-hook"]);
+    assert.equal(agyCfg["agent-resume-recall"], undefined);
+
+    // Alma uses matcher ".*" and millisecond timeout
+    const alma = byId("alma");
+    upsertHookClientConfig(alma, spec);
+    const almaCfg = JSON.parse(fs.readFileSync(alma.configPath, "utf8"));
+    assert.equal(almaCfg.hooks["chat.message.willSend"][0].matcher, ".*");
+    assert.equal(almaCfg.hooks["chat.message.willSend"][0].hooks[0].timeout, 10000);
+    assert.equal(removeHookClientConfig(alma), true);
+
+    // MiniMax Code requires top-level enabled: true and 0600 permissions
+    const mcodePluginId = "mcode-hook-test";
+    const mcodeManifest = validateAgentPluginManifest(
+      {
+        id: mcodePluginId,
+        label: "MiniMax Code",
+        hook: {
+          format: "json-mcode-hooks",
+          event: "UserPromptSubmit",
+          configPath: "{homeDir}/.minimax/hooks.json",
+          detectPaths: ["{homeDir}/.minimax"]
+        }
+      },
+      "test"
+    );
+    providerRegistry.register({
+      manifest: mcodeManifest,
+      source: "external",
+      hooks: {
+        hook: {
+          resolvePaths: (env) => ({
+            configPath: path.join(env.homeDir, ".minimax", "hooks.json"),
+            detectPaths: [path.join(env.homeDir, ".minimax")]
+          })
+        }
+      }
+    });
+    try {
+      const mcode = detectHookClients({ homeDir: tmpHome, platform: "darwin" }).find(
+        (entry) => entry.id === mcodePluginId
+      );
+      assert.ok(mcode);
+      upsertHookClientConfig(mcode, spec);
+      const mcodeCfg = JSON.parse(fs.readFileSync(mcode.configPath, "utf8"));
+      assert.equal(mcodeCfg.enabled, true);
+      assert.equal(mcodeCfg.hooks.UserPromptSubmit[0].hooks[0].timeout, 5);
+      if (process.platform !== "win32") {
+        assert.equal(fs.statSync(mcode.configPath).mode & 0o777, 0o600);
+      }
+      assert.equal(removeHookClientConfig(mcode), true);
+    } finally {
+      providerRegistry.unregister(mcodePluginId);
+    }
+
+    // Pi & OMP write managed TS extensions with normalized hook args and refuse unmanaged clobber
+    const omp = byId("omp");
+    upsertHookClientConfig(omp, spec);
+    const ompSrc = fs.readFileSync(omp.configPath, "utf8");
+    assert.match(ompSrc, new RegExp(RECALL_HOOK_MARKER));
+    assert.match(ompSrc, /OMPCODE/);
+    assert.match(ompSrc, /"json-claude-settings"/);
+    assert.match(ompSrc, /"UserPromptSubmit"/);
+    assert.equal(detectHookClients({ homeDir: tmpHome, platform: "darwin" }).find((c) => c.id === "omp")?.registered, true);
+    assert.equal(removeHookClientConfig(omp), true);
+    assert.equal(fs.existsSync(omp.configPath), false);
+
+    const pi = byId("pi");
+    fs.mkdirSync(path.dirname(pi.configPath), { recursive: true });
+    fs.writeFileSync(pi.configPath, "// user custom extension\n", "utf8");
+    const piInvalid = detectHookClients({ homeDir: tmpHome, platform: "darwin" }).find((c) => c.id === "pi");
+    assert.equal(piInvalid?.configInvalid, true);
+    assert.throws(() => upsertHookClientConfig(piInvalid, spec), /unmanaged extension/);
+    assert.throws(() => removeHookClientConfig(piInvalid), /unmanaged extension/);
+
+    // OpenCode writes a managed ESM plugin using chat.message and synthetic TextPart
+    const opencode = detectHookClients({ homeDir: tmpHome, xdgConfigHome: path.join(tmpHome, ".config"), platform: "darwin" }).find(
+      (entry) => entry.id === "opencode"
+    );
+    assert.ok(opencode, "expected opencode hook client");
+    upsertHookClientConfig(opencode, spec);
+    const ocSrc = fs.readFileSync(opencode.configPath, "utf8");
+    assert.match(ocSrc, new RegExp(RECALL_HOOK_MARKER));
+    assert.match(ocSrc, /"chat\.message"/);
+    assert.match(ocSrc, /synthetic: true/);
+    assert.equal(removeHookClientConfig(opencode), true);
+    assert.equal(fs.existsSync(opencode.configPath), false);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

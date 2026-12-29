@@ -966,3 +966,82 @@ test("recall hook drops common dotted JS methods so multiple calls do not bypass
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("recall hook supports json-mcode-hooks, json-agy-hooks (deduped), and json-alma-hooks", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agent-resume-hook-adapters-"));
+  const panelHome = path.join(tmpRoot, "panel-home");
+  const indexDbPath = searchIndexDbPath(panelHome);
+  try {
+    await ensureSearchIndexSchema(indexDbPath);
+    insertSessionDoc(indexDbPath, {
+      provider: "claude",
+      sessionId: "adapter-target",
+      title: "Adapter PROTOCOL_X_999 notes",
+      body: "PROTOCOL_X_999 decided to use structured recall cards.",
+      updatedAtMs: Date.UTC(2026, 11, 20, 10, 0, 0)
+    });
+
+    // json-mcode-hooks
+    const mcodeRes = runHook(
+      { hook_event_name: "UserPromptSubmit", prompt: "PROTOCOL_X_999", session_id: "mcode-1" },
+      panelHome,
+      5_000,
+      ["--hook-format", "json-mcode-hooks", "--hook-event", "UserPromptSubmit", "--hook-provider", "mcode"]
+    );
+    assert.equal(mcodeRes.status, 0, mcodeRes.stderr);
+    assert.match(
+      JSON.parse(mcodeRes.stdout).hookSpecificOutput.additionalContext,
+      /\[claude:adapter-target\]/
+    );
+
+    // json-agy-hooks injects once per (conversationId, lastUserInput)
+    const agyConv = `agy-test-${process.pid}-${Date.now()}`;
+    const agyArgs = ["--hook-format", "json-agy-hooks", "--hook-event", "PreInvocation", "--hook-provider", "agy"];
+    const agyRes1 = runHook(
+      { hookEventName: "PreInvocation", conversationId: agyConv, lastUserInput: "PROTOCOL_X_999" },
+      panelHome,
+      5_000,
+      agyArgs
+    );
+    assert.equal(agyRes1.status, 0, agyRes1.stderr);
+    const agyOut = JSON.parse(agyRes1.stdout);
+    assert.match(agyOut.injectSteps[0].systemMessage.systemMessage, /\[claude:adapter-target\]/);
+
+    const agyRes2 = runHook(
+      { hookEventName: "PreInvocation", conversationId: agyConv, lastUserInput: "PROTOCOL_X_999" },
+      panelHome,
+      5_000,
+      agyArgs
+    );
+    assert.equal(agyRes2.status, 0, agyRes2.stderr);
+    assert.equal(agyRes2.stdout, "", "duplicate PreInvocation for same prompt must not re-inject");
+
+    const agyRes3 = runHook(
+      { hookEventName: "PreInvocation", conversationId: agyConv, lastUserInput: "Recall PROTOCOL_X_999 again" },
+      panelHome,
+      5_000,
+      agyArgs
+    );
+    assert.equal(agyRes3.status, 0, agyRes3.stderr);
+    assert.match(
+      JSON.parse(agyRes3.stdout).injectSteps[0].systemMessage.systemMessage,
+      /\[claude:adapter-target\]/
+    );
+
+    // json-alma-hooks prepends recall card before the original prompt
+    const almaRes = runHook(
+      {
+        hook: "chat.message.willSend",
+        input: { threadId: "alma-1", content: "Explain PROTOCOL_X_999" }
+      },
+      panelHome,
+      5_000,
+      ["--hook-format", "json-alma-hooks", "--hook-event", "chat.message.willSend", "--hook-provider", "alma"]
+    );
+    assert.equal(almaRes.status, 0, almaRes.stderr);
+    const updatedContent = JSON.parse(almaRes.stdout).updatedInput.content;
+    assert.match(updatedContent, /<agent-resume-recall>[\s\S]*\[claude:adapter-target\][\s\S]*<\/agent-resume-recall>\n\nExplain PROTOCOL_X_999$/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

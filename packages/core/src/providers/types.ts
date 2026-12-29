@@ -135,7 +135,13 @@ export interface AgentMcpHooks {
   };
 }
 
-export type AgentHookConfigFormat = "json-claude-settings";
+export type AgentHookConfigFormat =
+  | "json-claude-settings"
+  | "json-mcode-hooks"
+  | "json-agy-hooks"
+  | "json-alma-hooks"
+  | "pi-extension"
+  | "opencode-plugin";
 
 export interface AgentHookSpec {
   /** Optional hook client id override when it differs from provider id. */

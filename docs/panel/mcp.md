@@ -51,7 +51,14 @@ MCP tools are passive: the model only calls them when it remembers to. For clien
 - **Read-only, rarity-gated injection**: the hook skips slash commands, extracts a few terms from the prompt, and runs a dedicated FTS-only read-only query with a 200 ms SQLite busy timeout (no body `LIKE` scans, no fuzzy fallback, no index writes). A term is usable only if it exists in at most 5 sessions; injection requires either a very rare term (≤2 sessions), at least 2 rare terms, or an explicit recall cue with 1 rare term. Same-working-directory sessions win ties, and at most **3** hits (≤120-character excerpts) are injected, wrapped in `<agent-resume-recall>` with title, project, turn count, and body size. It always exits silently on errors or misses.
 - **Original transcript required**: the injected card only points at candidate sessions; the agent must call `get_session` before quoting or relying on a conclusion. Hits exclude the current session (matching by provider + session ID).
 - **Setup**: run **`Agent Resume: Configure Recall Hook…`** from the Command Palette or click **Configure Recall Hook…** in **Agent Resume Settings → Local MCP**. Registration installs `~/.agent-resume-panel/bin/agent-resume-hook.cjs` and a `UserPromptSubmit` hook into each selected client's settings; if that client's MCP server is not registered yet, it is registered automatically. Unregistering removes only entries containing the `--agent-resume-hook` marker and preserves your own hooks.
-- **Claude-compatible by default**: Claude Code declares this hook in its plugin manifest. External agent plugins can declare a `hook` section in `manifest.json` (`format: "json-claude-settings"`, `event`, `configPath`, optional `clientId`, `label`, `detectPaths`, `order`). **Protocol boundary:** both the config file writer and the stdin/stdout hook I/O protocol currently support only Claude Code's `json-claude-settings` format; supporting another agent protocol requires an extension addition with the matching config writer and Hook I/O adapter.
+- **Plugin-declared & multi-protocol**: Claude Code, Codex CLI, Grok Build, Antigravity, OpenCode, Pi, OMP, and Alma declare their recall hook in their built-in plugin manifests, and Gemini CLI is included as a built-in client. External agent plugins can declare a `hook` section in `manifest.json` (`format`, `event`, `configPath`, plus optional `clientId`, `label`, `detectPaths`, `order`). Supported formats:
+  - `json-claude-settings`: Claude Code (`~/.claude/settings.json`), Codex CLI (`~/.codex/hooks.json`), Grok Build (`~/.grok/hooks/agent-resume-recall.json`), Gemini CLI (`~/.gemini/settings.json`, event `BeforeAgent` with `matcher: "*"`).
+  - `json-mcode-hooks`: MiniMax Code (`~/.minimax/hooks.json`; writes top-level `"enabled": true`, `timeout: 5`, mode `0600`).
+  - `json-agy-hooks`: Antigravity (`~/.gemini/config/hooks.json`, event `PreInvocation`, deduplicated per `(conversationId, lastUserInput)`).
+  - `json-alma-hooks`: Alma (`~/.config/alma/hooks.json`, event `chat.message.willSend`, `matcher: ".*"`, `timeout: 10000`, prepends card to `updatedInput.content`).
+  - `pi-extension`: Pi (`~/.pi/agent/extensions/agent-resume-recall.ts`) and OMP (`~/.omp/agent/extensions/agent-resume-recall.ts`) managed `before_agent_start` extensions.
+  - `opencode-plugin`: OpenCode (`~/.config/opencode/plugins/agent-resume-recall.js`) managed `chat.message` plugin appending a `synthetic: true` text part.
+  - Not configured: Cursor (`beforeSubmitPrompt` cannot inject context), Prime Agent (prompt hook contract unverified locally).
 
 ### Let an Agent Install & Configure Itself (Prompt)
 
@@ -146,7 +153,14 @@ MCP 工具是被动的，只有模型想起来调用时才会检索。对于支�
 - **只读、稀有度门控注入**：Hook 会跳过 slash 命令，从提问中提取少量关键词，并执行独立的只读纯 FTS 查询（SQLite busy_timeout 200ms；不扫 body 的 `LIKE`、不做 fuzzy 兜底、不写索引）。只有出现在至多 5 个会话中的词才算有效；触发注入需要至少一个极稀有词（≤2 个会话）、至少两个稀有词，或存在明确回忆提示且命中一个稀有词。同一工作目录的会话在排序中优先，最多注入 **3** 条历史会话线索（每条 ≤120 字符摘录），并用 `<agent-resume-recall>` 包裹，附带标题、项目、轮次与原文大小。出错或无命中时静默退出。
 - **必须读取原文**：线索卡只是候选会话指针；回答、引用或复述前必须先调用 `get_session` 读取原文。结果会按 provider + session ID 排除当前会话。
 - **配置方式**：在命令面板运行 **`Agent Resume: Configure Recall Hook…`**，或在 **Agent Resume 设置 → 本地 MCP** 点击 **配置召回 Hook…**。注册会安装 `~/.agent-resume-panel/bin/agent-resume-hook.cjs`，并向所选客户端的设置写入 `UserPromptSubmit` hook；若该客户端尚未注册 MCP，会自动补注册。注销只移除包含 `--agent-resume-hook` 标记的条目，保留用户自己的 hook。
-- **插件式扩展**：Claude Code 在其插件 manifest 中声明此能力；外部 Agent 插件也可以在 `manifest.json` 的 `hook` 段声明（`format: "json-claude-settings"`、`event`、`configPath`，以及可选的 `clientId`、`label`、`detectPaths`、`order`）。**协议边界**：配置写入器与 stdin/stdout Hook I/O 协议目前都只支持 Claude Code 的 `json-claude-settings` 格式；接入其他 Agent 协议需要扩展同时实现对应的配置写入器与 Hook I/O 适配器。
+- **插件式扩展与多协议支持**：Claude Code、Codex CLI、Grok Build、Antigravity、OpenCode、Pi、OMP、Alma 已在内置插件 manifest 中声明召回 hook，Gemini CLI 也作为内置客户端支持；外部 Agent 插件可在 `manifest.json` 的 `hook` 段声明（`format`、`event`、`configPath`，以及可选的 `clientId`、`label`、`detectPaths`、`order`）。当前支持的格式：
+  - `json-claude-settings`：Claude Code（`~/.claude/settings.json`）、Codex CLI（`~/.codex/hooks.json`）、Grok Build（`~/.grok/hooks/agent-resume-recall.json`）、Gemini CLI（`~/.gemini/settings.json`，事件 `BeforeAgent`，`matcher: "*"`）。
+  - `json-mcode-hooks`：MiniMax Code（`~/.minimax/hooks.json`，写入顶层 `"enabled": true`、`timeout: 5`、权限 `0600`）。
+  - `json-agy-hooks`：Antigravity（`~/.gemini/config/hooks.json`，事件 `PreInvocation`，按 `(conversationId, lastUserInput)` 去重）。
+  - `json-alma-hooks`：Alma（`~/.config/alma/hooks.json`，事件 `chat.message.willSend`，`matcher: ".*"`、`timeout: 10000`，将线索卡前置到 `updatedInput.content`）。
+  - `pi-extension`：Pi（`~/.pi/agent/extensions/agent-resume-recall.ts`）与 OMP（`~/.omp/agent/extensions/agent-resume-recall.ts`）受管 `before_agent_start` 扩展。
+  - `opencode-plugin`：OpenCode（`~/.config/opencode/plugins/agent-resume-recall.js`）受管 `chat.message` 插件，追加 `synthetic: true` 文本 part。
+  - 暂不接入：Cursor（`beforeSubmitPrompt` 不支持注入上下文）、Prime Agent（本机未验证 `before_agent_start` 契约）。
 
 ### 复制提示词让 Agent 自主安装
 

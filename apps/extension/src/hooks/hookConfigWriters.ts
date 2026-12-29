@@ -52,6 +52,15 @@ interface PersistedHookClientRecord {
 
 export const RECALL_HOOK_MARKER = "--agent-resume-hook";
 const PERSISTED_HOOK_CLIENTS_FILENAME = "hook-clients.json";
+const AGY_HOOK_NAME = "agent-resume-recall";
+const HOOK_CONFIG_FORMATS = [
+  "json-claude-settings",
+  "json-mcode-hooks",
+  "json-agy-hooks",
+  "json-alma-hooks",
+  "pi-extension",
+  "opencode-plugin"
+] as const;
 
 const HookGroupSchema = z.object({ hooks: z.array(z.unknown()) }).passthrough();
 const HookCommandEntrySchema = z.object({ type: z.literal("command"), command: z.string() }).passthrough();
@@ -61,7 +70,7 @@ const PersistedHookClientSchema = z.object({
   label: z.string().optional(),
   configPath: z.string().min(1),
   detectPaths: z.array(z.string()).optional(),
-  format: z.literal("json-claude-settings"),
+  format: z.enum(HOOK_CONFIG_FORMATS),
   event: z.string().min(1)
 });
 const PersistedHookStoreSchema = z.object({
@@ -177,14 +186,27 @@ export function getHookClientDefinitions(env: HookDetectEnvironment = {}): HookC
     .sort((a, b) => a.order - b.order || a.index - b.index)
     .map((entry) => entry.client);
 
+  const builtInClients: HookClientDefinition[] = [
+    ...live,
+    {
+      id: "gemini",
+      providerId: "gemini",
+      label: "Gemini CLI",
+      configPath: path.join(homeDir, ".gemini", "settings.json"),
+      detectPaths: [path.join(homeDir, ".gemini", "settings.json")],
+      format: "json-claude-settings",
+      event: "BeforeAgent"
+    }
+  ];
+
   if (!env.panelHome) {
-    return live;
+    return builtInClients;
   }
-  const liveProviderIds = new Set(live.map((client) => client.providerId));
+  const liveProviderIds = new Set(builtInClients.map((client) => client.providerId));
   const persisted = readPersistedHookClientRecords(env.panelHome)
     .filter((record) => !liveProviderIds.has(record.providerId))
     .map((record) => ({ ...record, persisted: true }));
-  return [...live, ...persisted];
+  return [...builtInClients, ...persisted];
 }
 
 function readOptionalFile(filePath: string): string | undefined {
@@ -285,9 +307,206 @@ function stripRecallHookGroups(root: Record<string, unknown>, filePath: string, 
   return true;
 }
 
+function hasAgyRecallHook(root: Record<string, unknown>, event: string): boolean {
+  const section = root[AGY_HOOK_NAME];
+  if (!section || typeof section !== "object" || Array.isArray(section)) {
+    return false;
+  }
+  const handlers = (section as Record<string, unknown>)[event];
+  return Array.isArray(handlers) && handlers.some(isOurHookEntry);
+}
+
+function stripAgyRecallHookHandlers(root: Record<string, unknown>, filePath: string, event: string): boolean {
+  const section = root[AGY_HOOK_NAME];
+  if (section === undefined) {
+    return false;
+  }
+  if (!section || typeof section !== "object" || Array.isArray(section)) {
+    throw new Error(`Expected "${AGY_HOOK_NAME}" to be a JSON object in ${filePath}`);
+  }
+  const sectionObj = section as Record<string, unknown>;
+  const handlers = sectionObj[event];
+  if (handlers === undefined) {
+    return false;
+  }
+  if (!Array.isArray(handlers)) {
+    throw new Error(`Expected "${AGY_HOOK_NAME}.${event}" to be an array in ${filePath}`);
+  }
+  const remaining = handlers.filter((entry) => !isOurHookEntry(entry));
+  if (remaining.length === handlers.length) {
+    return false;
+  }
+  if (remaining.length > 0) {
+    sectionObj[event] = remaining;
+  } else {
+    delete sectionObj[event];
+  }
+  if (Object.keys(sectionObj).length === 0) {
+    delete root[AGY_HOOK_NAME];
+  }
+  return true;
+}
+
+function normalizePiExtensionHookArgs(args: string[]): string[] {
+  const next: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--hook-format" || arg === "--hook-event") {
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--hook-format=") || arg.startsWith("--hook-event=")) {
+      continue;
+    }
+    next.push(arg);
+  }
+  next.push("--hook-format", "json-claude-settings", "--hook-event", "UserPromptSubmit");
+  if (!next.includes(RECALL_HOOK_MARKER)) {
+    next.push(RECALL_HOOK_MARKER);
+  }
+  return next;
+}
+
+function isManagedScriptFormat(format: AgentHookConfigFormat): boolean {
+  return format === "pi-extension" || format === "opencode-plugin";
+}
+
+function buildSubprocessRunHookLines(spec: HookLaunchSpec): string[] {
+  const args = normalizePiExtensionHookArgs(spec.args);
+  return [
+    `const HOOK_COMMAND = ${JSON.stringify(spec.command)};`,
+    `const HOOK_ARGS = ${JSON.stringify(args)};`,
+    ``,
+    `function runHook(payload) {`,
+    `  return new Promise((resolve) => {`,
+    `    let settled = false;`,
+    `    const done = (value) => {`,
+    `      if (settled) return;`,
+    `      settled = true;`,
+    `      resolve(value);`,
+    `    };`,
+    `    try {`,
+    `      const child = execFile(`,
+    `        HOOK_COMMAND,`,
+    `        HOOK_ARGS,`,
+    `        { timeout: 2000, maxBuffer: 1024 * 1024, windowsHide: true },`,
+    `        (err, stdout) => {`,
+    `          if (err || !stdout || !stdout.trim()) return done(undefined);`,
+    `          try {`,
+    `            const parsed = JSON.parse(stdout);`,
+    `            const text = parsed?.hookSpecificOutput?.additionalContext;`,
+    `            done(typeof text === "string" && text.trim() ? text : undefined);`,
+    `          } catch {`,
+    `            done(undefined);`,
+    `          }`,
+    `        }`,
+    `      );`,
+    `      child.on("error", () => done(undefined));`,
+    `      child.stdin?.end(JSON.stringify(payload));`,
+    `    } catch {`,
+    `      done(undefined);`,
+    `    }`,
+    `  });`,
+    `}`
+  ];
+}
+
+function buildPiExtensionSource(def: HookClientDefinition, spec: HookLaunchSpec): string {
+  const guardNested =
+    def.providerId === "omp" ? `  if (process.env.OMPCODE === "1") return;\n` : "";
+  return [
+    `// Agent Resume proactive recall extension (${RECALL_HOOK_MARKER})`,
+    `// Managed file: re-registering overwrites it. Add your own extensions beside it.`,
+    `// @ts-nocheck`,
+    `import { execFile } from "node:child_process";`,
+    ``,
+    ...buildSubprocessRunHookLines(spec),
+    ``,
+    `export default function agentResumeRecall(pi) {`,
+    guardNested + `  if (!pi || typeof pi.on !== "function") return;`,
+    `  pi.on("before_agent_start", async (event, ctx) => {`,
+    `    if (event?.messageType && event.messageType !== "user") return;`,
+    `    const prompt = typeof event?.prompt === "string" ? event.prompt : "";`,
+    `    if (!prompt.trim()) return;`,
+    `    const sessionId = ctx?.sessionManager?.getSessionId?.();`,
+    `    const cwd = ctx?.cwd || process.cwd();`,
+    `    const additionalContext = await runHook({`,
+    `      hook_event_name: "UserPromptSubmit",`,
+    `      prompt,`,
+    `      cwd,`,
+    `      ...(typeof sessionId === "string" && sessionId.trim() ? { session_id: sessionId.trim() } : {})`,
+    `    });`,
+    `    if (!additionalContext) return;`,
+    `    return {`,
+    `      message: {`,
+    `        customType: "agent-resume-recall",`,
+    `        content: additionalContext,`,
+    `        display: false`,
+    `      }`,
+    `    };`,
+    `  });`,
+    `}`,
+    ``
+  ].join("\n");
+}
+
+function buildOpenCodePluginSource(spec: HookLaunchSpec): string {
+  return [
+    `// Agent Resume proactive recall plugin for OpenCode (${RECALL_HOOK_MARKER})`,
+    `// Managed file: re-registering overwrites it. Add your own plugins beside it.`,
+    `import { execFile } from "node:child_process";`,
+    `import { randomBytes } from "node:crypto";`,
+    ``,
+    ...buildSubprocessRunHookLines(spec),
+    ``,
+    `function nextPartId() {`,
+    `  const hex = Date.now().toString(16).padStart(12, "0");`,
+    `  const rand = randomBytes(7).toString("hex");`,
+    `  return "prt_" + hex + rand;`,
+    `}`,
+    ``,
+    `export default {`,
+    `  id: "agent-resume-recall",`,
+    `  server: async (ctx) => ({`,
+    `    "chat.message": async (input, output) => {`,
+    `      const parts = Array.isArray(output?.parts) ? output.parts : null;`,
+    `      if (!parts) return;`,
+    `      if (parts.some((p) => typeof p?.text === "string" && p.text.includes("<agent-resume-recall>"))) return;`,
+    `      const prompt = parts`,
+    `        .filter((p) => p?.type === "text" && !p.synthetic && !p.ignored && typeof p.text === "string")`,
+    `        .map((p) => p.text)`,
+    `        .join("\\n")`,
+    `        .trim();`,
+    `      if (!prompt) return;`,
+    `      const sessionID = output?.message?.sessionID || input?.sessionID;`,
+    `      const messageID = output?.message?.id || input?.messageID;`,
+    `      if (typeof sessionID !== "string" || !sessionID || typeof messageID !== "string" || !messageID) return;`,
+    `      const cwd = ctx?.directory || ctx?.worktree || process.cwd();`,
+    `      const additionalContext = await runHook({`,
+    `        hook_event_name: "UserPromptSubmit",`,
+    `        prompt,`,
+    `        cwd,`,
+    `        session_id: sessionID`,
+    `      });`,
+    `      if (!additionalContext) return;`,
+    `      parts.push({`,
+    `        id: nextPartId(),`,
+    `        sessionID,`,
+    `        messageID,`,
+    `        type: "text",`,
+    `        text: additionalContext,`,
+    `        synthetic: true`,
+    `      });`,
+    `    }`,
+    `  })`,
+    `};`,
+    ``
+  ].join("\n");
+}
+
 function assertSupportedHookFormat(def: HookClientDefinition): void {
   const format: string = def.format;
-  if (format !== "json-claude-settings") {
+  if (!(HOOK_CONFIG_FORMATS as readonly string[]).includes(format)) {
     throw new Error(`Unsupported hook format "${format}" in ${def.configPath}`);
   }
 }
@@ -324,9 +543,17 @@ function inspectHookClientConfig(def: HookClientDefinition): {
   if (raw === undefined) {
     return { registered: false, configInvalid: false };
   }
+  if (isManagedScriptFormat(def.format)) {
+    const isOurs = raw.includes(RECALL_HOOK_MARKER);
+    return { registered: isOurs, configInvalid: !isOurs };
+  }
   try {
+    const root = parseJsonObjectSafe(raw, def.configPath);
     return {
-      registered: hasRecallHook(parseJsonObjectSafe(raw, def.configPath), def.event),
+      registered:
+        def.format === "json-agy-hooks"
+          ? hasAgyRecallHook(root, def.event)
+          : hasRecallHook(root, def.event),
       configInvalid: false
     };
   } catch {
@@ -357,10 +584,52 @@ export function upsertHookClientConfig(
 ): void {
   assertSupportedHookFormat(def);
   fs.mkdirSync(path.dirname(def.configPath), { recursive: true });
+  if (isManagedScriptFormat(def.format)) {
+    const existing = readOptionalFile(def.configPath);
+    if (existing !== undefined && !existing.includes(RECALL_HOOK_MARKER)) {
+      throw new Error(`Refusing to overwrite unmanaged extension file ${def.configPath}`);
+    }
+    const source =
+      def.format === "opencode-plugin"
+        ? buildOpenCodePluginSource(spec)
+        : buildPiExtensionSource(def, spec);
+    fs.writeFileSync(def.configPath, source, "utf8");
+    if (options.panelHome) {
+      persistHookClientRecord(options.panelHome, def);
+    }
+    return;
+  }
+
   const existingRaw = readOptionalFile(def.configPath) ?? "";
   const root = parseJsonObjectSafe(existingRaw, def.configPath);
-  stripRecallHookGroups(root, def.configPath, def.event);
+  const command = buildRecallHookCommand(spec);
 
+  if (def.format === "json-agy-hooks") {
+    stripAgyRecallHookHandlers(root, def.configPath, def.event);
+    const sectionRaw = root[AGY_HOOK_NAME];
+    const section =
+      sectionRaw && typeof sectionRaw === "object" && !Array.isArray(sectionRaw)
+        ? { ...(sectionRaw as Record<string, unknown>) }
+        : {};
+    const existingHandlers = section[def.event];
+    if (existingHandlers !== undefined && !Array.isArray(existingHandlers)) {
+      throw new Error(`Expected "${AGY_HOOK_NAME}.${def.event}" to be an array in ${def.configPath}`);
+    }
+    const handlers = Array.isArray(existingHandlers) ? [...existingHandlers] : [];
+    handlers.push({ type: "command", command, timeout: 10 });
+    section[def.event] = handlers;
+    root[AGY_HOOK_NAME] = section;
+    fs.writeFileSync(def.configPath, `${JSON.stringify(root, null, 2)}\n`, "utf8");
+    if (options.panelHome) {
+      persistHookClientRecord(options.panelHome, def);
+    }
+    return;
+  }
+
+  stripRecallHookGroups(root, def.configPath, def.event);
+  if (def.format === "json-mcode-hooks") {
+    root.enabled = true;
+  }
   if (root.hooks === undefined) {
     root.hooks = {};
   }
@@ -373,16 +642,22 @@ export function upsertHookClientConfig(
     throw new Error(`Expected "hooks.${def.event}" to be an array in ${def.configPath}`);
   }
   const groups = Array.isArray(existingGroups) ? [...existingGroups] : [];
-  groups.push({
-    hooks: [
-      {
-        type: "command",
-        command: buildRecallHookCommand(spec)
-      }
-    ]
-  });
+  if (def.format === "json-alma-hooks") {
+    groups.push({ matcher: ".*", hooks: [{ type: "command", command, timeout: 10000 }] });
+  } else if (def.format === "json-mcode-hooks") {
+    groups.push({
+      hooks: [{ type: "command", name: "Agent Resume Recall", command, timeout: 5 }]
+    });
+  } else if (def.event === "BeforeAgent") {
+    groups.push({ matcher: "*", hooks: [{ type: "command", command }] });
+  } else {
+    groups.push({ hooks: [{ type: "command", command }] });
+  }
   hooks[def.event] = groups;
   fs.writeFileSync(def.configPath, `${JSON.stringify(root, null, 2)}\n`, "utf8");
+  if (def.format === "json-mcode-hooks" && process.platform !== "win32") {
+    fs.chmodSync(def.configPath, 0o600);
+  }
   if (options.panelHome) {
     persistHookClientRecord(options.panelHome, def);
   }
@@ -396,10 +671,25 @@ export function removeHookClientConfig(
   const existingRaw = readOptionalFile(def.configPath);
   let removed = false;
   if (existingRaw !== undefined) {
-    const root = parseJsonObjectSafe(existingRaw, def.configPath);
-    if (stripRecallHookGroups(root, def.configPath, def.event)) {
-      fs.writeFileSync(def.configPath, `${JSON.stringify(root, null, 2)}\n`, "utf8");
+    if (isManagedScriptFormat(def.format)) {
+      if (!existingRaw.includes(RECALL_HOOK_MARKER)) {
+        throw new Error(`Refusing to remove unmanaged extension file ${def.configPath}`);
+      }
+      fs.rmSync(def.configPath, { force: true });
       removed = true;
+    } else {
+      const root = parseJsonObjectSafe(existingRaw, def.configPath);
+      const changed =
+        def.format === "json-agy-hooks"
+          ? stripAgyRecallHookHandlers(root, def.configPath, def.event)
+          : stripRecallHookGroups(root, def.configPath, def.event);
+      if (changed) {
+        fs.writeFileSync(def.configPath, `${JSON.stringify(root, null, 2)}\n`, "utf8");
+        if (def.format === "json-mcode-hooks" && process.platform !== "win32") {
+          fs.chmodSync(def.configPath, 0o600);
+        }
+        removed = true;
+      }
     }
   }
   const persistedRemoved = options.panelHome

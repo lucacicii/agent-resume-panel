@@ -33,7 +33,14 @@ const MCP_FORMATS = new Set<AgentMcpConfigFormat>([
   "toml-mcp_servers"
 ]);
 
-const HOOK_FORMATS: Record<AgentHookConfigFormat, true> = { "json-claude-settings": true };
+const HOOK_FORMATS: Record<AgentHookConfigFormat, true> = {
+  "json-claude-settings": true,
+  "json-mcode-hooks": true,
+  "json-agy-hooks": true,
+  "json-alma-hooks": true,
+  "pi-extension": true,
+  "opencode-plugin": true
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);

@@ -51,6 +51,14 @@ export const manifest: AgentPluginManifest = {
     format: "toml-mcp_servers",
     configPath: "{homeDir}/.codex/config.toml",
     detectPaths: ["{homeDir}/.codex"]
+  },
+  hook: {
+    label: "Codex CLI",
+    order: 2,
+    format: "json-claude-settings",
+    event: "UserPromptSubmit",
+    configPath: "{homeDir}/.codex/hooks.json",
+    detectPaths: ["{homeDir}/.codex/hooks.json", "{homeDir}/.codex"]
   }
 };
 
