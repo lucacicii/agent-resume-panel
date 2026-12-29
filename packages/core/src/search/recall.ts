@@ -558,6 +558,7 @@ export function querySessionRecall(request: SessionRecallRequest): SessionRecall
           b.entityCount - a.entityCount ||
           b.conceptCount - a.conceptCount ||
           Number(b.sameProject) - Number(a.sameProject) ||
+          Number(b.row.body_len > 0) - Number(a.row.body_len > 0) ||
           (sortRankByKey.get(a.row.doc_key) ?? a.bestRank) -
             (sortRankByKey.get(b.row.doc_key) ?? b.bestRank) ||
           b.row.updated_at_ms - a.row.updated_at_ms

@@ -97,6 +97,11 @@ export function isRecallStopword(term: string): boolean {
   return STOPWORDS.has(term.toLowerCase());
 }
 
+function isCommonDotMethodCall(term: string): boolean {
+  const methodMatch = DOTTED_METHOD_RE.exec(term);
+  return Boolean(methodMatch && COMMON_DOT_METHODS.has(methodMatch[1]));
+}
+
 export function isRecallEntityTerm(term: string): boolean {
   if (!term || term.length > MAX_TERM_CHARS || !ASCII_ONLY_RE.test(term)) {
     return false;
@@ -105,8 +110,7 @@ export function isRecallEntityTerm(term: string): boolean {
   if (STOPWORDS.has(lower) || CODE_KEYWORDS.has(lower)) {
     return false;
   }
-  const methodMatch = DOTTED_METHOD_RE.exec(term);
-  if (methodMatch && COMMON_DOT_METHODS.has(methodMatch[1])) {
+  if (isCommonDotMethodCall(term)) {
     return false;
   }
   if (SEPARATOR_ENTITY_RE.test(term)) {
@@ -326,7 +330,7 @@ export function extractRecallTerms(rawPrompt: string): RecallTerm[] {
       return;
     }
     const lower = term.toLowerCase();
-    if (STOPWORDS.has(lower) || CODE_KEYWORDS.has(lower)) {
+    if (STOPWORDS.has(lower) || CODE_KEYWORDS.has(lower) || isCommonDotMethodCall(term)) {
       return;
     }
     if (isPureCjkTerm(term)) {

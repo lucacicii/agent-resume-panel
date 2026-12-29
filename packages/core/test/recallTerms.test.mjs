@@ -65,6 +65,16 @@ test("extractRecallTerms strips recall phrases, URLs, and fence markers but keep
   assert.ok(fenced.includes("fooBar"));
   assert.equal(fenced.includes("const"), false, "code keywords should be filtered");
   assert.equal(fenced.includes("ts"), false, "fence language tag should be stripped");
+
+  const dotMethods = extractRecallTerms(
+    "```ts\nreturn items.map((item) => item.trim());\n```"
+  ).map((entry) => entry.term);
+  assert.equal(dotMethods.includes("items.map"), false, "common dotted JS method should be filtered");
+  assert.equal(dotMethods.includes("item.trim"), false, "common dotted JS method should be filtered");
+  assert.ok(
+    extractRecallTerms("check config.panelHome").some((entry) => entry.term === "config.panelHome" && entry.isEntity),
+    "non-common dotted identifier should still be kept as an entity"
+  );
 });
 
 test("isRecallEntityTerm classifies identifiers, camelCase, caps, and ordinary words", () => {

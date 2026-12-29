@@ -887,3 +887,82 @@ test("recall hook keeps BM25 order for non-entity matches even when the better m
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("recall hook prefers a session with body content over an empty-body duplicate title", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agent-resume-hook-nonempty-"));
+  const panelHome = path.join(tmpRoot, "panel-home");
+  const indexDbPath = searchIndexDbPath(panelHome);
+  try {
+    await ensureSearchIndexSchema(indexDbPath);
+    insertSessionDoc(indexDbPath, {
+      provider: "codex",
+      sessionId: "shell-empty",
+      title: "ACP_BODY_PREF_SPEC duplicate session",
+      body: "",
+      projectPath: "/demo/proj",
+      updatedAtMs: Date.UTC(2026, 11, 20, 10, 0, 0)
+    });
+    insertSessionDoc(indexDbPath, {
+      docType: "acp",
+      provider: "chat",
+      acpProvider: "codex",
+      sessionId: "acp-with-body",
+      title: "ACP_BODY_PREF_SPEC duplicate session",
+      body: "Full ACP conversation transcript discussing details. ".repeat(100),
+      projectPath: "/demo/proj",
+      updatedAtMs: Date.UTC(2026, 11, 20, 10, 0, 1)
+    });
+
+    const result = runHook(
+      {
+        hook_event_name: "UserPromptSubmit",
+        prompt: "ACP_BODY_PREF_SPEC duplicate session",
+        cwd: "/demo/proj"
+      },
+      panelHome
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+    assert.match(context, /\[chat:acp-with-body\]/);
+    assert.doesNotMatch(context, /\[codex:shell-empty\]/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("recall hook drops common dotted JS methods so multiple calls do not bypass gating", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agent-resume-hook-dotmethods-"));
+  const panelHome = path.join(tmpRoot, "panel-home");
+  const indexDbPath = searchIndexDbPath(panelHome);
+  try {
+    await ensureSearchIndexSchema(indexDbPath);
+    for (let i = 0; i < 6; i++) {
+      insertSessionDoc(indexDbPath, {
+        provider: "claude",
+        sessionId: `filler-${i}`,
+        title: `Filler ${i}`,
+        body: `run items loop with item value ${i}`,
+        updatedAtMs: Date.UTC(2026, 11, 10 + i, 10, 0, 0)
+      });
+    }
+    insertSessionDoc(indexDbPath, {
+      provider: "claude",
+      sessionId: "dot-1",
+      title: "Review notes",
+      body: "Example snippet: items.map((item) => item.trim());",
+      updatedAtMs: Date.UTC(2026, 11, 20, 10, 0, 0)
+    });
+
+    const result = runHook(
+      {
+        hook_event_name: "UserPromptSubmit",
+        prompt: "```ts\nexport async function run(items: string[]) {\n  return items.map((item) => item.trim());\n}\n```"
+      },
+      panelHome
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, "");
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
