@@ -213,20 +213,40 @@ function readJsonObject(filePath: string): Record<string, unknown> {
   }
 }
 
-function resolveHookIndexDbPath(explicitPanelHome?: string): string {
+function resolveHookPanelHome(explicitPanelHome?: string): string {
   const defaultHome = resolvePanelHome();
   const rootSettings = readJsonObject(settingsPath(defaultHome));
   const settingsPanelHome =
     typeof rootSettings.panelHome === "string" && rootSettings.panelHome.trim()
       ? rootSettings.panelHome.trim()
       : undefined;
-  const panelHome = resolvePanelHome(
+  return resolvePanelHome(
     explicitPanelHome?.trim() ||
       process.env.AGENT_RESUME_PANEL_HOME?.trim() ||
       settingsPanelHome ||
       undefined
   );
-  return searchIndexDbPath(panelHome);
+}
+
+interface HookLogEntry {
+  promptHash: string;
+  sessionId?: string;
+  hookProvider?: string;
+  cwd?: string;
+  hits: string[];
+}
+
+function appendHookLog(panelHome: string, entry: HookLogEntry): void {
+  try {
+    const settings = readJsonObject(settingsPath(panelHome));
+    if (settings.recallHookLog !== true) {
+      return;
+    }
+    const logPath = path.join(panelHome, "recall-hook.log");
+    fs.appendFileSync(logPath, `${JSON.stringify({ ts: Date.now(), ...entry })}\n`, "utf8");
+  } catch {
+    // Logging must never break the hook's silent, non-blocking contract.
+  }
 }
 
 function truncateInline(raw: string, maxChars: number): string {
@@ -319,7 +339,8 @@ function runRecallHook(
     return undefined;
   }
 
-  const indexDbPath = resolveHookIndexDbPath(explicitPanelHome);
+  const panelHome = resolveHookPanelHome(explicitPanelHome);
+  const indexDbPath = searchIndexDbPath(panelHome);
   if (!fs.existsSync(indexDbPath)) {
     return undefined;
   }
@@ -335,6 +356,13 @@ function runRecallHook(
   if (!recall || recall.hits.length === 0) {
     return undefined;
   }
+  appendHookLog(panelHome, {
+    promptHash: hashPromptText(prompt),
+    ...(parsedInput.sessionId ? { sessionId: parsedInput.sessionId } : {}),
+    ...(hookProvider ? { hookProvider } : {}),
+    ...(parsedInput.cwd ? { cwd: parsedInput.cwd } : {}),
+    hits: recall.hits.map((hit) => `${hit.provider}:${hit.id}`)
+  });
   return { pointerCard: formatPointerCard(recall.hits), parsedInput };
 }
 

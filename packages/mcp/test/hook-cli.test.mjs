@@ -1045,3 +1045,43 @@ test("recall hook supports json-mcode-hooks, json-agy-hooks (deduped), and json-
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("recall hook writes opt-in JSONL log only when recallHookLog is enabled", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agent-resume-hook-log-"));
+  const panelHome = path.join(tmpRoot, "panel-home");
+  const indexDbPath = searchIndexDbPath(panelHome);
+  try {
+    await ensureSearchIndexSchema(indexDbPath);
+    insertSessionDoc(indexDbPath, {
+      provider: "codex",
+      sessionId: "logged-session",
+      title: "Quasar telemetry migration",
+      body: "We fixed the quasar telemetry wiring bug during the migration.",
+      updatedAtMs: Date.UTC(2026, 11, 20, 10, 0, 0)
+    });
+    const input = {
+      hook_event_name: "UserPromptSubmit",
+      session_id: "current-session",
+      prompt: "How did we fix the quasar telemetry bug?"
+    };
+    const logPath = path.join(panelHome, "recall-hook.log");
+
+    const disabled = runHook(input, panelHome);
+    assert.equal(disabled.status, 0, disabled.stderr);
+    assert.equal(fs.existsSync(logPath), false, "no log file without the flag");
+
+    fs.writeFileSync(path.join(panelHome, "settings.json"), JSON.stringify({ recallHookLog: true }), "utf8");
+    const enabled = runHook(input, panelHome);
+    assert.equal(enabled.status, 0, enabled.stderr);
+    assert.equal(fs.existsSync(logPath), true, "log file created when flag is on");
+    const lines = fs.readFileSync(logPath, "utf8").trim().split("\n");
+    assert.equal(lines.length, 1);
+    const entry = JSON.parse(lines[0]);
+    assert.match(entry.promptHash, /^[0-9a-f]{16}$/);
+    assert.equal(entry.sessionId, "current-session");
+    assert.deepEqual(entry.hits, ["codex:logged-session"]);
+    assert.equal(typeof entry.ts, "number");
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

@@ -43,6 +43,21 @@ try {
   NodeDatabaseSync = null;
 }
 
+export interface SessionRecallOptions {
+  /** Maximum document frequency for an ordinary term to be accepted (default 5). */
+  rareMaxDf?: number;
+  /** Maximum document frequency for a very-rare term (default 2). */
+  veryRareMaxDf?: number;
+  /** Maximum recency bonus for equal-entity ties (default 1.5). */
+  entityRecencyBonus?: number;
+  /** Recency decay scale in milliseconds (default 60 days). */
+  entityRecencyScaleMs?: number;
+  /** Disable the entity-term bypass of the concept-count gate. */
+  disableEntityGate?: boolean;
+  /** Disable the bounded recency boost. */
+  disableRecencyBoost?: boolean;
+}
+
 export interface SessionRecallRequest {
   indexDbPath: string;
   /** Candidate terms extracted from the prompt (already stopword/short-term filtered). */
@@ -57,6 +72,8 @@ export interface SessionRecallRequest {
   allowSingleRare?: boolean;
   /** Only consider documents updated at or before this timestamp (ms). Used for time-sliced evaluation. */
   asOfMs?: number;
+  /** Optional tuning knobs for ablations; defaults match production behavior. */
+  options?: SessionRecallOptions;
 }
 
 export interface SessionRecallHit {
@@ -162,8 +179,8 @@ function titleContainsAllTerms(title: string | null | undefined, terms: readonly
   return terms.every((term) => lowerTitle.includes(term.toLowerCase()));
 }
 
-function isRareCjkTerm(term: string, df: number): boolean {
-  if (df > VERY_RARE_MAX_DF || isRecallStopword(term)) {
+function isRareCjkTerm(term: string, df: number, veryRareMaxDf: number): boolean {
+  if (df > veryRareMaxDf || isRecallStopword(term)) {
     return false;
   }
   return [...term].length >= RARE_CJK_MIN_LENGTH && isPureCjkTerm(term);
@@ -283,12 +300,39 @@ export function querySessionRecall(request: SessionRecallRequest): SessionRecall
     const extraFilter = `${currentSessionFilter}${timeFilter}`;
     const extraParams = [...currentSessionParams, ...timeParams];
 
+    const options = request.options ?? {};
+    const rareMaxDf =
+      typeof options.rareMaxDf === "number" && Number.isFinite(options.rareMaxDf) && options.rareMaxDf >= 1
+        ? Math.floor(options.rareMaxDf)
+        : RARE_MAX_DF;
+    const veryRareMaxDf =
+      typeof options.veryRareMaxDf === "number" &&
+      Number.isFinite(options.veryRareMaxDf) &&
+      options.veryRareMaxDf >= 1
+        ? Math.floor(options.veryRareMaxDf)
+        : VERY_RARE_MAX_DF;
+    const entityRecencyBonus =
+      typeof options.entityRecencyBonus === "number" &&
+      Number.isFinite(options.entityRecencyBonus) &&
+      options.entityRecencyBonus >= 0
+        ? options.entityRecencyBonus
+        : ENTITY_RECENCY_MAX_BONUS;
+    const entityRecencyScaleMs =
+      typeof options.entityRecencyScaleMs === "number" &&
+      Number.isFinite(options.entityRecencyScaleMs) &&
+      options.entityRecencyScaleMs > 0
+        ? options.entityRecencyScaleMs
+        : ENTITY_RECENCY_SCALE_MS;
+    const disableEntityGate = options.disableEntityGate === true;
+    const disableRecencyBoost = options.disableRecencyBoost === true;
+    const dfCountLimit = rareMaxDf + 1;
+
     const countFtsTrigramStmt = db.prepare(
       `SELECT COUNT(*) AS cnt FROM (
          SELECT 1
          FROM search_docs_fts CROSS JOIN search_docs d ON d.id = search_docs_fts.rowid
          WHERE search_docs_fts MATCH ? AND d.doc_type IN ('session', 'acp') AND d.panel_archived = 0${extraFilter}
-         LIMIT ${DF_COUNT_LIMIT}
+         LIMIT ${dfCountLimit}
        );`
     );
     const countFtsCjkStmt = db.prepare(
@@ -296,7 +340,7 @@ export function querySessionRecall(request: SessionRecallRequest): SessionRecall
          SELECT 1
          FROM search_docs_cjk_fts CROSS JOIN search_docs d ON d.id = search_docs_cjk_fts.rowid
          WHERE search_docs_cjk_fts MATCH ? AND d.doc_type IN ('session', 'acp') AND d.panel_archived = 0${extraFilter}
-         LIMIT ${DF_COUNT_LIMIT}
+         LIMIT ${dfCountLimit}
        );`
     );
 
@@ -321,7 +365,7 @@ export function querySessionRecall(request: SessionRecallRequest): SessionRecall
     const statsByTerm = new Map(stats.map((stat) => [stat.term, stat]));
     const searchableStats = stats.filter((stat) => stat.kind);
     const accepted = searchableStats.filter(
-      (stat) => stat.df >= 1 && stat.df <= RARE_MAX_DF
+      (stat) => stat.df >= 1 && stat.df <= rareMaxDf
     );
     const acceptedTerms = accepted.map(({ term, df }) => ({ term, df }));
 
@@ -381,13 +425,15 @@ export function querySessionRecall(request: SessionRecallRequest): SessionRecall
         .map((term) => statsByTerm.get(term))
         .filter((stat): stat is TermStat => Boolean(stat));
       const matchesEntity = matchedStats.some((stat) => stat.isEntity);
-      const matchesRareCjk = matchedStats.some((stat) => isRareCjkTerm(stat.term, stat.df));
+      const matchesRareCjk = matchedStats.some((stat) =>
+        isRareCjkTerm(stat.term, stat.df, veryRareMaxDf)
+      );
       const matchesCueRare =
         request.allowSingleRare === true &&
-        matchedStats.some((stat) => stat.df <= VERY_RARE_MAX_DF);
+        matchedStats.some((stat) => stat.df <= veryRareMaxDf);
       const keep =
         candidate.conceptCount >= 2 ||
-        matchesEntity ||
+        (!disableEntityGate && matchesEntity) ||
         matchesRareCjk ||
         matchesCueRare;
       if (!keep) continue;
@@ -555,9 +601,9 @@ export function querySessionRecall(request: SessionRecallRequest): SessionRecall
       // Bounded recency boost for equal-entity ties: breaks near-tied BM25 length
       // differences in favor of newer updates without letting tangential recent hits
       // override strongly focused older sessions.
-      if (candidate.entityCount > 0 && maxUpdatedAtMs > 0) {
+      if (!disableRecencyBoost && candidate.entityCount > 0 && maxUpdatedAtMs > 0) {
         const ageMs = Math.max(0, maxUpdatedAtMs - (Number(candidate.row.updated_at_ms) || 0));
-        rank -= ENTITY_RECENCY_MAX_BONUS * Math.exp(-ageMs / ENTITY_RECENCY_SCALE_MS);
+        rank -= entityRecencyBonus * Math.exp(-ageMs / entityRecencyScaleMs);
       }
       sortRankByKey.set(candidate.row.doc_key, rank);
     }
