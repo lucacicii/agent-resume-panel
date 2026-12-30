@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.55.0]
+
 #### 新增
 
 - **Long Chat 调度台**：侧边栏最顶部新增全局唯一的「Long Chat」置顶入口（带实时运行/警示 worker 徽标，列表筛选回归纯粹的 All / CLI / ACP），点击即打开/聚焦以 `omp` ACP 启动的 Long Chat 面板（多 VS Code 窗口自动故障转移共享；在对话标签栏中以专属琥珀色调始终钉选在所有对话最左侧）；面板顶部合并上下文增长预算与原地 `/compact` 按钮并支持分色 Worker 警示，输入框支持 `@` 双栏自动补全（左栏 Agents、右栏项目列表，当前工作区置顶，支持模糊子序列/首字母过滤与 `@~` / `@/` 路径直达，方向键 `←`/`→` 切栏、`↑`/`↓` 选中，缺省自动回退当前 VS Code 工作区并在话题切换时通过 `list_projects` / `search_agent_resume` 自动识别项目），对话流提供专属空态模板、原地压缩分割线与按需浮现的活跃 Worker 状态条；挂载专用 MCP 工具 `dispatch_task` / `list_tasks` / `wait_task` / `send_task` / `stop_task` / `read_task`，支持多 Agent 流水线（规划 → A 实现 → B Review → 发回 A 反审查），Workers 抽屉支持按活跃/已结束分组、通过 `terminal.read` 实时查看后台静默运行的 worker 屏幕（不再自动弹出终端标签抢焦点，可按需点击「打开终端」接管）、持久化保留已关闭终端的派发记录并支持一键「恢复会话」或「预览」、`outputFile` 交付物一键打开与引用到对话，并与 Artifact 抽屉互斥。
@@ -1196,6 +1198,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.55.0]
 
 #### Added
 
