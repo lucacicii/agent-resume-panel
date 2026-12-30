@@ -39,6 +39,12 @@ export function defaultHerdrSocketPath(): string {
 /**
  * Pure TypeScript Unix Domain Socket client for herdr-core (hc).
  */
+export interface HcReadResult {
+  text: string;
+  complete?: boolean;
+  how?: string;
+}
+
 export class HcClient {
   private nextId = 1;
   private socketPath: string;
@@ -143,6 +149,10 @@ export class HcClient {
 
   getTerminal(terminal: string, timeoutMs?: number): Promise<HcTerminal> {
     return this.call<HcTerminal>("terminal.get", { terminal }, timeoutMs);
+  }
+
+  readTerminal(terminal: string, lines = 40, timeoutMs = 4000): Promise<HcReadResult> {
+    return this.call<HcReadResult>("terminal.read", { terminal, lines }, timeoutMs);
   }
 
   async runTerminal(params: HcRunParams): Promise<HcTerminal> {

@@ -877,12 +877,12 @@ function buildFilteredSessionsWhere(
 
 function buildSessionKindSqlWhere(alias: string, kind?: SessionKindFilter): string {
   if (kind === "acp") {
-    return ` AND ${alias}.provider = 'chat'`;
+    return ` AND ${alias}.provider = 'chat' AND COALESCE(${alias}.source, '') != 'long-chat'`;
   }
   if (kind === "cli") {
     return ` AND ${alias}.provider != 'chat'`;
   }
-  return "";
+  return ` AND NOT (${alias}.provider = 'chat' AND COALESCE(${alias}.source, '') = 'long-chat')`;
 }
 
 function escapeSql(value: string): string {

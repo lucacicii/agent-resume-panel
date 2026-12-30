@@ -1,6 +1,8 @@
 import * as fs from "node:fs/promises";
 import { providerRegistry } from "@agent-resume/core";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { DISPATCH_CHAT_ENV, registerDispatchTools } from "./dispatchTools.js";
+import { registerRecallTools } from "./recallTools.js";
 import {
   type AgentProvider,
   type CatalogArchiveScope,
@@ -663,6 +665,12 @@ export function createAgentResumeMcpServer(paths: McpResolvedPaths): McpServer {
     name: MCP_SERVER_NAME,
     version: MCP_SERVER_VERSION
   });
+
+  const dispatchChatId = process.env[DISPATCH_CHAT_ENV]?.trim();
+  if (dispatchChatId) {
+    registerDispatchTools(server, { panelHome: paths.panelHome, chatId: dispatchChatId });
+    registerRecallTools(server, { panelHome: paths.panelHome, chatId: dispatchChatId });
+  }
 
   let lastCatalogSyncMs = 0;
   let lastSearchSyncMs = 0;

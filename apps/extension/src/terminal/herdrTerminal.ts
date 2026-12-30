@@ -1126,6 +1126,8 @@ export async function launchCommandInHerdr(options: {
   name?: string;
   labels?: Record<string, string>;
   spaceId?: string;
+  background?: boolean;
+  size?: { cols: number; rows: number };
 }): Promise<LaunchCommandInHerdrResult> {
   const tracker = activeTracker;
   if (!tracker || !tracker.isDaemonAvailable()) {
@@ -1151,7 +1153,8 @@ export async function launchCommandInHerdr(options: {
       line: options.command,
       name: uniqueName,
       keep: true,
-      labels: options.labels
+      labels: options.labels,
+      ...(options.size ? { size: options.size } : {})
     });
   } catch (err) {
     if (uniqueName && isHerdrNameConflictError(err)) {
@@ -1160,11 +1163,17 @@ export async function launchCommandInHerdr(options: {
         line: options.command,
         name: undefined,
         keep: true,
-        labels: options.labels
+        labels: options.labels,
+        ...(options.size ? { size: options.size } : {})
       });
     } else {
       throw err;
     }
+  }
+
+  if (options.background) {
+    void tracker.refresh();
+    return { launched: true, prefillAddress: created.address };
   }
 
   let resolvedSpaceId = targetSpaceId;

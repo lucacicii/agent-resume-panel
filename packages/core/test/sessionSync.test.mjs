@@ -955,3 +955,104 @@ test("subagent visibility defaults to hidden across OMP, Pi, Prime, Claude, Open
     "prime:prime-main"
   ]);
 });
+
+test("excludes native omp sessions rooted in panelHome/long-chat from catalog sync", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agent-resume-long-chat-sync-"));
+  try {
+    const panelHome = path.join(root, "panel");
+    const longChatDir = path.join(panelHome, "long-chat");
+    const ompHome = path.join(root, "omp");
+    await mkdir(longChatDir, { recursive: true });
+    await jsonl(path.join(ompHome, "sessions", "long-chat-bucket", "2026-12-30T00-00-00Z_omp-lc-orphan.jsonl"), [
+      { type: "session", id: "omp-lc-orphan", cwd: longChatDir, timestamp: "2026-12-30T00:00:00Z" },
+      { type: "message", message: { role: "user", content: [{ type: "text", text: "Internal long chat turn" }] } }
+    ]);
+    await jsonl(path.join(ompHome, "sessions", "normal-bucket", "2026-12-30T00-00-00Z_omp-regular.jsonl"), [
+      { type: "session", id: "omp-regular", cwd: "/tmp/normal-project", timestamp: "2026-12-30T00:00:00Z" },
+      { type: "message", message: { role: "user", content: [{ type: "text", text: "Regular omp turn" }] } }
+    ]);
+
+    const opts = buildSyncOptions({
+      panelHome,
+      agentHomes: {
+        codexHome: path.join(root, "empty-codex"),
+        claudeHome: path.join(root, "empty-claude"),
+        antigravityHome: path.join(root, "empty-agy"),
+        grokHome: path.join(root, "empty-grok"),
+        opencodeHome: path.join(root, "empty-oc"),
+        piHome: path.join(root, "empty-pi"),
+        primeHome: path.join(root, "empty-prime"),
+        ompHome,
+        cursorHome: path.join(root, "empty-cursor"),
+        cursorIdeUserDataHome: path.join(root, "empty-cursor-ide"),
+        almaHome: path.join(root, "empty-alma")
+      }
+    });
+    await syncAgentSessions(opts);
+    const rows = await runSqliteJson(
+      opts.dbPath,
+      "SELECT provider, agent_session_id FROM sessions ORDER BY agent_session_id;"
+    );
+    assert.deepEqual(rows, [{ provider: "omp", agent_session_id: "omp-regular" }]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("preserves ACP record source='long-chat' across full catalog sync", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agent-resume-long-chat-source-"));
+  try {
+    const panelHome = path.join(root, "panel");
+    const longChatDir = path.join(panelHome, "long-chat");
+    await mkdir(longChatDir, { recursive: true });
+    await jsonl(path.join(panelHome, "acp", "sessions.jsonl"), [
+      {
+        id: "lc-1",
+        title: "Long Chat",
+        projectPath: longChatDir,
+        provider: "omp",
+        source: "long-chat",
+        createdAt: 1000,
+        updatedAt: 2000,
+        messageCount: 4
+      },
+      {
+        id: "acp-1",
+        title: "Regular ACP",
+        projectPath: "/tmp/regular",
+        provider: "omp",
+        createdAt: 1000,
+        updatedAt: 1500,
+        messageCount: 2
+      }
+    ]);
+
+    const opts = buildSyncOptions({
+      panelHome,
+      agentHomes: {
+        codexHome: path.join(root, "empty-codex"),
+        claudeHome: path.join(root, "empty-claude"),
+        antigravityHome: path.join(root, "empty-agy"),
+        grokHome: path.join(root, "empty-grok"),
+        opencodeHome: path.join(root, "empty-oc"),
+        piHome: path.join(root, "empty-pi"),
+        primeHome: path.join(root, "empty-prime"),
+        ompHome: path.join(root, "empty-omp"),
+        cursorHome: path.join(root, "empty-cursor"),
+        cursorIdeUserDataHome: path.join(root, "empty-cursor-ide"),
+        almaHome: path.join(root, "empty-alma")
+      }
+    });
+    await syncAgentSessions(opts);
+    const rows = await runSqliteJson(
+      opts.dbPath,
+      "SELECT agent_session_id, source FROM sessions WHERE provider = 'chat' ORDER BY agent_session_id;"
+    );
+    assert.deepEqual(rows, [
+      { agent_session_id: "acp-1", source: "acp" },
+      { agent_session_id: "lc-1", source: "long-chat" }
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

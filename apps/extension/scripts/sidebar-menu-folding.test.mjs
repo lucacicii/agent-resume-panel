@@ -131,6 +131,7 @@ function createFakeElement(tagName, id = "") {
 
 function createSidebarHarness() {
   const elements = new Map([
+    ["long-chat-bar", createFakeElement("button", "long-chat-bar")],
     ["tab-bar", createFakeElement("nav", "tab-bar")],
     ["toolbar-row", createFakeElement("div", "toolbar-row")],
     ["session-kind-bar", createFakeElement("div", "session-kind-bar")],
@@ -804,11 +805,38 @@ function menuButtonLabels(menuEl) {
     .map((btn) => btn.textContent);
   assert.deepEqual(tabLabels, ["Sessions", "GTD", "Notes"], "tab bar should render 3 tabs without ACP tab");
 
+  const longChatBar = h.elements.get("long-chat-bar");
+  assert.equal(
+    longChatBar.querySelectorAll(".long-chat-bar-title")[0]?.textContent,
+    "Long Chat",
+    "pinned top bar should render Long Chat entry"
+  );
+  longChatBar.dispatchEvent("click");
+  assert.ok(
+    h.postedMessages.some((m) => m.type === "toolbarAction" && m.action === "openLongChat"),
+    "clicking pinned Long Chat bar should open Long Chat"
+  );
+
+  h.sendState({
+    ...state,
+    longChatStatus: { working: 2, attention: 1, total: 3 }
+  });
+  assert.equal(
+    longChatBar.querySelectorAll(".long-chat-pill.working")[0]?.children[1]?.textContent,
+    "2",
+    "pinned top bar should show running worker count"
+  );
+  assert.equal(
+    longChatBar.querySelectorAll(".long-chat-pill.attention")[0]?.textContent,
+    "⚠ 1",
+    "pinned top bar should show attention worker badge"
+  );
+
   const kindPills = h.elements.get("session-kind-bar").querySelectorAll(".kind-pill");
   assert.deepEqual(
     kindPills.map((btn) => btn.textContent),
     ["All", "CLI", "ACP"],
-    "sessions tab should render All / CLI / ACP kind filter pills"
+    "sessions tab should render All / CLI / ACP kind filter pills without Long Chat"
   );
   assert.equal(kindPills[0].attributes["aria-checked"], "true");
 

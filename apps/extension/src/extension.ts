@@ -2,10 +2,16 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { providerRegistry, resolvePluginSettings, runSqliteReadOnlyJson } from "@agent-resume/core/extension";
+import { providerRegistry, resolvePluginSettings, runSqliteReadOnlyJson, setProjectAliasInCatalog, setProjectPinnedInCatalog } from "@agent-resume/core/extension";
 import { AcpChatManager, refreshAcpChatPanels } from "./acp/acpChatManager";
 import { AcpChatTreeProvider } from "./acp/acpChatTree";
-import { createAcpChatSession, panelHomeFromConfig, pickAcpAgentProvider } from "./acp/newSession";
+import {
+  createAcpChatSession,
+  findOrCreateLongChatSession,
+  longChatWorkspacePath,
+  panelHomeFromConfig,
+  pickAcpAgentProvider
+} from "./acp/newSession";
 import {
   acpStoreSelfWriteRemainingMs,
   findAcpRecordByNativeSession,
@@ -1056,6 +1062,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
     vscode.commands.registerCommand("agentResume.quickSwitchToggleScope", () => handleQuickSwitchToggleScope()),
     vscode.commands.registerCommand("agentResume.newSession", (node?: unknown, acpProvider?: unknown) =>
       newSession(context, tree, acpTree, acpChatManager, node, acpProvider)
+    ),
+    vscode.commands.registerCommand("agentResume.openLongChat", () =>
+      openLongChatSession(tree, acpTree, acpChatManager)
     ),
     vscode.commands.registerCommand("agentResume.openSession", (nodeOrSession?: unknown) => {
       const argument =
@@ -2180,6 +2189,25 @@ async function resolveProjectForNewSession(): Promise<string | undefined> {
   }
 
   return pickWorkspaceProject();
+}
+
+async function openLongChatSession(
+  tree: SessionTreeProvider,
+  acpTree: AcpChatTreeProvider,
+  acpChatManager: AcpChatManager
+): Promise<void> {
+  const record = await findOrCreateLongChatSession();
+  try {
+    const dbPath = loadCatalogSettings().dbPath;
+    const projectPath = longChatWorkspacePath(panelHomeFromConfig());
+    await setProjectAliasInCatalog(dbPath, projectPath, "Long Chat");
+  } catch {
+    // Alias is cosmetic; the chat still opens.
+  }
+  acpChatManager.open(record);
+  await refreshAcpChats(acpTree, false);
+  tree.refresh();
+  gtdTree?.refresh();
 }
 
 async function newSession(

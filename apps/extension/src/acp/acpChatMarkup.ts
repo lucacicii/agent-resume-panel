@@ -16,6 +16,14 @@ export const ACP_CHAT_MARKUP = `<div id="chat-workspace" class="chat-workspace">
         </div>
         <div class="header-actions">
           <span id="header-usage" class="header-usage" hidden></span>
+          <button id="long-chat-memory-btn" class="memory-pill-btn" type="button" hidden title="Compact context" aria-label="Compact context">
+            <svg class="memory-pill-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h12v1.5H2V2zm0 10.5h12V14H2v-1.5zM7.25 4.5h1.5v2.2l1.6-1.6 1.06 1.06L8 9.6 4.59 6.16 5.65 5.1l1.6 1.6V4.5z"/></svg>
+            <span id="long-chat-memory-label" class="memory-pill-label"></span>
+          </button>
+          <button id="dispatch-toggle" class="icon-btn dispatch-toggle" type="button" hidden title="Workers" aria-label="Workers">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3A1.5 1.5 0 0 1 3 1.5h10A1.5 1.5 0 0 1 14.5 3v10a1.5 1.5 0 0 1-1.5 1.5H3A1.5 1.5 0 0 1 1.5 13V3zm1.5 0v10h10V3H3zm1.4 2.3 2.8 2.2-2.8 2.2.9 1.1L9.5 7.5 5.3 4.2l-.9 1.1zm4.6 4.2v1.4h3V9.5H9z"/></svg>
+            <span id="dispatch-badge" class="dispatch-badge" hidden>0</span>
+          </button>
           <button id="reconnect" class="icon-btn" type="button" title="Reconnect" aria-label="Reconnect">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 2v4h-4l1.45-1.45A4.5 4.5 0 1 0 12.4 9.5h1.53A6 6 0 1 1 12 3.5L13.5 2z"/></svg>
           </button>
@@ -29,8 +37,10 @@ export const ACP_CHAT_MARKUP = `<div id="chat-workspace" class="chat-workspace">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.2 2.8 7l1.06-1.06L7.25 9.33V2h1.5v7.33l3.39-3.39L13.2 7 8 12.2z"/></svg>
       </button>
       <footer id="composer" class="composer-wrap">
+        <div id="dispatch-active-strip" class="dispatch-active-strip" hidden aria-label="Active workers"></div>
         <div id="composer-card" class="composer-card">
           <div id="slash-menu" class="slash-menu" hidden role="listbox"></div>
+          <div id="mention-menu" class="mention-menu" hidden role="dialog" aria-label="Mention agents and projects"></div>
           <div id="pending-images" class="pending-images" hidden></div>
           <textarea id="input" rows="1" placeholder="Message the agent…" aria-label="Message"></textarea>
           <div class="composer-toolbar">
@@ -52,6 +62,40 @@ export const ACP_CHAT_MARKUP = `<div id="chat-workspace" class="chat-workspace">
         </div>
       </footer>
     </div>
+    <aside id="dispatch-drawer" class="dispatch-drawer" hidden aria-label="Workers">
+      <div class="dispatch-drawer-header">
+        <span id="dispatch-title" class="dispatch-drawer-title">Workers</span>
+        <span id="dispatch-counts" class="dispatch-counts"></span>
+        <button id="dispatch-close" type="button" class="artifact-btn artifact-close-btn" title="Close" aria-label="Close">×</button>
+      </div>
+      <div class="dispatch-body">
+        <div id="dispatch-list" class="dispatch-list"></div>
+        <div id="dispatch-detail" class="dispatch-detail" hidden>
+          <div class="dispatch-detail-header">
+            <span id="dispatch-detail-name" class="dispatch-detail-name"></span>
+            <div class="dispatch-detail-actions">
+              <button id="dispatch-open" type="button" class="artifact-btn">Open terminal</button>
+              <button id="dispatch-preview" type="button" class="artifact-btn" hidden>Preview session</button>
+              <button id="dispatch-refresh" type="button" class="artifact-btn">Refresh</button>
+              <button id="dispatch-stop" type="button" class="artifact-btn">Stop</button>
+            </div>
+          </div>
+          <div id="dispatch-output-row" class="dispatch-output-row" hidden>
+            <span id="dispatch-output-name" class="dispatch-output-name"></span>
+            <div class="dispatch-output-actions">
+              <button id="dispatch-output-open" type="button" class="artifact-btn">Open file</button>
+              <button id="dispatch-output-cite" type="button" class="artifact-btn">Cite</button>
+            </div>
+          </div>
+          <pre id="dispatch-screen" class="dispatch-screen"></pre>
+          <div id="dispatch-input-row" class="dispatch-input-row">
+            <input id="dispatch-input" type="text" placeholder="Message worker…">
+            <button id="dispatch-send" type="button" class="artifact-btn">Send</button>
+          </div>
+          <div id="dispatch-notice" class="dispatch-notice" hidden></div>
+        </div>
+      </div>
+    </aside>
     <div id="artifact-resizer" class="artifact-resizer" hidden role="separator" aria-orientation="vertical"></div>
     <aside id="artifact-drawer" class="artifact-drawer" hidden aria-label="Artifact preview">
       <div class="artifact-drawer-header">

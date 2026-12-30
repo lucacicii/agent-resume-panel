@@ -60,6 +60,7 @@
   let artifactSeq = 0;
   let sessionArtifacts = [];
   let activeDrawerArtifactId = null;
+  let onDrawerOpenHook = null;
   let drawerMode = "preview";
   let drawerPanzoom = null;
   let drawerWheelHandler = null;
@@ -916,6 +917,13 @@
     const isDocType = artifact.type === "markdown" || artifact.type === "table";
     const isGraphicType = artifact.type === "mermaid" || artifact.type === "svg";
 
+    if (typeof onDrawerOpenHook === "function") {
+      try {
+        onDrawerOpenHook();
+      } catch {
+        // Ignore host drawer hook errors.
+      }
+    }
     drawer.hidden = false;
     if (resizer) resizer.hidden = false;
     if (badge) badge.textContent = badgeLabel(artifact.type, artifact.lang);
@@ -1422,6 +1430,10 @@
     applyDrawerUiStrings();
   }
 
+  function setOnOpen(callback) {
+    onDrawerOpenHook = typeof callback === "function" ? callback : null;
+  }
+
   return {
     detectArtifactType,
     extractArtifactTitle,
@@ -1434,6 +1446,7 @@
     tryEnhanceTable,
     openDrawer,
     closeDrawer,
+    setOnOpen,
     clearMessageArtifacts,
     resetSessionArtifacts,
     setUiStrings

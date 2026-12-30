@@ -155,9 +155,24 @@ export class AcpHostUdsServer {
           this.send(socket, { type: "ack", id: req.id, ok: true });
           await this.host.reconnect();
           return;
+        case "compact": {
+          const ok = await this.host.compactLongChat();
+          this.send(socket, {
+            type: "ack",
+            id: req.id,
+            ok,
+            ...(ok ? {} : { error: "Long Chat compaction is unavailable or the agent is busy." })
+          });
+          return;
+        }
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      // Only compact has a pending ack resolver; every other request type reports failures as an error event.
+      if (req.type === "compact") {
+        this.send(socket, { type: "ack", id: req.id, ok: false, error: message });
+        return;
+      }
       this.send(socket, { type: "error", id: req.id, message });
     }
   }

@@ -10,21 +10,40 @@ import {
   type AcpAgentCapabilitiesSummary,
   type AcpHostEvent,
   type AcpHostSnapshot,
+  type AcpMcpServer,
   type AcpMode,
   type AcpPendingPermission,
-  type AcpPermissionOutcome
+  type AcpPermissionOutcome,
+  type LongChatMemorySummary
 } from "@agent-resume/acp-host";
 import { expandHome } from "../history/pathUtils";
 import { t } from "../i18n";
 import { agentUriIconPath, buildWebviewAgentIconMap } from "../icons/agentIcons";
 import type { AcpStatusTracker } from "../status/acpStatusTracker";
 import { getAcpChatUiStrings } from "../webview/uiStrings";
-import { autoApprovePermissions, loadAcpAgentLaunch } from "./config";
+import {
+  getInstalledBundledMcpPath,
+  resolveBundledMcpSource,
+  resolveStableNodeCommand
+} from "../mcp/configureMcpCommand";
+import { assertAcpAgentCommandAvailable, autoApprovePermissions, loadAcpAgentLaunch } from "./config";
 import type { AcpChatHostSurface, AcpWebviewChatMessage } from "./acpChatSurface";
 import { acpWebviewAssetUris, acpWebviewResourceRoots } from "./acpWebviewAssets";
 import { ACP_CHAT_MARKUP } from "./acpChatMarkup";
 import { parseFileReference, resolveTargetFilePath, isPathInWorkspace } from "./fileNavigation";
-import { ensureHerdrAcpHost } from "./herdrAcpHost";
+import { ensureHerdrAcpHost, killHerdrAcpHost } from "./herdrAcpHost";
+import {
+  listDispatchTasks,
+  readDispatchTask,
+  sendDispatchTask,
+  startDispatchBridge,
+  stopDispatchTask,
+  type DispatchBridgeHandle
+} from "../dispatch/dispatchBridge";
+import { listDispatchableProviders, listProjects, providerRegistry } from "@agent-resume/core/extension";
+import { loadCatalogSettings } from "../catalog";
+import { getHerdrSessionTracker, revealHerdrTerminalByAddress } from "../terminal/herdrTerminal";
+import type { DispatchTask } from "@agent-resume/core/extension";
 import {
   getAcpRecord,
   IncomingAcpImage,
@@ -32,6 +51,7 @@ import {
   validateIncomingImages
 } from "./store";
 import {
+  AcpAgentLaunchConfig,
   AcpAvailableCommand,
   AcpChatMessage,
   AcpConfigOption,
@@ -61,6 +81,9 @@ interface WebviewSendPayload {
   filename?: string;
   encoding?: "utf8" | "base64";
   data?: string;
+  action?: "read" | "send" | "stop" | "open" | "preview";
+  taskId?: string;
+  lines?: number;
 }
 
 interface AcpPanelHostBridge {
@@ -76,6 +99,7 @@ interface AcpPanelHostBridge {
   }): void;
   resolvePermission(requestId: string, outcome: AcpPermissionOutcome): void;
   reconnect(): void;
+  compact(): Promise<{ ok: boolean; error?: string }>;
   close(): void;
 }
 
@@ -99,6 +123,7 @@ export class AcpChatPanel {
   private configOptions: AcpConfigOption[] = [];
   private availableCommands: AcpAvailableCommand[] = [];
   private usage?: AcpUsageInfo;
+  private longChatSummary?: LongChatMemorySummary;
   private readonly relayDeltaTextById = new Map<string, string>();
   private activeAcpSessionId?: string;
   private readonly initialPrompt?: string;
@@ -109,6 +134,14 @@ export class AcpChatPanel {
   private statusTrackerSub?: { dispose(): void };
   private lastPermissionPending = false;
   private disposed = false;
+  private dispatchPollTimer?: NodeJS.Timeout;
+  private dispatchTrackerSub?: vscode.Disposable;
+  private lastDispatchTasksJson = "";
+  private dispatchTasks: DispatchTask[] = [];
+  private dispatchPollSeq = 0;
+  private dispatchAppliedSeq = 0;
+  private dispatchBadge = "";
+  private dispatchBridgeHandle?: DispatchBridgeHandle;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -181,6 +214,9 @@ export class AcpChatPanel {
     this.surface.onDidReceiveMessage((message) => void this.handleMessage(message as WebviewSendPayload));
     this.surface.onDidChangeActive((active) => {
       this.statusTracker?.setPanelActive(this.record.id, active);
+      if (active && this.isLongChat()) {
+        this.dispatchBridgeHandle?.touch();
+      }
     });
     this.surface.onDidDispose(() => this.dispose());
     this.statusTracker?.registerPanel({
@@ -194,6 +230,7 @@ export class AcpChatPanel {
     this.statusTrackerSub = this.statusTracker?.onDidChange(() => {
       this.syncPermissionStatusToWebview();
     });
+    this.startDispatchPolling();
     void this.bootstrap();
   }
 
@@ -239,16 +276,29 @@ export class AcpChatPanel {
     }
     this.disposed = true;
     this.relayDeltaTextById.clear();
+    if (this.dispatchPollTimer) {
+      clearInterval(this.dispatchPollTimer);
+      this.dispatchPollTimer = undefined;
+    }
+    this.dispatchTrackerSub?.dispose();
+    this.dispatchTrackerSub = undefined;
     this.statusTrackerSub?.dispose();
     this.statusTrackerSub = undefined;
     this.statusTracker?.unregisterPanel(this.record.id);
     this.dismissActivePermissionQuickPick();
     this.hostBridge?.close();
     this.hostBridge = undefined;
+    if (this.dispatchBridgeHandle) {
+      void this.dispatchBridgeHandle.close();
+      this.dispatchBridgeHandle = undefined;
+    }
     this.onDispose();
   }
 
   private async bootstrap(): Promise<void> {
+    if (this.isLongChat() && !this.dispatchBridgeHandle) {
+      await this.startDispatchBridge();
+    }
     await this.reloadExternalStore();
     await this.ensureAgentSession();
     this.postInit();
@@ -298,26 +348,65 @@ export class AcpChatPanel {
       this.hostBridge?.close();
       this.hostBridge = undefined;
 
+      const launchConfig = loadAcpAgentLaunch(this.record.provider, { dispatchOnly: this.isLongChat() });
+      assertAcpAgentCommandAvailable(this.record.provider, launchConfig);
+
+      const mcpServers = await this.resolveDispatchMcpServers();
+      if (this.disposed) {
+        return;
+      }
+      if (this.isLongChat() && mcpServers.length === 0) {
+        throw new Error(
+          "Long Chat requires the bundled agent-resume MCP server, but it was not found. Reinstall the extension or build packages/mcp."
+        );
+      }
       // Prefer attaching to (or launching) a persistent `arp-acp` host inside an `hc` terminal.
-      const herdrEndpoint = await ensureHerdrAcpHost({
+      const herdrParams = {
         extensionUri: this.context.extensionUri,
         record: this.record,
         panelHome: this.panelHome,
         cwd,
-        launchConfig: loadAcpAgentLaunch(this.record.provider),
-        autoApprove: autoApprovePermissions()
-      });
+        launchConfig,
+        autoApprove: autoApprovePermissions(),
+        mcpServers
+      };
+      let herdrEndpoint = await ensureHerdrAcpHost(herdrParams);
       if (this.disposed) {
         return;
       }
       if (herdrEndpoint) {
-        const attached = await this.attachToHerdrHost(herdrEndpoint.socketPath);
-        if (attached) {
+        let attachStatus = await this.attachToHerdrHost(herdrEndpoint.socketPath);
+        if (attachStatus === "incompatible" && !this.disposed) {
+          const stopped = await killHerdrAcpHost(herdrEndpoint);
+          if (!stopped) {
+            throw new Error(
+              "An existing Herdr ACP host for this Long Chat is incompatible with dispatch-only mode and could not be stopped. Close its Herdr terminal and reconnect."
+            );
+          }
+          if (!this.disposed) {
+            herdrEndpoint = await ensureHerdrAcpHost(herdrParams);
+            if (herdrEndpoint && !this.disposed) {
+              attachStatus = await this.attachToHerdrHost(herdrEndpoint.socketPath);
+              if (attachStatus !== "attached") {
+                throw new Error(
+                  "The Herdr ACP host for this Long Chat did not accept dispatch-only configuration. Close its Herdr terminal and reconnect."
+                );
+              }
+            }
+          }
+        }
+        if (attachStatus === "attached") {
           this.isConnecting = false;
           if (!this.isRunning) {
             await this.sendInitialPromptIfNeeded();
           }
           return;
+        }
+        if (this.isLongChat() && !this.disposed) {
+          // Never fall back to an in-process host while a Herdr host may still own this chatId.
+          throw new Error(
+            "Could not attach to the Herdr ACP host for this Long Chat. Close its Herdr terminal and reconnect."
+          );
         }
       }
 
@@ -326,7 +415,7 @@ export class AcpChatPanel {
       }
 
       // Fall back to an in-process `AcpSessionHost` sharing the exact same event & snapshot contract.
-      await this.startInProcessHost(cwd);
+      await this.startInProcessHost(cwd, mcpServers, launchConfig);
     } catch (error) {
       this.isConnecting = false;
       const errorText = formatError(error);
@@ -340,18 +429,51 @@ export class AcpChatPanel {
     }
   }
 
-  private async startInProcessHost(cwd: string): Promise<void> {
+  /**
+   * Long Chat dispatchers get the panel MCP server attached per session with the chat id
+   * in env, enabling the dispatch_* tools without registering it globally.
+   */
+  private async resolveDispatchMcpServers(): Promise<AcpMcpServer[]> {
+    if (this.record.source !== "long-chat") {
+      return [];
+    }
+    const installed = getInstalledBundledMcpPath(this.panelHome);
+    const serverPath = fs.existsSync(installed)
+      ? installed
+      : resolveBundledMcpSource(this.context.extensionPath);
+    if (!serverPath) {
+      return [];
+    }
+    return [
+      {
+        name: "agent-resume-panel",
+        command: await resolveStableNodeCommand(),
+        args: [serverPath],
+        env: [
+          { name: "AGENT_RESUME_PANEL_HOME", value: this.panelHome },
+          { name: "AGENT_RESUME_DISPATCH_CHAT_ID", value: this.record.id }
+        ]
+      }
+    ];
+  }
+
+  private async startInProcessHost(
+    cwd: string,
+    mcpServers: AcpMcpServer[] = [],
+    launchConfig: AcpAgentLaunchConfig
+  ): Promise<void> {
     const host = new AcpSessionHost({
       panelHome: this.panelHome,
       chatId: this.record.id,
       provider: this.record.provider,
       projectPath: cwd,
       title: this.record.title,
-      launchConfig: loadAcpAgentLaunch(this.record.provider),
+      launchConfig,
       autoApprovePermissions: autoApprovePermissions(),
       clientName: "agent-resume-panel",
       useHc: false,
-      recordSource: "acp",
+      recordSource: this.isLongChat() ? "long-chat" : "acp",
+      mcpServers,
       onStderr: (text) => console.error(`[ACP ${this.record.provider}]`, text)
     });
 
@@ -387,6 +509,12 @@ export class AcpChatPanel {
       },
       reconnect: () => {
         void host.reconnect();
+      },
+      compact: async () => {
+        const compacted = await host.compactLongChat();
+        return compacted
+          ? { ok: true }
+          : { ok: false, error: "Cannot compact Long Chat while the agent is busy." };
       },
       close: () => {
         host.off("event", onEvent);
@@ -437,8 +565,22 @@ export class AcpChatPanel {
         if (this.usage) {
           this.post({ type: "usage", usage: this.usage });
         }
+        if (this.longChatSummary) {
+          this.post({ type: "longChat", longChat: this.longChatSummary });
+        }
+        if (this.isLongChat()) {
+          void this.pollDispatchTasks();
+          this.post({ type: "dispatchTasks", tasks: this.dispatchTasks });
+          void this.postDispatchProjects();
+        }
+        return;
+      case "dispatchAction":
+        await this.handleDispatchAction(message);
         return;
       case "send":
+        if (this.isLongChat()) {
+          this.dispatchBridgeHandle?.touch();
+        }
         await this.sendMessage(message.text ?? "", message.images ?? []);
         return;
       case "stop":
@@ -449,6 +591,22 @@ export class AcpChatPanel {
         return;
       case "setConfigOption":
         this.setConfigOption(message);
+        return;
+      case "compact":
+        if (this.isLongChat()) {
+          if (!this.hostBridge) {
+            this.post({ type: "error", message: "Agent is not connected." });
+            return;
+          }
+          try {
+            const result = await this.hostBridge?.compact();
+            if (result && !result.ok) {
+              this.post({ type: "error", message: result.error ?? "Long Chat compaction failed." });
+            }
+          } catch (error) {
+            this.post({ type: "error", message: `Long Chat compaction failed: ${formatError(error)}` });
+          }
+        }
         return;
       case "reconnect":
         if (this.hostBridge) {
@@ -491,6 +649,241 @@ export class AcpChatPanel {
           await this.saveArtifactFile(message.filename, message.data, message.encoding);
         }
         return;
+    }
+  }
+
+  private isLongChat(): boolean {
+    return this.record.source === "long-chat";
+  }
+
+  private async postDispatchProjects(): Promise<void> {
+    const homeDir = path.resolve(os.homedir());
+    const toDisplayPath = (rawPath: string): string => {
+      const resolved = path.resolve(rawPath);
+      if (resolved === homeDir) {
+        return "~";
+      }
+      if (resolved.startsWith(`${homeDir}${path.sep}`)) {
+        const rel = resolved.slice(homeDir.length + 1);
+        return `~/${rel.split(path.sep).join("/")}`;
+      }
+      return rawPath;
+    };
+    const workspacePaths = (vscode.workspace.workspaceFolders ?? []).map((folder) =>
+      path.resolve(folder.uri.fsPath)
+    );
+    const workspaceSet = new Set(workspacePaths);
+    let projects: Array<{
+      path: string;
+      displayPath: string;
+      name: string;
+      isCurrentWorkspace?: boolean;
+    }> = [];
+    try {
+      projects = (await listProjects(loadCatalogSettings().dbPath))
+        .filter((project) => project.localPath && !project.pathMissing)
+        .sort((a, b) => (b.lastSeenAtMs ?? 0) - (a.lastSeenAtMs ?? 0))
+        .slice(0, 100)
+        .map((project) => {
+          const localPath = project.localPath as string;
+          const resolved = path.resolve(localPath);
+          return {
+            path: localPath,
+            displayPath: toDisplayPath(localPath),
+            name: project.alias || path.basename(localPath),
+            ...(workspaceSet.has(resolved) ? { isCurrentWorkspace: true } : {})
+          };
+        });
+    } catch {
+      projects = [];
+    }
+    const existingResolved = new Set(projects.map((p) => path.resolve(p.path)));
+    for (const folder of vscode.workspace.workspaceFolders ?? []) {
+      const resolved = path.resolve(folder.uri.fsPath);
+      if (!existingResolved.has(resolved)) {
+        projects.unshift({
+          path: folder.uri.fsPath,
+          displayPath: toDisplayPath(folder.uri.fsPath),
+          name: folder.name || path.basename(folder.uri.fsPath),
+          isCurrentWorkspace: true
+        });
+      }
+    }
+    projects.sort((a, b) => Number(Boolean(b.isCurrentWorkspace)) - Number(Boolean(a.isCurrentWorkspace)));
+    if (this.disposed) {
+      return;
+    }
+    this.post({
+      type: "dispatchProjects",
+      projects
+    });
+  }
+
+  private async startDispatchBridge(): Promise<void> {
+    try {
+      const handle = await startDispatchBridge({ panelHome: this.panelHome, chatId: this.record.id });
+      if (this.disposed) {
+        await handle.close();
+        return;
+      }
+      this.dispatchBridgeHandle = handle;
+    } catch (error) {
+      this.post({
+        type: "error",
+        message: `Dispatch bridge unavailable: ${formatError(error)}`
+      });
+    }
+  }
+
+  private startDispatchPolling(): void {
+    if (!this.isLongChat() || this.dispatchPollTimer || this.dispatchTrackerSub) {
+      return;
+    }
+    void this.pollDispatchTasks(true);
+    const tracker = getHerdrSessionTracker();
+    if (tracker) {
+      this.dispatchTrackerSub = tracker.onDidChange(() => {
+        void this.pollDispatchTasks(false);
+      });
+    }
+    // Check every 3s while any worker is still working (needed for agents like omp that don't emit
+    // OSC 7501 status events), and relax to 15s when idle.
+    let idleTicks = 0;
+    this.dispatchPollTimer = setInterval(() => {
+      const hasWorking = this.dispatchTasks.some((task) => task.status === "working");
+      if (hasWorking) {
+        idleTicks = 0;
+        void this.pollDispatchTasks(false);
+        return;
+      }
+      idleTicks += 1;
+      if (idleTicks >= 5) {
+        idleTicks = 0;
+        void this.pollDispatchTasks(true);
+      }
+    }, 3_000);
+    this.dispatchPollTimer.unref?.();
+  }
+
+  private async pollDispatchTasks(refresh = false): Promise<void> {
+    if (this.disposed || !this.isLongChat()) {
+      return;
+    }
+    const seq = ++this.dispatchPollSeq;
+    let tasks: DispatchTask[];
+    try {
+      tasks = await listDispatchTasks(this.record.id, this.panelHome, { refresh });
+    } catch (error) {
+      console.error("[acp] dispatch task poll failed", error);
+      return;
+    }
+    // Keep the newest applied snapshot; an older poll that resolves late must not roll the list back.
+    if (this.disposed || seq <= this.dispatchAppliedSeq) {
+      return;
+    }
+    this.dispatchAppliedSeq = seq;
+    this.dispatchTasks = tasks;
+    const serialized = JSON.stringify(tasks);
+    if (serialized === this.lastDispatchTasksJson) {
+      return;
+    }
+    this.lastDispatchTasksJson = serialized;
+    this.post({ type: "dispatchTasks", tasks });
+    const active = tasks.filter((task) => task.status === "working").length;
+    const attention = tasks.filter((task) => task.status === "blocked" || task.status === "error").length;
+    const badge = active || attention ? ` · ${active}${attention ? ` ⚠${attention}` : ""}` : "";
+    this.dispatchBadge = badge;
+    this.surface.setTitle(`${this.title()}${badge}`);
+  }
+
+  private async handleDispatchAction(message: WebviewSendPayload): Promise<void> {
+    if (!this.isLongChat() || !message.taskId || !message.action) {
+      return;
+    }
+    try {
+      switch (message.action) {
+        case "read": {
+          const result = await readDispatchTask(
+            this.record.id,
+            message.taskId,
+            message.lines,
+            this.panelHome
+          );
+          this.post({ type: "dispatchScreen", ...result });
+          break;
+        }
+        case "send": {
+          const text = (message.text ?? "").trim();
+          if (!text) {
+            return;
+          }
+          await sendDispatchTask(this.record.id, message.taskId, text, this.panelHome);
+          this.post({
+            type: "dispatchNotice",
+            taskId: message.taskId,
+            key: "dispatchSent",
+            text: t("webview.acpChat.dispatchSent")
+          });
+          break;
+        }
+        case "stop": {
+          await stopDispatchTask(this.record.id, message.taskId, this.panelHome);
+          await this.pollDispatchTasks();
+          break;
+        }
+        case "open": {
+          let task = this.dispatchTasks.find((item) => item.taskId === message.taskId);
+          if (!task) {
+            await this.pollDispatchTasks(true);
+            task = this.dispatchTasks.find((item) => item.taskId === message.taskId);
+          }
+          if (!task) {
+            break;
+          }
+          if (task.terminalState === "live" && task.address) {
+            const revealed = await revealHerdrTerminalByAddress(task.address);
+            if (revealed) {
+              break;
+            }
+          }
+          if (task.sessionRef) {
+            await vscode.commands.executeCommand("agentResume.openSession", {
+              provider: task.sessionRef.provider,
+              id: task.sessionRef.id,
+              title: task.name || task.title || task.taskId,
+              projectPath: task.projectPath,
+              updatedAt: task.finishedAt || task.createdAt
+            });
+          } else if (task.address) {
+            await revealHerdrTerminalByAddress(task.address);
+          }
+          break;
+        }
+        case "preview": {
+          let task = this.dispatchTasks.find((item) => item.taskId === message.taskId);
+          if (!task) {
+            await this.pollDispatchTasks(true);
+            task = this.dispatchTasks.find((item) => item.taskId === message.taskId);
+          }
+          if (task?.sessionRef) {
+            await vscode.commands.executeCommand("agentResume.previewSession", {
+              provider: task.sessionRef.provider,
+              id: task.sessionRef.id,
+              title: task.name || task.title || task.taskId,
+              projectPath: task.projectPath,
+              updatedAt: task.finishedAt || task.createdAt
+            });
+          }
+          break;
+        }
+      }
+    } catch (error) {
+      this.post({
+        type: "dispatchNotice",
+        taskId: message.taskId,
+        text: formatError(error),
+        error: true
+      });
     }
   }
 
@@ -699,10 +1092,19 @@ export class AcpChatPanel {
 
   private postInit(): void {
     const iconMap = buildWebviewAgentIconMap(this.surface.webview, this.context.extensionUri);
+    const dispatchAgents = this.isLongChat()
+      ? listDispatchableProviders(providerRegistry).map((entry) => ({
+          id: entry.id,
+          label: entry.label,
+          icon: iconMap[entry.id]
+        }))
+      : undefined;
     this.post({
       type: "init",
       init: {
         chatId: this.record.id,
+        isLongChat: this.isLongChat(),
+        ...(dispatchAgents ? { dispatchAgents } : {}),
         title: this.record.title,
         projectPath: this.record.projectPath,
         provider: this.record.provider,
@@ -714,6 +1116,7 @@ export class AcpChatPanel {
         configOptions: this.configOptions,
         commands: this.availableCommands,
         usage: this.usage,
+        ...(this.longChatSummary ? { longChat: this.longChatSummary } : {}),
         isRunning: this.isRunning,
         isConnecting: this.isConnecting,
         status: this.isConnecting ? "connecting" : this.isRunning ? "running" : "ready",
@@ -722,16 +1125,25 @@ export class AcpChatPanel {
         uiStrings: getAcpChatUiStrings()
       }
     });
-    this.surface.setTitle(this.title());
+    this.surface.setTitle(`${this.title()}${this.dispatchBadge}`);
   }
 
-  private async attachToHerdrHost(socketPath: string): Promise<boolean> {
+  private async attachToHerdrHost(
+    socketPath: string
+  ): Promise<"attached" | "incompatible" | "failed"> {
     const client = new AcpHostSocketClient(socketPath);
     try {
       const snapshot = await client.connect();
       if (this.disposed) {
         client.close();
-        return false;
+        return "failed";
+      }
+      if (
+        this.isLongChat() &&
+        (!snapshot.mcpServerNames?.includes("agent-resume-panel") || snapshot.dispatchOnly !== true)
+      ) {
+        client.close();
+        return "incompatible";
       }
       this.hostClosingGracefully = false;
 
@@ -743,6 +1155,7 @@ export class AcpChatPanel {
         setConfigOption: (params) => client.setConfigOption(params),
         resolvePermission: (requestId, outcome) => client.resolvePermission(requestId, outcome),
         reconnect: () => client.reconnect(),
+        compact: () => client.compact(),
         close: () => client.close()
       };
       this.hostBridge = bridge;
@@ -768,10 +1181,10 @@ export class AcpChatPanel {
           this.post({ type: "status", status: "error", isRunning: false, isConnecting: false });
         }
       });
-      return true;
+      return "attached";
     } catch {
       client.close();
-      return false;
+      return "failed";
     }
   }
 
@@ -785,6 +1198,7 @@ export class AcpChatPanel {
     this.configOptions = snapshot.configOptions;
     this.availableCommands = snapshot.commands;
     this.usage = snapshot.usage;
+    this.longChatSummary = snapshot.longChat;
     this.isRunning = snapshot.isRunning;
     this.isConnecting = snapshot.isConnecting;
     this.hostImageUpload = snapshot.imageUpload;
@@ -816,6 +1230,9 @@ export class AcpChatPanel {
     }
     if (snapshot.usage) {
       this.post({ type: "usage", usage: snapshot.usage });
+    }
+    if (snapshot.longChat) {
+      this.post({ type: "longChat", longChat: snapshot.longChat });
     }
     if (snapshot.pendingPermission) {
       this.presentPermissionPrompt(snapshot.pendingPermission);
@@ -993,6 +1410,10 @@ export class AcpChatPanel {
         this.usage = event.usage;
         this.post({ type: "usage", usage: event.usage });
         break;
+      case "longChat":
+        this.longChatSummary = event.longChat;
+        this.post({ type: "longChat", longChat: event.longChat });
+        break;
       case "permissionRequest":
         this.presentPermissionPrompt(event.permission);
         break;
@@ -1097,6 +1518,10 @@ export class AcpChatPanel {
 
   private title(): string {
     const mode = this.currentModeId ? ` · ${this.currentModeId}` : "";
+    if (this.isLongChat()) {
+      const title = this.record.title && this.record.title !== "Long Chat" ? `: ${truncate(this.record.title, 28)}` : "";
+      return `Long Chat${mode}${title}`;
+    }
     const providerLabel = getProviderLabel(this.record.provider);
     return `ACP ${providerLabel}${mode}: ${truncate(this.record.title, 28)}`;
   }

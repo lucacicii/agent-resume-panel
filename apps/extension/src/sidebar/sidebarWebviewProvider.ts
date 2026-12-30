@@ -42,7 +42,8 @@ import { getMcpStatusSummary } from "../mcp/configureMcpCommand";
 import { NotesStore } from "../notes/notesStore";
 import { NotesTreeNode, NotesTreeProvider } from "../notes/notesTree";
 import { filterProjectNames } from "../projects/projectNameFilter";
-import { providerRegistry } from "@agent-resume/core/extension";
+import { DISPATCH_LABEL_CHAT, providerRegistry } from "@agent-resume/core/extension";
+import { mapDispatchStatus } from "../dispatch/dispatchTasks";
 import { isCodexIdePanelResumeAvailable } from "../terminal/codexIdePanel";
 import { getHerdrSessionTracker } from "../terminal/herdrTerminal";
 import {
@@ -450,6 +451,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
   private initialStateSent = false;
   private lastStaticJson = "";
   private lastActiveStatusJson: string | undefined;
+  private lastLongChatStatusJson: string | undefined;
   private lastHerdrAvailable: boolean | undefined;
   private cachedProviderIcons:
     | { webview: vscode.Webview; value: ReturnType<typeof buildWebviewAgentIconMap> }
@@ -486,6 +488,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     this.initialStateSent = false;
     this.lastStaticJson = "";
     this.lastActiveStatusJson = undefined;
+    this.lastLongChatStatusJson = undefined;
     this.lastHerdrAvailable = undefined;
     this.cachedProviderIcons = undefined;
   }
@@ -714,13 +717,21 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
     const summary = this.deps.statusService?.getSummary();
     const summaryJson = summary ? JSON.stringify(summary) : undefined;
     const activeStatusChanged = summaryJson !== this.lastActiveStatusJson;
+    const longChatStatus = summarizeLongChatWorkers(getHerdrSessionTracker()?.getTerminals() ?? []);
+    const longChatStatusJson = JSON.stringify(longChatStatus);
+    const longChatStatusChanged = longChatStatusJson !== this.lastLongChatStatusJson;
 
     if (needsFullState) {
       this.markTabsDirty(["sessions", "gtd"]);
       void this.postState();
       return;
     }
-    if (patchSessions.length === 0 && patchProjects.length === 0 && !activeStatusChanged) {
+    if (
+      patchSessions.length === 0 &&
+      patchProjects.length === 0 &&
+      !activeStatusChanged &&
+      !longChatStatusChanged
+    ) {
       // Nothing visible actually changed — skip the IPC round-trip entirely.
       return;
     }
@@ -748,9 +759,11 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       type: "statusPatch",
       sessions: patchSessions,
       ...(activeStatusChanged ? { activeStatus: summary ? { summary } : null } : {}),
+      ...(longChatStatusChanged ? { longChatStatus } : {}),
       ...(patchProjects.length > 0 ? { projects: patchProjects } : {})
     };
     this.lastActiveStatusJson = summaryJson;
+    this.lastLongChatStatusJson = longChatStatusJson;
     await this.view.webview.postMessage(message);
     if (measure) {
       const elapsed = Date.now() - startedAt;
@@ -818,6 +831,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
 
     const tracker = getHerdrSessionTracker();
     const herdrAvailable = Boolean(tracker?.isDaemonAvailable());
+    const longChatStatus = summarizeLongChatWorkers(tracker?.getTerminals() ?? []);
     const activeSummary = this.deps.statusService?.getSummary();
     if (activeSummary && activeSummary.attentionCount > 0) {
       this.view.badge = {
@@ -849,6 +863,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       activeStatus: activeSummary
         ? { summary: activeSummary }
         : undefined,
+      longChatStatus,
       currentProjectFilter: {
         enabled: this.deps.currentProjectFilter.isEnabled(),
         description: this.deps.currentProjectFilter.getDescriptionLabel() ?? ""
@@ -873,6 +888,7 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
       notesTab
     };
     this.lastActiveStatusJson = activeSummary ? JSON.stringify(activeSummary) : undefined;
+    this.lastLongChatStatusJson = JSON.stringify(longChatStatus);
     this.lastHerdrAvailable = herdrAvailable;
     this.initialStateSent = true;
     await this.view.webview.postMessage(message);
@@ -1279,6 +1295,9 @@ export class SidebarWebviewProvider implements vscode.WebviewViewProvider, vscod
         return;
       case "newAcpChat":
         await this.deps.onNewAcpChat();
+        return;
+      case "openLongChat":
+        await vscode.commands.executeCommand("agentResume.openLongChat");
         return;
       case "search":
         await vscode.commands.executeCommand("agentResume.search");
@@ -2138,6 +2157,27 @@ function sortCommandForMode(mode: ProjectSessionSortMode): string {
 
 function isSidebarTabId(value: unknown): value is SidebarTabId {
   return value === "sessions" || value === "gtd" || value === "notes";
+}
+
+function summarizeLongChatWorkers(
+  terminals: ReturnType<NonNullable<ReturnType<typeof getHerdrSessionTracker>>["getTerminals"]>
+): { working: number; attention: number; total: number } {
+  let working = 0;
+  let attention = 0;
+  let total = 0;
+  for (const terminal of terminals) {
+    if (!terminal.labels?.[DISPATCH_LABEL_CHAT]) {
+      continue;
+    }
+    total += 1;
+    const status = mapDispatchStatus(terminal);
+    if (status === "working") {
+      working += 1;
+    } else if (status === "blocked" || status === "error") {
+      attention += 1;
+    }
+  }
+  return { working, attention, total };
 }
 
 function isSessionKindFilter(value: unknown): value is SessionKindFilter {

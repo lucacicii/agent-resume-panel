@@ -39,6 +39,14 @@ export class AcpHostSocketClient extends EventEmitter {
     string,
     { resolve: (snap: AcpHostSnapshot) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
   >();
+  private readonly pendingAckResolvers = new Map<
+    string,
+    {
+      resolve: (ack: { ok: boolean; error?: string }) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
 
   constructor(readonly socketPath: string) {
     super();
@@ -98,6 +106,14 @@ export class AcpHostSocketClient extends EventEmitter {
               pending.resolve(event.snapshot);
             }
           }
+          if (event.type === "ack" && event.id) {
+            const pending = this.pendingAckResolvers.get(event.id);
+            if (pending) {
+              this.pendingAckResolvers.delete(event.id);
+              clearTimeout(pending.timer);
+              pending.resolve({ ok: event.ok, ...(event.error ? { error: event.error } : {}) });
+            }
+          }
           this.emit("event", event);
         } catch {
           /* ignore malformed line */
@@ -107,16 +123,25 @@ export class AcpHostSocketClient extends EventEmitter {
     }
   }
 
+  private rejectPendingRequests(message: string): void {
+    for (const [id, pending] of this.pendingSnapshotResolvers) {
+      this.pendingSnapshotResolvers.delete(id);
+      clearTimeout(pending.timer);
+      pending.reject(new Error(message));
+    }
+    for (const [id, pending] of this.pendingAckResolvers) {
+      this.pendingAckResolvers.delete(id);
+      clearTimeout(pending.timer);
+      pending.reject(new Error(message));
+    }
+  }
+
   private handleClose(): void {
     if (this.closed) {
       return;
     }
     this.closed = true;
-    for (const [id, pending] of this.pendingSnapshotResolvers) {
-      this.pendingSnapshotResolvers.delete(id);
-      clearTimeout(pending.timer);
-      pending.reject(new Error("ACP host socket closed"));
-    }
+    this.rejectPendingRequests("ACP host socket closed");
     this.emit("close");
   }
 
@@ -174,8 +199,29 @@ export class AcpHostSocketClient extends EventEmitter {
     this.writeRequest({ type: "reconnect", id: crypto.randomUUID() });
   }
 
+  compact(): Promise<{ ok: boolean; error?: string }> {
+    const id = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingAckResolvers.delete(id);
+        reject(new Error("Timed out waiting for compact acknowledgement"));
+      }, 120_000);
+      this.pendingAckResolvers.set(id, { resolve, reject, timer });
+      try {
+        this.writeRequest({ type: "compact", id });
+      } catch (error) {
+        this.pendingAckResolvers.delete(id);
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
   close(): void {
-    this.closed = true;
+    if (!this.closed) {
+      this.closed = true;
+      this.rejectPendingRequests("ACP host socket closed");
+    }
     this.socket?.destroy();
     this.socket = undefined;
     this.removeAllListeners();

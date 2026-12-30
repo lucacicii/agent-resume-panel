@@ -16,6 +16,14 @@ export interface AcpAgentLaunchConfig {
   env?: Record<string, string>;
 }
 
+/** ACP `McpServerStdio` shape passed to `session/new` / `session/load` / `session/resume`. */
+export interface AcpMcpServer {
+  name: string;
+  command: string;
+  args: string[];
+  env: Array<{ name: string; value: string }>;
+}
+
 export interface AcpSessionRecord {
   id: string;
   title: string;
@@ -203,6 +211,17 @@ export interface AcpAgentCapabilitiesSummary {
   steering: boolean;
 }
 
+export interface LongChatMemorySummary {
+  compactCount: number;
+  factsCount: number;
+  summaryNodesCount: number;
+  sessionTokenGrowth: number;
+  sessionTokenBudget: number;
+  sessionCharGrowth: number;
+  sessionCharBudget: number;
+  isCompacting: boolean;
+}
+
 export interface AcpHostSnapshot {
   record: AcpSessionRecord;
   messages: AcpChatMessage[];
@@ -211,6 +230,7 @@ export interface AcpHostSnapshot {
   configOptions: AcpConfigOption[];
   commands: AcpAvailableCommand[];
   usage?: AcpUsageInfo;
+  longChat?: LongChatMemorySummary;
   status: AcpHostStatus;
   statusDetail?: string;
   isRunning: boolean;
@@ -220,6 +240,8 @@ export interface AcpHostSnapshot {
   pendingPermission: AcpPendingPermission | null;
   terminalAddress?: string;
   socketPath?: string;
+  mcpServerNames?: string[];
+  dispatchOnly?: boolean;
 }
 
 /** Messages sent from attached UDS client -> AcpSessionHost. */
@@ -238,6 +260,7 @@ export type AcpHostClientRequest =
     }
   | { type: "resolvePermission"; id?: string; requestId: string; outcome: AcpPermissionOutcome }
   | { type: "reconnect"; id?: string }
+  | { type: "compact"; id?: string }
   | { type: "ping"; id?: string };
 
 /** Events pushed from AcpSessionHost -> attached UDS clients. */
@@ -275,6 +298,7 @@ export type AcpHostEvent =
       capabilities?: AcpAgentCapabilitiesSummary;
     }
   | { type: "usage"; usage: AcpUsageInfo }
+  | { type: "longChat"; longChat: LongChatMemorySummary }
   | { type: "permissionRequest"; permission: AcpPendingPermission }
   | { type: "permissionResolved"; requestId: string; outcome: AcpPermissionOutcome }
   | { type: "closing"; reason: string }

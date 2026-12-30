@@ -1,4 +1,6 @@
+import * as path from "node:path";
 import * as vscode from "vscode";
+import { resolveProviderExtraPathDirs, resolveSpawnCommand } from "@agent-resume/acp-host";
 import { t } from "../i18n";
 import { expandHome } from "../history/pathUtils";
 import { agentIconPath } from "../icons/agentIcons";
@@ -9,21 +11,53 @@ export function panelHomeFromConfig(): string {
   return expandHome(vscode.workspace.getConfiguration("agentResume").get<string>("panelHome", "~/.agent-resume-panel"));
 }
 
-export function loadAcpAgentLaunch(provider: AcpAgentProvider): AcpAgentLaunchConfig {
+const OMP_DISPATCH_ONLY_ARGS = ["--tools=", "--only-mcp=agent-resume-panel"];
+
+export function loadAcpAgentLaunch(
+  provider: AcpAgentProvider,
+  options?: { dispatchOnly?: boolean }
+): AcpAgentLaunchConfig {
   const config = vscode.workspace.getConfiguration("agentResume");
   const defaults = getDefaultAcpAgentLaunch(provider);
   const command = config.get<string>(`acp.agents.${provider}.command`, defaults?.command ?? "");
   if (!command) {
     throw new Error(`No ACP launch command configured for provider "${provider}".`);
   }
-  const args = config.get<string[]>(`acp.agents.${provider}.args`, defaults?.args ?? []);
+  const args = [
+    ...config.get<string[]>(`acp.agents.${provider}.args`, defaults?.args ?? [])
+  ];
+  if (options?.dispatchOnly && provider === "omp") {
+    args.push(...OMP_DISPATCH_ONLY_ARGS);
+  }
   const envEntries = config.get<Record<string, string>>(`acp.agents.${provider}.env`, {});
   const env = { ...defaults?.env, ...envEntries };
   return {
     command,
-    args: [...args],
+    args,
     env: Object.keys(env).length ? env : undefined
   };
+}
+
+export function assertAcpAgentCommandAvailable(
+  provider: AcpAgentProvider,
+  launch: AcpAgentLaunchConfig
+): void {
+  const spec = resolveSpawnCommand(
+    launch.command,
+    process.env,
+    launch.env,
+    resolveProviderExtraPathDirs(provider)
+  );
+  if (spec.resolved) {
+    return;
+  }
+  const settingsKey = `agentResume.acp.agents.${provider}.command`;
+  if (path.isAbsolute(launch.command) || launch.command.includes(path.sep) || launch.command.includes("/")) {
+    throw new Error(`ACP command not found or not executable: ${launch.command}. Check ${settingsKey}.`);
+  }
+  throw new Error(
+    `Command not found: ${launch.command}. Install the ${provider} CLI or configure ${settingsKey} with an absolute path.`
+  );
 }
 
 export type AcpChatLocationSetting = "webviewTab" | "editorPanel";

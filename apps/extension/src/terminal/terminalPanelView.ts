@@ -192,6 +192,8 @@ interface AcpPanelSession extends BasePanelSession {
   kind: "acp";
   chatId: string;
   acpProjectPath: string;
+  pinned?: boolean;
+  variant?: "long-chat";
   acpCreate: (surface: AcpChatHostSurface) => AcpChatTabController;
   acpSurface: AcpWebviewTabSurface;
   controller?: AcpChatTabController;
@@ -782,6 +784,10 @@ class MultiTabWebviewTerminalHost {
     if (!tabId || !this.sessions.has(tabId)) {
       return false;
     }
+    const session = this.sessions.get(tabId);
+    if (session?.kind === "acp" && session.pinned) {
+      return false;
+    }
     this.closeSession(tabId, false);
     return true;
   }
@@ -990,6 +996,8 @@ class MultiTabWebviewTerminalHost {
       canPreview: false,
       bracketedPaste: new BracketedPasteTracker(),
       acpProjectPath: request.projectPath,
+      ...(request.pinned ? { pinned: true } : {}),
+      ...(request.variant ? { variant: request.variant } : {}),
       acpCreate: request.create,
       acpSurface: surface,
       onFallbackToNative: () => {}
@@ -1188,6 +1196,8 @@ class MultiTabWebviewTerminalHost {
     canPreview: boolean;
     kind: PanelSession["kind"];
     chatId?: string;
+    pinned?: boolean;
+    variant?: "long-chat";
   } {
     return {
       tabId: session.tabId,
@@ -1198,7 +1208,9 @@ class MultiTabWebviewTerminalHost {
       projectPath: session.projectPath,
       canPreview: session.canPreview,
       kind: session.kind,
-      ...(session.kind === "acp" ? { chatId: session.chatId } : {})
+      ...(session.kind === "acp" ? { chatId: session.chatId } : {}),
+      ...(session.kind === "acp" && session.pinned ? { pinned: true } : {}),
+      ...(session.kind === "acp" && session.variant ? { variant: session.variant } : {})
     };
   }
 
@@ -1348,6 +1360,11 @@ class MultiTabWebviewTerminalHost {
   }
 
   private refreshProjectGroup(session: PanelSession): void {
+    if (session.kind === "acp" && session.pinned) {
+      session.projectLoaded = true;
+      this.applyProjectGroup(session, undefined);
+      return;
+    }
     const sourcePath = this.projectSourcePathFor(session);
     if (session.projectLoaded && session.projectSourcePath === sourcePath) {
       return;
@@ -1483,6 +1500,10 @@ class MultiTabWebviewTerminalHost {
       }
       case "closeTab": {
         if (typeof msg.tabId === "string") {
+          const target = this.sessions.get(msg.tabId);
+          if (target?.kind === "acp" && target.pinned) {
+            return;
+          }
           this.closeSession(msg.tabId, false);
         }
         return;

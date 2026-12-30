@@ -13,6 +13,25 @@ import {
 import { AcpAgentConnection, type AcpPromptBlock } from "./connection.js";
 import { getHcTerminalId, setCurrentHcLabels } from "./hcLabels.js";
 import {
+  LONG_CHAT_SESSION_CHAR_LIMIT,
+  LONG_CHAT_SESSION_TOKEN_BUDGET,
+  assembleLongChatContext,
+  appendLongChatFacts,
+  appendSummaryNode,
+  buildLongChatCompactCommand,
+  buildLongChatRetrievalContext,
+  createEmptyLongChatMemory,
+  isLongChatCompactError,
+  isLongChatCompactSkipped,
+  loadLongChatMemory,
+  saveLongChatMemory,
+  selectUnsummarizedLongChatMessages,
+  shouldCompactLongChat,
+  shouldUpdateLongChatMemory,
+  summarizeLongChatMessages,
+  type LongChatMemory
+} from "./longChatMemory.js";
+import {
   appendAcpMessage,
   createAcpRecord,
   defaultPanelHome,
@@ -33,6 +52,7 @@ import type {
   AcpHostEvent,
   AcpHostSnapshot,
   AcpHostStatus,
+  AcpMcpServer,
   AcpMode,
   AcpPendingPermission,
   AcpPermissionOutcome,
@@ -44,7 +64,8 @@ import type {
   AcpToolCallStatus,
   AcpTurnPhase,
   AcpUsageInfo,
-  IncomingAcpImage
+  IncomingAcpImage,
+  LongChatMemorySummary
 } from "./types.js";
 
 export interface AcpSessionHostOptions {
@@ -59,6 +80,7 @@ export interface AcpSessionHostOptions {
   clientName?: string;
   useHc?: boolean;
   recordSource?: string;
+  mcpServers?: AcpMcpServer[];
   onStderr?: (text: string) => void;
 }
 
@@ -110,6 +132,21 @@ export class AcpSessionHost extends EventEmitter {
   private prepared = false;
   private disposed = false;
   private threadWriteQueue: Promise<void> = Promise.resolve();
+  private longChatMemory?: LongChatMemory;
+  private longChatPrimerPending = false;
+  private sessionCharCount = 0;
+  private sessionUsageBaseline?: number;
+  private compactEpoch = 0;
+  private compactInFlight?: Promise<boolean>;
+  private compactCancelRequested = false;
+  private compactFailureCount = 0;
+  private compactBackoffUntil = 0;
+  private longChatMemorySaveChain: Promise<void> = Promise.resolve();
+  private compactCapture?: {
+    text: string;
+    usageUsed?: number;
+    cancelled: boolean;
+  };
 
   constructor(private readonly options: AcpSessionHostOptions) {
     super();
@@ -135,6 +172,7 @@ export class AcpSessionHost extends EventEmitter {
       configOptions: [...this.configOptions],
       commands: [...this.availableCommands],
       usage: this.usage ? { ...this.usage } : undefined,
+      longChat: this.getLongChatMemorySummary(),
       status: this.status,
       statusDetail: this.statusDetail,
       isRunning: this.isRunning,
@@ -143,7 +181,9 @@ export class AcpSessionHost extends EventEmitter {
       capabilities: this.connection?.getCapabilities(),
       pendingPermission: this.pendingPermission ? { ...this.pendingPermission.permission } : null,
       terminalAddress: this.terminalAddress,
-      socketPath: this.socketPath
+      socketPath: this.socketPath,
+      mcpServerNames: (this.options.mcpServers ?? []).map((server) => server.name),
+      dispatchOnly: this.record.source === "long-chat"
     };
   }
 
@@ -182,6 +222,12 @@ export class AcpSessionHost extends EventEmitter {
           source: this.options.recordSource ?? "acp-herdr"
         }
       );
+    }
+    if (this.record.source === "long-chat") {
+      this.longChatMemory = await loadLongChatMemory(this.panelHome, this.record.id);
+      if (!this.record.acpSessionId && this.hasLongChatMemory()) {
+        this.longChatPrimerPending = true;
+      }
     }
     this.prepared = true;
     await this.syncHcLabels();
@@ -323,6 +369,7 @@ export class AcpSessionHost extends EventEmitter {
         launchConfig: this.options.launchConfig,
         clientName: this.options.clientName,
         useHc: Boolean(this.terminalAddress),
+        mcpServers: this.options.mcpServers,
         onPermissionRequest: (params) => this.handlePermissionRequest(params),
         onSessionUpdate: (payload) => {
           if (payload.sessionId === this.activeAcpSessionId) {
@@ -366,6 +413,15 @@ export class AcpSessionHost extends EventEmitter {
               currentModeId: this.currentModeId
             });
           }
+          if (result.method === "new" && this.isLongChat()) {
+            await this.resetLongChatSessionBudget();
+            this.longChatPrimerPending = true;
+          } else if (this.isLongChat()) {
+            this.restoreLongChatSessionBudget();
+          } else {
+            this.sessionCharCount = 0;
+            this.sessionUsageBaseline = undefined;
+          }
         } finally {
           this.isReplayingLoadedHistory = false;
         }
@@ -373,10 +429,19 @@ export class AcpSessionHost extends EventEmitter {
         const result = await this.connection.startSession(cwd);
         this.activeAcpSessionId = result.sessionId;
         this.applySessionConfig(result.modes, result.configOptions);
+        if (this.isLongChat()) {
+          await this.resetLongChatSessionBudget();
+        } else {
+          this.sessionCharCount = 0;
+          this.sessionUsageBaseline = undefined;
+        }
         await this.persistRecord({
           acpSessionId: result.sessionId,
           currentModeId: this.currentModeId
         });
+        if (this.isLongChat()) {
+          this.longChatPrimerPending = true;
+        }
       }
 
       await this.syncHcLabels();
@@ -568,6 +633,21 @@ export class AcpSessionHost extends EventEmitter {
       this.setStatus("thinking", { phase: "thinking" });
 
       const blocks = await this.buildPromptBlocks(text, savedImages);
+      const archivedForContext = this.messages.filter((entry) => entry.id !== messageId);
+      let primer: string | undefined;
+      if (this.isLongChat() && this.longChatPrimerPending) {
+        primer = this.buildLongChatPrimer(text, archivedForContext);
+        this.longChatPrimerPending = false;
+      }
+      if (primer) {
+        blocks.unshift({ type: "text", text: primer });
+      } else if (this.isLongChat()) {
+        const retrieval = this.buildLongChatRetrieval(text, this.archivedMessagesBeforeCurrentSession());
+        if (retrieval) {
+          blocks.unshift({ type: "text", text: retrieval });
+        }
+      }
+      this.sessionCharCount += text.length;
       const promptResult = await this.connection.prompt(this.activeAcpSessionId, blocks);
 
       // Critical epoch guard: if this turn was cancelled or superseded by a newer turn
@@ -600,6 +680,15 @@ export class AcpSessionHost extends EventEmitter {
         });
       }
       await this.persistRecord();
+      if (this.activeTurn !== turn || turn.cancelled) {
+        return;
+      }
+      await this.maybeUpdateLongChatMemory();
+      if (this.activeTurn !== turn || turn.cancelled) {
+        return;
+      }
+      await this.maybeCompactLongChat(turn);
+      this.emitLongChatSummary();
     } catch (error) {
       if (this.activeTurn !== turn || turn.cancelled) {
         return;
@@ -619,10 +708,418 @@ export class AcpSessionHost extends EventEmitter {
     }
   }
 
+  private isLongChat(): boolean {
+    return this.record?.source === "long-chat";
+  }
+
+  private getLongChatMemorySummary(): LongChatMemorySummary | undefined {
+    if (!this.isLongChat()) {
+      return undefined;
+    }
+    const memory = this.longChatMemory;
+    const sessionTokenGrowth =
+      this.usage?.used !== undefined && this.sessionUsageBaseline !== undefined
+        ? Math.max(0, this.usage.used - this.sessionUsageBaseline)
+        : 0;
+    return {
+      compactCount: memory?.compactCount ?? 0,
+      factsCount: memory?.facts.length ?? 0,
+      summaryNodesCount: memory?.summaryNodes.length ?? 0,
+      sessionTokenGrowth,
+      sessionTokenBudget: LONG_CHAT_SESSION_TOKEN_BUDGET,
+      sessionCharGrowth: this.sessionCharCount,
+      sessionCharBudget: LONG_CHAT_SESSION_CHAR_LIMIT,
+      isCompacting: Boolean(this.compactInFlight)
+    };
+  }
+
+  private emitLongChatSummary(): void {
+    const summary = this.getLongChatMemorySummary();
+    if (summary) {
+      this.emitHostEvent({ type: "longChat", longChat: summary });
+    }
+  }
+
+  private currentSessionStartIndex(): number {
+    const startId = this.longChatMemory?.currentSessionStartMessageId;
+    if (!startId) {
+      return -1;
+    }
+    return this.messages.findIndex((entry) => entry.id === startId);
+  }
+
+  private currentSessionCharCountFromMessages(): number {
+    const startIndex = this.currentSessionStartIndex();
+    const startId = this.longChatMemory?.currentSessionStartMessageId;
+    const relevant =
+      startId === undefined
+        ? this.messages
+        : startIndex >= 0
+          ? this.messages.slice(startIndex + 1)
+          : [];
+    let count = 0;
+    for (const message of relevant) {
+      if (message.role === "user" || message.role === "assistant") {
+        count += message.text.length;
+      }
+    }
+    return count;
+  }
+
+  private archivedMessagesBeforeCurrentSession(): AcpChatMessage[] {
+    const startId = this.longChatMemory?.currentSessionStartMessageId;
+    if (!startId) {
+      return [];
+    }
+    const startIndex = this.messages.findIndex((entry) => entry.id === startId);
+    if (startIndex < 0) {
+      return [];
+    }
+    return this.messages.slice(0, startIndex + 1);
+  }
+
+  private restoreLongChatSessionBudget(): void {
+    this.sessionCharCount = this.currentSessionCharCountFromMessages();
+    this.sessionUsageBaseline = this.longChatMemory?.sessionUsageBaseline;
+  }
+
+  /** Serialize Long Chat memory writes so concurrent saves never overwrite newer state. */
+  private persistLongChatMemory(memory: LongChatMemory): Promise<void> {
+    const next = this.longChatMemorySaveChain
+      .catch(() => undefined)
+      .then(() => saveLongChatMemory(this.panelHome, memory));
+    this.longChatMemorySaveChain = next.catch(() => undefined);
+    return next;
+  }
+
+  private async resetLongChatSessionBudget(): Promise<void> {
+    this.sessionCharCount = 0;
+    this.sessionUsageBaseline = undefined;
+    if (!this.longChatMemory) {
+      return;
+    }
+    const lastMessage = this.messages[this.messages.length - 1];
+    this.longChatMemory.currentSessionStartMessageId = lastMessage?.id;
+    this.longChatMemory.sessionUsageBaseline = undefined;
+    this.longChatMemory.updatedAt = Date.now();
+    try {
+      await this.persistLongChatMemory(this.longChatMemory);
+    } catch (error) {
+      this.emitHostEvent({
+        type: "error",
+        message: `Long Chat memory update failed: ${formatError(error)}`
+      });
+    }
+  }
+
+  private hasLongChatMemory(): boolean {
+    return Boolean(
+      this.longChatMemory &&
+        (this.longChatMemory.summaryNodes.length > 0 ||
+          this.longChatMemory.facts.length > 0 ||
+          this.longChatMemory.compactCount > 0)
+    );
+  }
+
+  private buildLongChatPrimer(query = "", archivedMessages = this.messages): string | undefined {
+    if (!this.isLongChat() || !this.longChatMemory || !this.hasLongChatMemory()) {
+      return undefined;
+    }
+    return assembleLongChatContext({
+      memory: this.longChatMemory,
+      archivedMessages,
+      query
+    });
+  }
+
+  private buildLongChatRetrieval(query: string, archivedMessages = this.messages): string | undefined {
+    if (!this.isLongChat() || !this.longChatMemory || !query.trim()) {
+      return undefined;
+    }
+    return buildLongChatRetrievalContext({
+      memory: this.longChatMemory,
+      archivedMessages,
+      query
+    });
+  }
+
+  private async flushLongChatMemory(memory: LongChatMemory): Promise<void> {
+    const pendingMessages = selectUnsummarizedLongChatMessages(memory, this.messages);
+    const now = Date.now();
+    if (pendingMessages.length) {
+      const summary = summarizeLongChatMessages(pendingMessages);
+      if (summary) {
+        appendSummaryNode(memory, summary, pendingMessages.length, now);
+      }
+      appendLongChatFacts(memory, pendingMessages, now);
+      memory.lastSummarizedMessageId = pendingMessages[pendingMessages.length - 1].id;
+    }
+    memory.updatedAt = now;
+    this.longChatMemory = memory;
+    await this.persistLongChatMemory(memory);
+    this.emitLongChatSummary();
+  }
+
+  private async maybeUpdateLongChatMemory(): Promise<void> {
+    if (!this.isLongChat() || !this.connection || !this.activeAcpSessionId) {
+      return;
+    }
+    const memory = this.longChatMemory ?? createEmptyLongChatMemory(this.record.id);
+    const pending = selectUnsummarizedLongChatMessages(memory, this.messages);
+    if (!shouldUpdateLongChatMemory(pending)) {
+      return;
+    }
+    try {
+      await this.flushLongChatMemory(memory);
+    } catch (error) {
+      this.emitHostEvent({
+        type: "error",
+        message: `Long Chat memory update failed: ${formatError(error)}`
+      });
+    }
+  }
+
+  /** Trigger an in-place `/compact` on the single Long Chat `omp` session. */
+  async compactLongChat(): Promise<boolean> {
+    if (
+      !this.isLongChat() ||
+      !this.connection ||
+      !this.activeAcpSessionId ||
+      this.isRunning ||
+      this.activeTurn ||
+      this.isConnecting ||
+      this.compactInFlight
+    ) {
+      return false;
+    }
+    const epoch = ++this.compactEpoch;
+    this.isRunning = true;
+    this.compactCancelRequested = false;
+    this.setStatus("running", { phase: "thinking", detail: "Compacting context…" });
+    let hadErrorStatus = false;
+    let wasCancelled = false;
+    const task = this.runLongChatCompaction("manual", undefined, epoch);
+    this.compactInFlight = task;
+    this.emitLongChatSummary();
+    try {
+      return await task;
+    } catch (error) {
+      wasCancelled = this.compactCancelRequested || this.compactEpoch !== epoch;
+      if (!wasCancelled) {
+        hadErrorStatus = true;
+      }
+      throw error;
+    } finally {
+      if (this.compactInFlight === task) {
+        this.compactInFlight = undefined;
+      }
+      const stillOwnsRun = this.compactEpoch === epoch && !this.activeTurn;
+      if (stillOwnsRun) {
+        this.compactCancelRequested = false;
+        this.isRunning = false;
+        if (!this.disposed && !wasCancelled && this.status !== "stopped") {
+          this.setStatus(hadErrorStatus ? "error" : "ready");
+        }
+      }
+      this.emitLongChatSummary();
+    }
+  }
+
+  private async maybeCompactLongChat(turn: ActiveTurn): Promise<void> {
+    if (
+      !this.isLongChat() ||
+      !this.connection ||
+      !this.activeAcpSessionId ||
+      this.activeTurn !== turn ||
+      turn.cancelled ||
+      !this.isRunning
+    ) {
+      return;
+    }
+    const usageGrowthTokens =
+      this.usage?.used !== undefined && this.sessionUsageBaseline !== undefined
+        ? Math.max(0, this.usage.used - this.sessionUsageBaseline)
+        : undefined;
+    if (
+      !shouldCompactLongChat({
+        sessionCharCount: this.sessionCharCount,
+        usageGrowthTokens
+      })
+    ) {
+      return;
+    }
+    if (Date.now() < this.compactBackoffUntil) {
+      return;
+    }
+    if (this.compactInFlight) {
+      await this.compactInFlight;
+      return;
+    }
+    const epoch = ++this.compactEpoch;
+    this.compactCancelRequested = false;
+    this.setStatus("running", { phase: "thinking", detail: "Compacting context…" });
+    const task = this.runLongChatCompaction("auto", turn, epoch).finally(() => {
+      if (this.compactInFlight === task) {
+        this.compactInFlight = undefined;
+      }
+      if (this.compactEpoch === epoch) {
+        this.compactCancelRequested = false;
+      }
+      this.emitLongChatSummary();
+    });
+    this.compactInFlight = task;
+    this.emitLongChatSummary();
+    try {
+      await task;
+    } catch (error) {
+      if (this.activeTurn !== turn || turn.cancelled) {
+        return;
+      }
+      this.compactFailureCount += 1;
+      this.compactBackoffUntil = Date.now() + Math.min(30 * 60_000, 60_000 * 2 ** (this.compactFailureCount - 1));
+      // Surface the first failure in a streak; subsequent attempts stay quiet until backoff elapses.
+      if (this.compactFailureCount === 1) {
+        this.emitHostEvent({
+          type: "error",
+          message: `Long Chat compaction failed: ${formatError(error)}`
+        });
+      }
+    }
+  }
+
+  private async runLongChatCompaction(
+    mode: "auto" | "manual",
+    turn?: ActiveTurn,
+    epoch = this.compactEpoch
+  ): Promise<boolean> {
+    if (!this.isLongChat() || !this.connection || !this.activeAcpSessionId) {
+      throw new Error("Long Chat session is not connected.");
+    }
+    const isAborted = (): boolean =>
+      this.disposed ||
+      this.compactEpoch !== epoch ||
+      this.compactCancelRequested ||
+      (mode === "manual" && Boolean(this.activeTurn)) ||
+      (mode === "auto" && (!this.isRunning || (turn !== undefined && (this.activeTurn !== turn || turn.cancelled))));
+    if (isAborted()) {
+      return false;
+    }
+
+    const memory = this.longChatMemory ?? createEmptyLongChatMemory(this.record.id);
+    const pendingMessages = selectUnsummarizedLongChatMessages(memory, this.messages);
+    if (!pendingMessages.length && !memory.summaryNodes.length && !memory.facts.length) {
+      if (mode === "manual") {
+        throw new Error("Long Chat has no messages to compact.");
+      }
+      return false;
+    }
+    await this.flushLongChatMemory(memory);
+    if (isAborted()) {
+      return false;
+    }
+
+    const preCompactUsage = this.usage?.used;
+    const capture = { text: "", usageUsed: undefined as number | undefined, cancelled: false };
+    this.compactCapture = capture;
+    let promptResult: { stopReason?: string } | undefined;
+    try {
+      promptResult = await this.connection.prompt(this.activeAcpSessionId, [
+        { type: "text", text: buildLongChatCompactCommand() }
+      ]);
+      if (!capture.cancelled && !isAborted()) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      }
+    } catch (error) {
+      if (capture.cancelled || isAborted()) {
+        return false;
+      }
+      throw error;
+    } finally {
+      if (this.compactCapture === capture) {
+        this.compactCapture = undefined;
+      }
+    }
+
+    if (capture.cancelled || isAborted()) {
+      return false;
+    }
+
+    const replyText = capture.text.trim();
+    if (isLongChatCompactSkipped(replyText)) {
+      this.compactFailureCount = 0;
+      this.compactBackoffUntil = 0;
+      // Back off the auto-compact budget so we don't re-trigger `/compact` on every turn.
+      this.sessionCharCount = 0;
+      this.sessionUsageBaseline = capture.usageUsed ?? this.usage?.used;
+      memory.sessionUsageBaseline = this.sessionUsageBaseline;
+      memory.updatedAt = Date.now();
+      this.longChatMemory = memory;
+      await this.persistLongChatMemory(memory);
+      if (mode === "manual") {
+        throw new Error(replyText || "Nothing to compact (session too small).");
+      }
+      return false;
+    }
+
+    const stopReason = promptResult?.stopReason;
+    if (stopReason && stopReason !== "end_turn") {
+      throw new Error(`Compaction stopped with reason: ${stopReason}`);
+    }
+    if (isLongChatCompactError(replyText)) {
+      throw new Error(replyText);
+    }
+    // Cumulative-usage agents never show a drop; compaction still counts and only the notice carries the detail.
+    const usageDidNotDrop =
+      preCompactUsage !== undefined &&
+      preCompactUsage > 0 &&
+      capture.usageUsed !== undefined &&
+      capture.usageUsed >= preCompactUsage;
+
+    this.compactFailureCount = 0;
+    this.compactBackoffUntil = 0;
+    this.sessionCharCount = 0;
+    this.sessionUsageBaseline = capture.usageUsed;
+
+    memory.compactCount += 1;
+    memory.currentSessionStartMessageId = this.messages[this.messages.length - 1]?.id;
+    memory.sessionUsageBaseline = this.sessionUsageBaseline;
+    memory.updatedAt = Date.now();
+    this.longChatMemory = memory;
+    await this.persistLongChatMemory(memory);
+    this.emitLongChatSummary();
+
+    const firstLine = replyText.split(/\r?\n/, 1)[0]?.trim() ?? "";
+    const detail = usageDidNotDrop
+      ? `: reported token usage did not drop (${preCompactUsage} -> ${capture.usageUsed}); the agent may report cumulative usage`
+      : firstLine && firstLine.length <= 160
+        ? `: ${firstLine}`
+        : ".";
+    const notice: AcpChatMessage = {
+      id: crypto.randomUUID(),
+      role: "system",
+      text: `Long Chat context compacted (#${memory.compactCount})${detail}`,
+      timestamp: Date.now()
+    };
+    this.messages.push(notice);
+    await this.enqueueThreadWrite(() => appendAcpMessage(this.panelHome, this.record.id, notice));
+    this.emitHostEvent({ type: "message", message: notice });
+    return true;
+  }
+
   async cancel(): Promise<void> {
     const turn = this.activeTurn;
-    if (!turn && !this.pendingPermission) {
+    const compactCapture = this.compactCapture;
+    const hasCompaction = Boolean(compactCapture || this.compactInFlight);
+    if (!turn && !hasCompaction && !this.pendingPermission) {
       return;
+    }
+    if (hasCompaction) {
+      this.compactCancelRequested = true;
+      this.compactEpoch += 1;
+    }
+    if (compactCapture) {
+      compactCapture.cancelled = true;
+      this.compactCapture = undefined;
     }
     if (turn) {
       turn.cancelled = true;
@@ -650,6 +1147,9 @@ export class AcpSessionHost extends EventEmitter {
       }
     }
     this.setStatus("stopped");
+    if (hasCompaction) {
+      this.emitLongChatSummary();
+    }
   }
 
   async setMode(modeId: string): Promise<void> {
@@ -793,6 +1293,26 @@ export class AcpSessionHost extends EventEmitter {
       }
     }
 
+    if (this.compactCapture) {
+      if (kind === "agent_message_chunk") {
+        const delta = extractTextFromContent(update.content);
+        if (delta) {
+          this.compactCapture.text += delta;
+        }
+        return;
+      }
+      if (
+        kind === "agent_thought_chunk" ||
+        kind === "tool_call" ||
+        kind === "tool_call_update" ||
+        kind === "plan" ||
+        kind === "plan_update" ||
+        kind === "plan_removed"
+      ) {
+        return;
+      }
+    }
+
     switch (kind) {
       case "agent_message_chunk":
         if (this.activeTurn && !this.activeTurn.cancelled) {
@@ -922,6 +1442,21 @@ export class AcpSessionHost extends EventEmitter {
     if (used === undefined && size === undefined && costAmount === undefined) {
       return;
     }
+    if (used !== undefined && this.compactCapture) {
+      this.compactCapture.usageUsed = used;
+    } else if (used !== undefined && this.sessionUsageBaseline === undefined) {
+      this.sessionUsageBaseline = used;
+      if (this.isLongChat() && this.longChatMemory) {
+        this.longChatMemory.sessionUsageBaseline = used;
+        this.longChatMemory.updatedAt = Date.now();
+        void this.persistLongChatMemory(this.longChatMemory).catch((error) => {
+          this.emitHostEvent({
+            type: "error",
+            message: `Long Chat memory update failed: ${formatError(error)}`
+          });
+        });
+      }
+    }
     this.usage = {
       ...(used !== undefined ? { used } : {}),
       ...(size !== undefined ? { size } : {}),
@@ -929,6 +1464,7 @@ export class AcpSessionHost extends EventEmitter {
       ...(costCurrency ? { costCurrency } : {})
     };
     this.emitHostEvent({ type: "usage", usage: this.usage });
+    this.emitLongChatSummary();
   }
 
   private handleAgentChunk(
@@ -1106,6 +1642,7 @@ export class AcpSessionHost extends EventEmitter {
       timestamp: existing?.timestamp ?? Date.now(),
       toolCalls: toolCalls?.length ? toolCalls : undefined
     };
+    this.sessionCharCount += text.length;
 
     if (index >= 0) {
       this.messages[index] = assistantMessage;

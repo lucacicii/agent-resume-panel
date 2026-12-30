@@ -1509,6 +1509,11 @@
         "command": "agentResume.newActiveTerminalSession",
         "title": "New Terminal Session",
         "category": "Agent Resume"
+      },
+      {
+        "command": "agentResume.openLongChat",
+        "title": "New Long Chat",
+        "category": "Agent Resume"
       }
     ],
     "menus": {

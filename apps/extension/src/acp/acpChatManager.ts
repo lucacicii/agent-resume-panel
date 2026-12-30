@@ -50,11 +50,13 @@ export class AcpChatManager {
       const target = terminalLocationSetting() === "panel"
         ? terminalPanelViewProvider
         : editorWebviewTerminalHost;
+      const isLongChat = record.source === "long-chat";
       target.openAcpTab({
         chatId: record.id,
-        title: `ACP: ${record.title}`,
-        shortTitle: record.title,
+        title: isLongChat ? "Long Chat" : `ACP: ${record.title}`,
+        shortTitle: isLongChat ? "Long Chat" : record.title,
         projectPath: record.projectPath,
+        ...(isLongChat ? { pinned: true, variant: "long-chat" as const } : {}),
         create: (surface) => {
           const panel = new AcpChatPanel(
             this.context,
@@ -78,6 +80,9 @@ export class AcpChatManager {
       { ...options, statusTracker: this.statusTracker }
     );
     this.panels.set(record.id, panel);
+    if (record.source === "long-chat") {
+      void vscode.commands.executeCommand("workbench.action.pinEditor");
+    }
   }
 
   restore(panel: vscode.WebviewPanel, record: AcpSessionRecord): void {

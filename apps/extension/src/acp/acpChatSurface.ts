@@ -39,5 +39,7 @@ export interface AcpWebviewTabRequest {
   title: string;
   shortTitle: string;
   projectPath: string;
+  pinned?: boolean;
+  variant?: "long-chat";
   create(surface: AcpChatHostSurface): AcpChatTabController;
 }

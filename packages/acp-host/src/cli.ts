@@ -5,7 +5,7 @@ import { getAcpProviders, isAcpAgentProvider } from "./agentRegistry.js";
 import { AcpSessionHost } from "./sessionHost.js";
 import { acpHostSocketPath, defaultPanelHome, expandHomePath } from "./store.js";
 import { AcpTerminalTui } from "./tui.js";
-import type { AcpAgentLaunchConfig, AcpAgentProvider } from "./types.js";
+import type { AcpAgentLaunchConfig, AcpAgentProvider, AcpMcpServer } from "./types.js";
 import { AcpHostUdsServer } from "./udsServer.js";
 
 interface CliArgs {
@@ -18,6 +18,8 @@ interface CliArgs {
   initialPrompt?: string;
   autoApprove: boolean;
   launchConfig?: AcpAgentLaunchConfig;
+  mcpServers?: AcpMcpServer[];
+  recordSource?: string;
   noTui: boolean;
   help: boolean;
 }
@@ -34,6 +36,8 @@ function parseArgs(argv: string[]): CliArgs {
   let command: string | undefined;
   let argsJson: string | undefined;
   let envJson: string | undefined;
+  let mcpServersJson: string | undefined;
+  let recordSource: string | undefined;
   let noTui = false;
   let help = false;
 
@@ -85,6 +89,12 @@ function parseArgs(argv: string[]): CliArgs {
       case "--env-json":
         envJson = next();
         break;
+      case "--mcp-servers-json":
+        mcpServersJson = next();
+        break;
+      case "--record-source":
+        recordSource = next()?.trim() || undefined;
+        break;
       case "--no-tui":
         noTui = true;
         break;
@@ -107,6 +117,15 @@ function parseArgs(argv: string[]): CliArgs {
     };
   }
 
+  let mcpServers: AcpMcpServer[] | undefined;
+  if (mcpServersJson) {
+    const parsed = JSON.parse(mcpServersJson) as unknown;
+    if (!Array.isArray(parsed)) {
+      throw new Error("--mcp-servers-json must be a JSON array");
+    }
+    mcpServers = parsed as AcpMcpServer[];
+  }
+
   return {
     provider,
     chatId,
@@ -117,6 +136,8 @@ function parseArgs(argv: string[]): CliArgs {
     initialPrompt,
     autoApprove,
     launchConfig,
+    mcpServers,
+    recordSource,
     noTui,
     help
   };
@@ -142,6 +163,8 @@ function printHelp(): void {
       "  --command <cmd>         Override ACP adapter command",
       "  --args-json <json>      Override ACP adapter args as JSON array",
       "  --env-json <json>       Extra env vars as JSON object",
+      "  --mcp-servers-json <json> ACP mcpServers array passed to session/new",
+      "  --record-source <source> Record source tag (e.g. long-chat)",
       "  --no-tui                Headless mode (UDS bridge only)",
       "  -h, --help              Show this help",
       ""
@@ -186,7 +209,9 @@ async function main(): Promise<void> {
     launchConfig: args.launchConfig,
     autoApprovePermissions: args.autoApprove,
     socketPath: resolvedSocketPath,
-    useHc: true
+    useHc: true,
+    mcpServers: args.mcpServers,
+    recordSource: args.recordSource
   });
 
   let server: AcpHostUdsServer | undefined;

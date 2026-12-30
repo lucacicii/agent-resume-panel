@@ -93,16 +93,26 @@ try {
     updatedAt: Date.parse("2026-12-01T08:00:00.000Z"),
     messageCount: 1
   });
+  await upsertAcpSessionInCatalog(dbPath, panelHome, {
+    id: "long-chat-1",
+    title: "Long Chat",
+    projectPath: join(panelHome, "long-chat"),
+    acpProvider: "omp",
+    updatedAt: Date.parse("2026-12-01T13:00:00.000Z"),
+    messageCount: 0,
+    source: "long-chat"
+  });
 
-  // 1. Recent sessions filter
+  // 1. Recent sessions filter (Long Chat lives in the pinned sidebar header, excluded from list)
   const allRecent = await queryRecentSessionsPage(dbPath, { limit: 20, sessionKindFilter: "all" });
   const cliRecent = await queryRecentSessionsPage(dbPath, { limit: 20, sessionKindFilter: "cli" });
   const acpRecent = await queryRecentSessionsPage(dbPath, { limit: 20, sessionKindFilter: "acp" });
   assert.equal(allRecent.total, 5);
   assert.equal(cliRecent.total, 3);
   assert.equal(acpRecent.total, 2);
+  assert.ok(allRecent.sessions.every((s) => s.id !== "long-chat-1"));
   assert.ok(cliRecent.sessions.every((s) => s.provider !== "chat"));
-  assert.ok(acpRecent.sessions.every((s) => s.provider === "chat"));
+  assert.ok(acpRecent.sessions.every((s) => s.provider === "chat" && s.id !== "long-chat-1"));
 
   // 2. Project groups & project sessions filter
   const acpGroups = await queryProjectGroupSummaries(dbPath, [], undefined, "acp");

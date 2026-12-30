@@ -42,6 +42,7 @@ let maxScrollbackBytes =
 const tabs = new Map();
 /** @type {Map<string, { el: HTMLElement, labelEl: HTMLElement, tabsHost: HTMLElement }>} */
 const tabGroupElements = new Map();
+const PINNED_GROUP_KEY = "\u0000pinned";
 const UNGROUPED_GROUP_KEY = "\u0000ungrouped";
 const acpDraftStore = {
   get(viewId) {
@@ -265,14 +266,20 @@ function renderTabGroups() {
   if (!tabsEl) {
     return;
   }
+  const pinnedRecords = [];
   const grouped = new Map();
   for (const record of tabs.values()) {
+    if (record.pinned) {
+      pinnedRecords.push(record);
+      continue;
+    }
     const ungrouped = !record.projectKey;
     const key = ungrouped ? UNGROUPED_GROUP_KEY : record.projectKey;
     let group = grouped.get(key);
     if (!group) {
       group = {
         key,
+        pinned: false,
         ungrouped,
         label: ungrouped ? (uiText.ungrouped || "Ungrouped") : (record.projectLabel || record.projectKey),
         path: record.projectPath || "",
@@ -283,7 +290,22 @@ function renderTabGroups() {
     group.records.push(record);
   }
 
-  const desired = Array.from(grouped.values()).filter((group) => !group.ungrouped);
+  const desired = [];
+  if (pinnedRecords.length) {
+    desired.push({
+      key: PINNED_GROUP_KEY,
+      pinned: true,
+      ungrouped: false,
+      label: "",
+      path: "",
+      records: pinnedRecords
+    });
+  }
+  for (const group of grouped.values()) {
+    if (!group.ungrouped) {
+      desired.push(group);
+    }
+  }
   const ungrouped = grouped.get(UNGROUPED_GROUP_KEY);
   if (ungrouped) {
     desired.push(ungrouped);
@@ -314,7 +336,9 @@ function renderTabGroups() {
       tabGroupElements.set(groupKey, host);
     }
 
-    host.el.classList.toggle("ungrouped", group.ungrouped);
+    host.el.classList.toggle("pinned-group", Boolean(group.pinned));
+    host.el.classList.toggle("ungrouped", Boolean(group.ungrouped));
+    host.labelEl.hidden = Boolean(group.pinned);
     if (host.labelEl.textContent !== group.label) {
       host.labelEl.textContent = group.label;
     }
@@ -322,8 +346,8 @@ function renderTabGroups() {
     if (host.labelEl.title !== labelTitle) {
       host.labelEl.title = labelTitle;
     }
-    if (host.el.getAttribute("aria-label") !== group.label) {
-      host.el.setAttribute("aria-label", group.label);
+    if (host.el.getAttribute("aria-label") !== (group.label || "Pinned")) {
+      host.el.setAttribute("aria-label", group.label || "Pinned");
     }
 
     if (cursor === host.el) {
@@ -350,7 +374,12 @@ function renderTabGroups() {
 }
 
 function openGroupProjectMenu(event, groupKey) {
-  if (!event || typeof event.preventDefault !== "function" || groupKey === UNGROUPED_GROUP_KEY) {
+  if (
+    !event ||
+    typeof event.preventDefault !== "function" ||
+    groupKey === UNGROUPED_GROUP_KEY ||
+    groupKey === PINNED_GROUP_KEY
+  ) {
     return;
   }
   const record = Array.from(tabs.values()).find((rec) => rec.projectKey === groupKey);
@@ -391,6 +420,12 @@ function openTabProjectMenu(event, record) {
 function renderTabElement(record) {
   const item = document.createElement("div");
   item.className = "tab-item";
+  if (record.pinned) {
+    item.classList.add("pinned");
+  }
+  if (record.variant === "long-chat") {
+    item.classList.add("long-chat");
+  }
   item.setAttribute("role", "tab");
   item.title = record.title;
 
@@ -401,22 +436,39 @@ function renderTabElement(record) {
   label.className = "tab-title";
   label.textContent = record.title;
 
-  const closeBtn = document.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.className = "tab-close";
-  closeBtn.textContent = "×";
-  closeBtn.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    vscode.postMessage({ type: "closeTab", tabId: record.tabId });
-  });
+  if (record.pinned) {
+    const pinIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    pinIcon.setAttribute("viewBox", "0 0 16 16");
+    pinIcon.setAttribute("aria-hidden", "true");
+    pinIcon.setAttribute("class", "tab-pin-icon");
+    const pinPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    pinPath.setAttribute("fill", "currentColor");
+    pinPath.setAttribute(
+      "d",
+      "M9.828 1.586a1 1 0 0 1 1.414 0l3.172 3.172a1 1 0 0 1-.278 1.61l-2.34 1.07-.642 2.57a1 1 0 0 1-1.676.464L7.293 8.293 3.707 11.88l-.884.294.294-.884 3.586-3.586-2.179-2.179a1 1 0 0 1 .464-1.676l2.57-.642 1.07-2.34a1 1 0 0 1 1.2-.281z"
+    );
+    pinIcon.appendChild(pinPath);
+    item.append(pinIcon, label);
+  } else {
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "tab-close";
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      vscode.postMessage({ type: "closeTab", tabId: record.tabId });
+    });
+    item.append(dot, label, closeBtn);
+  }
 
-  item.append(dot, label, closeBtn);
   item.addEventListener("click", () => {
     setActiveTab(record.tabId, true);
   });
-  item.addEventListener("contextmenu", (event) => {
-    openTabProjectMenu(event, record);
-  });
+  if (!record.pinned) {
+    item.addEventListener("contextmenu", (event) => {
+      openTabProjectMenu(event, record);
+    });
+  }
   return item;
 }
 
@@ -680,6 +732,8 @@ function ensureTab(tab, activate, deferRender = false) {
     tabId: tab.tabId,
     kind,
     chatId: typeof tab.chatId === "string" ? tab.chatId : null,
+    pinned: Boolean(tab.pinned),
+    variant: typeof tab.variant === "string" ? tab.variant : "",
     title: tab.title || tab.tabId,
     shortTitle: tab.shortTitle || tab.title || tab.tabId,
     stageEl: stage,

@@ -350,10 +350,10 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       : this.sessions.filter((session) => !session.panelArchived);
     const kindFiltered =
       this.sessionKindFilter === "acp"
-        ? base.filter((session) => session.provider === "chat")
+        ? base.filter((session) => session.provider === "chat" && session.source !== "long-chat")
         : this.sessionKindFilter === "cli"
           ? base.filter((session) => session.provider !== "chat")
-          : base;
+          : base.filter((session) => !(session.provider === "chat" && session.source === "long-chat"));
     if (!this.projectFilter) {
       return kindFiltered;
     }

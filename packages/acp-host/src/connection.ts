@@ -30,6 +30,7 @@ import type {
   AcpAgentLaunchConfig,
   AcpAgentProvider,
   AcpConfigOption,
+  AcpMcpServer,
   AcpSessionModes,
   SessionUpdatePayload
 } from "./types.js";
@@ -58,6 +59,7 @@ export interface AcpConnectionOptions {
   onStderr?: (text: string) => void;
   terminalHandler?: AcpTerminalHandler;
   useHc?: boolean;
+  mcpServers?: AcpMcpServer[];
 }
 
 export class AcpAgentConnection {
@@ -278,12 +280,20 @@ export class AcpAgentConnection {
     return new Error(`${baseMessage}: ${details.join(" — ")}`);
   }
 
+  private buildSession(agent: ClientContext, cwd: string) {
+    let builder = agent.buildSession(cwd);
+    for (const server of this.options.mcpServers ?? []) {
+      builder = builder.withMcpServer(server);
+    }
+    return builder;
+  }
+
   async startSession(
     projectPath: string
   ): Promise<{ sessionId: string; modes: AcpSessionModes | null; configOptions: AcpConfigOption[] }> {
     const cwd = assertExistingDirectory(projectPath);
     const agent = await this.connect();
-    const response = await agent.buildSession(cwd).start();
+    const response = await this.buildSession(agent, cwd).start();
     const normalized = normalizeSessionConfigOptions(
       response.newSessionResponse as Record<string, unknown>
     );
@@ -305,7 +315,7 @@ export class AcpAgentConnection {
     const cwd = assertExistingDirectory(projectPath);
     const agent = await this.connect();
     const acp = await getAcpSdk();
-    const params = { sessionId: acpSessionId, cwd, mcpServers: [] as [] };
+    const params = { sessionId: acpSessionId, cwd, mcpServers: this.options.mcpServers ?? [] };
 
     const restoreMethods: Array<"load" | "resume"> = [];
     if (this.agentCapabilities?.loadSession) {
@@ -339,7 +349,7 @@ export class AcpAgentConnection {
       }
     }
 
-    const response = await agent.buildSession(cwd).start();
+    const response = await this.buildSession(agent, cwd).start();
     const normalized = normalizeSessionConfigOptions(
       response.newSessionResponse as Record<string, unknown>
     );

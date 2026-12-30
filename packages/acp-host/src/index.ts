@@ -11,6 +11,7 @@ export * from "./hcLabels.js";
 export * from "./store.js";
 export * from "./connection.js";
 export * from "./sessionHost.js";
+export * from "./longChatMemory.js";
 export * from "./udsServer.js";
 export * from "./udsClient.js";
 export * from "./tui.js";

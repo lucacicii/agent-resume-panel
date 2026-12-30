@@ -93,6 +93,8 @@
   const headerTitle = document.getElementById("header-title");
   const headerMeta = document.getElementById("header-meta");
   const headerUsage = document.getElementById("header-usage");
+  const longChatMemoryBtn = document.getElementById("long-chat-memory-btn");
+  const longChatMemoryLabel = document.getElementById("long-chat-memory-label");
   const statusPill = document.getElementById("status-pill");
   const statusDot = document.getElementById("status-dot");
   const statusLabelEl = document.getElementById("status-label");
@@ -107,11 +109,35 @@
   const attachBtn = document.getElementById("attach");
   const slashTriggerBtn = document.getElementById("slash-trigger");
   const slashMenuEl = document.getElementById("slash-menu");
+  const mentionMenuEl = document.getElementById("mention-menu");
   const configControlsEl = document.getElementById("config-controls");
   const fileInput = document.getElementById("file-input");
   const pendingImagesEl = document.getElementById("pending-images");
   const lightboxEl = document.getElementById("image-lightbox");
   const lightboxImg = document.getElementById("image-lightbox-img");
+  const dispatchToggleBtn = document.getElementById("dispatch-toggle");
+  const dispatchBadge = document.getElementById("dispatch-badge");
+  const dispatchActiveStrip = document.getElementById("dispatch-active-strip");
+  const dispatchDrawer = document.getElementById("dispatch-drawer");
+  const dispatchTitleEl = document.getElementById("dispatch-title");
+  const dispatchList = document.getElementById("dispatch-list");
+  const dispatchCounts = document.getElementById("dispatch-counts");
+  const dispatchClose = document.getElementById("dispatch-close");
+  const dispatchDetail = document.getElementById("dispatch-detail");
+  const dispatchDetailName = document.getElementById("dispatch-detail-name");
+  const dispatchOutputRow = document.getElementById("dispatch-output-row");
+  const dispatchOutputName = document.getElementById("dispatch-output-name");
+  const dispatchOutputOpen = document.getElementById("dispatch-output-open");
+  const dispatchOutputCite = document.getElementById("dispatch-output-cite");
+  const dispatchScreen = document.getElementById("dispatch-screen");
+  const dispatchInputRow = document.getElementById("dispatch-input-row");
+  const dispatchInput = document.getElementById("dispatch-input");
+  const dispatchSend = document.getElementById("dispatch-send");
+  const dispatchStop = document.getElementById("dispatch-stop");
+  const dispatchOpen = document.getElementById("dispatch-open");
+  const dispatchPreview = document.getElementById("dispatch-preview");
+  const dispatchRefresh = document.getElementById("dispatch-refresh");
+  const dispatchNotice = document.getElementById("dispatch-notice");
 
   const MAX_IMAGES = 4;
   const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -121,12 +147,31 @@
   let streamingMessageId = null;
   let lastInit = null;
   let uiStrings = {};
+  let dispatchTasks = [];
+  const dispatchTaskById = new Map();
+  const messageTaskIds = new Set();
+  const taskFallbackMeta = new Map();
+  let lastTaskEnhanceSignature = "";
+  let dispatchSelectedId = null;
+  let dispatchDrawerOpen = false;
+  let dispatchCompletedOpen = null;
+  let dispatchProjects = [];
+  let dispatchAgents = [];
+  let longChatSummary = null;
   let imageUploadEnabled = false;
   let pendingImages = [];
   let availableCommands = [];
   let filteredCommands = [];
   let slashActiveIndex = 0;
   let slashMenuOpen = false;
+  let filteredMentionAgents = [];
+  let filteredMentionProjects = [];
+  let mentionSection = "agents";
+  let mentionUserPinnedSection = false;
+  let mentionAgentIndex = 0;
+  let mentionProjectIndex = 0;
+  let mentionMenuOpen = false;
+  let mentionRange = null;
   let autoScrollEnabled = true;
   let pendingDelta = null;
   let rafId = null;
@@ -229,6 +274,102 @@
     }
   }
 
+  function formatCompactTokens(value) {
+    const n = Number(value) || 0;
+    if (n >= 1000) {
+      return `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k`;
+    }
+    return String(n);
+  }
+
+  function renderLongChatMeta() {
+    if (!lastInit?.isLongChat) {
+      return;
+    }
+    const parts = [lastInit.providerLabel || lastInit.provider];
+    if (longChatSummary) {
+      if (longChatSummary.compactCount > 0) {
+        parts.push(
+          formatUi(uiStrings.longChatMetaCompacts || "compacted #{0}", longChatSummary.compactCount)
+        );
+      }
+      if (longChatSummary.factsCount > 0) {
+        parts.push(
+          formatUi(uiStrings.longChatMetaFacts || "{0} memories", longChatSummary.factsCount)
+        );
+      }
+    }
+    headerMeta.textContent = parts.filter(Boolean).join(" · ");
+  }
+
+  function renderLongChatMemoryButton() {
+    if (!longChatMemoryBtn || !longChatMemoryLabel) {
+      return;
+    }
+    const isLongChat = Boolean(lastInit?.isLongChat);
+    longChatMemoryBtn.hidden = !isLongChat;
+    if (!isLongChat) {
+      return;
+    }
+    const summary = longChatSummary || {
+      compactCount: 0,
+      factsCount: 0,
+      summaryNodesCount: 0,
+      sessionTokenGrowth: 0,
+      sessionTokenBudget: 48_000,
+      sessionCharGrowth: 0,
+      sessionCharBudget: 192_000,
+      isCompacting: false
+    };
+    const isCompacting = Boolean(summary.isCompacting);
+    const busy = Boolean(lastInit?.isRunning || lastInit?.isConnecting || isCompacting);
+    longChatMemoryBtn.disabled = busy;
+    longChatMemoryBtn.classList.toggle("is-compacting", isCompacting);
+
+    const tokenRatio =
+      summary.sessionTokenBudget > 0 ? summary.sessionTokenGrowth / summary.sessionTokenBudget : 0;
+    const charRatio =
+      summary.sessionCharBudget > 0 ? summary.sessionCharGrowth / summary.sessionCharBudget : 0;
+    const ratio = Math.max(tokenRatio, charRatio);
+    longChatMemoryBtn.classList.toggle("is-near-budget", !isCompacting && ratio >= 0.75);
+
+    if (isCompacting) {
+      longChatMemoryLabel.textContent = uiStrings.longChatCompacting || "Compacting…";
+    } else if (summary.sessionTokenGrowth > 0) {
+      longChatMemoryLabel.textContent = `${formatCompactTokens(summary.sessionTokenGrowth)}/${formatCompactTokens(summary.sessionTokenBudget)}`;
+    } else if (summary.sessionCharGrowth > 0) {
+      longChatMemoryLabel.textContent = `${Math.min(100, Math.round(charRatio * 100))}%`;
+    } else {
+      longChatMemoryLabel.textContent = uiStrings.longChatCompactShort || "Compact";
+    }
+
+    const tooltipLines = [
+      formatUi(
+        uiStrings.longChatCompactTooltip || "Click to compact context in-place (auto at {0} tokens)",
+        formatCompactTokens(summary.sessionTokenBudget)
+      ),
+      formatUi(
+        uiStrings.longChatMemoryTooltipStats || "Growth: {0} / {1} tokens · Compacts: #{2} · Facts: {3}",
+        summary.sessionTokenGrowth.toLocaleString(),
+        summary.sessionTokenBudget.toLocaleString(),
+        summary.compactCount,
+        summary.factsCount
+      )
+    ];
+    if (lastInit?.usage?.used != null && lastInit?.usage?.size != null) {
+      tooltipLines.push(
+        formatUi(
+          uiStrings.contextUsageTooltip || "Context window: {0} / {1}",
+          lastInit.usage.used.toLocaleString(),
+          lastInit.usage.size.toLocaleString()
+        )
+      );
+    }
+    const tooltip = tooltipLines.join("\n");
+    longChatMemoryBtn.title = tooltip;
+    longChatMemoryBtn.setAttribute("aria-label", uiStrings.longChatCompactShort || "Compact context");
+  }
+
   function renderHeader(init) {
     if (!init) {
       return;
@@ -236,6 +377,9 @@
     lastInit = init;
     if (init.uiStrings) {
       uiStrings = init.uiStrings;
+    }
+    if (init.longChat) {
+      longChatSummary = init.longChat;
     }
 
     const iconSrc = resolveAgentIcon(init.agentIcon);
@@ -249,15 +393,25 @@
     }
 
     headerTitle.textContent = init.title || uiStrings.defaultTitle || "ACP Chat";
-    const metaParts = [init.providerLabel || init.provider, init.projectPath].filter(Boolean);
-    headerMeta.textContent = metaParts.join(" · ");
+    if (init.isLongChat) {
+      renderLongChatMeta();
+    } else {
+      const metaParts = [init.providerLabel || init.provider, init.projectPath].filter(Boolean);
+      headerMeta.textContent = metaParts.join(" · ");
+    }
     updateStatusBadge(init);
     renderUsage(init.usage);
+    renderLongChatMemoryButton();
     renderEmptyState();
   }
 
   function renderUsage(usage) {
     if (!headerUsage) {
+      return;
+    }
+    if (lastInit?.isLongChat) {
+      headerUsage.hidden = true;
+      renderLongChatMemoryButton();
       return;
     }
     if (!usage || (usage.used == null && usage.size == null && usage.costAmount == null)) {
@@ -289,6 +443,19 @@
     headerUsage.hidden = false;
   }
 
+  function applyStarterPrompt(promptText) {
+    if (!input || !promptText) {
+      return;
+    }
+    input.value = promptText;
+    resizeInput();
+    updateSendStopButton();
+    saveDraft();
+    input.focus();
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
+  }
+
   function renderEmptyState() {
     if (!emptyStateEl) {
       return;
@@ -313,22 +480,64 @@
 
     const title = document.createElement("div");
     title.className = "empty-state-title";
-    title.textContent = lastInit.providerLabel || lastInit.provider || uiStrings.defaultTitle || "ACP Chat";
+    title.textContent = lastInit.isLongChat
+      ? lastInit.title || "Long Chat"
+      : lastInit.providerLabel || lastInit.provider || uiStrings.defaultTitle || "ACP Chat";
     emptyStateEl.appendChild(title);
 
-    if (lastInit.projectPath) {
+    if (!lastInit.isLongChat && lastInit.projectPath) {
       const pathEl = document.createElement("div");
       pathEl.className = "empty-state-path";
       pathEl.textContent = lastInit.projectPath;
       emptyStateEl.appendChild(pathEl);
     }
 
-    const hint = document.createElement("div");
-    hint.className = "empty-state-hint";
-    hint.textContent =
-      uiStrings.emptyHint ||
-      "Start a conversation in this workspace. Ask questions, inspect files, or run tasks.";
-    emptyStateEl.appendChild(hint);
+    if (lastInit.isLongChat) {
+      const primaryAgent = dispatchAgents[0]?.id || "claude";
+      const reviewAgent = dispatchAgents[1]?.id || primaryAgent;
+      const starters = [
+        {
+          label: uiStrings.longChatStarterPipelineTitle || "Multi-agent pipeline",
+          prompt: formatUi(
+            uiStrings.longChatStarterPipelinePrompt ||
+              "Have @{0} implement the change, then have @{1} review it and send feedback back to @{0} to resolve.",
+            primaryAgent,
+            reviewAgent
+          )
+        },
+        {
+          label: uiStrings.longChatStarterDispatchTitle || "Dispatch a worker",
+          prompt: formatUi(
+            uiStrings.longChatStarterDispatchPrompt || "@{0} ",
+            primaryAgent
+          )
+        },
+        {
+          label: uiStrings.longChatStarterRecallTitle || "Recall past context",
+          prompt:
+            uiStrings.longChatStarterRecallPrompt ||
+            "Search our earlier discussion and summarize the open decisions and TODOs."
+        }
+      ];
+      const starterList = document.createElement("div");
+      starterList.className = "empty-starters";
+      for (const starter of starters) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "empty-starter-btn";
+        btn.textContent = starter.label;
+        btn.addEventListener("click", () => applyStarterPrompt(starter.prompt));
+        starterList.appendChild(btn);
+      }
+      emptyStateEl.appendChild(starterList);
+    } else {
+      const hint = document.createElement("div");
+      hint.className = "empty-state-hint";
+      hint.textContent =
+        uiStrings.emptyHint ||
+        "Start a conversation in this workspace. Ask questions, inspect files, or run tasks.";
+      emptyStateEl.appendChild(hint);
+    }
 
     const shortcuts = document.createElement("div");
     shortcuts.className = "empty-state-shortcuts";
@@ -336,7 +545,9 @@
       uiStrings.emptyShortcutSend || "Enter to send",
       uiStrings.emptyShortcutNewline || "Shift+Enter for new line"
     ];
-    if (availableCommands.length) {
+    if (lastInit.isLongChat && dispatchAgents.length) {
+      items.push(uiStrings.emptyShortcutMention || "@ to target agents");
+    } else if (availableCommands.length) {
       items.push(uiStrings.emptyShortcutSlash || "/ for commands");
     }
     if (imageUploadEnabled) {
@@ -371,6 +582,14 @@
       const label = uiStrings.scrollToBottom || "Scroll to bottom";
       scrollBottomBtn.title = label;
       scrollBottomBtn.setAttribute("aria-label", label);
+    }
+    if (dispatchTitleEl) {
+      dispatchTitleEl.textContent = uiStrings.dispatchWorkers || "Workers";
+    }
+    if (dispatchClose) {
+      const label = uiStrings.dispatchClose || "Close";
+      dispatchClose.title = label;
+      dispatchClose.setAttribute("aria-label", label);
     }
     updateComposerChrome(lastInit);
     updateSendStopButton();
@@ -645,6 +864,372 @@
     }
   }
 
+  const DISPATCH_TASK_ID_PATTERN = /"taskId"\s*:\s*"([0-9a-fA-F]{8})"/g;
+  const INLINE_TASK_ID_RE = /\b[0-9a-fA-F]{8}\b/g;
+
+  function collectToolCallText(value, parts) {
+    if (typeof value === "string") {
+      parts.push(value);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        collectToolCallText(item, parts);
+      }
+      return;
+    }
+    if (value && typeof value === "object") {
+      let handled = false;
+      if (typeof value.text === "string") {
+        parts.push(value.text);
+        handled = true;
+      }
+      if (value.content !== undefined) {
+        collectToolCallText(value.content, parts);
+        handled = true;
+      }
+      if (!handled) {
+        try {
+          parts.push(JSON.stringify(value));
+        } catch {
+          // ignore non-serializable tool payloads
+        }
+      }
+    }
+  }
+
+  function isDispatchToolCall(call) {
+    if (!call || typeof call !== "object") {
+      return false;
+    }
+    const rawInput = call.rawInput && typeof call.rawInput === "object" ? call.rawInput : null;
+    const haystack = [
+      call.title,
+      typeof call.rawInput === "string" ? call.rawInput : "",
+      rawInput?.command,
+      rawInput?.tool
+    ]
+      .filter((value) => typeof value === "string")
+      .join("\n");
+    if (/dispatch_task|dispatchTask/i.test(haystack)) {
+      return true;
+    }
+    return Boolean(
+      rawInput &&
+        typeof rawInput.prompt === "string" &&
+        !("task_id" in rawInput) &&
+        !("taskId" in rawInput)
+    );
+  }
+
+  function parseDispatchMeta(call) {
+    const meta = {};
+    const rawInput = call.rawInput;
+    if (typeof rawInput === "string") {
+      meta.command = rawInput;
+    } else if (rawInput && typeof rawInput === "object") {
+      if (typeof rawInput.command === "string") {
+        meta.command = rawInput.command;
+      }
+      if (typeof rawInput.name === "string") {
+        meta.name = rawInput.name;
+      }
+      if (typeof rawInput.provider === "string") {
+        meta.provider = rawInput.provider;
+      }
+      if (typeof rawInput.projectPath === "string") {
+        meta.projectPath = rawInput.projectPath;
+      }
+      if (typeof rawInput.project_path === "string") {
+        meta.projectPath = rawInput.project_path;
+      }
+    }
+    if (meta.command) {
+      const flagSource = meta.command.split(/\s+--prompt(?:\s|=)/)[0];
+      const flag = (name) => {
+        const match = flagSource.match(
+          new RegExp(`--${name}(?:\\s+|=)(?:'([^']*)'|"([^"]*)"|(\\S+))`)
+        );
+        return match ? match[1] ?? match[2] ?? match[3] : undefined;
+      };
+      meta.name = meta.name || flag("name");
+      meta.provider = meta.provider || flag("provider");
+      meta.projectPath = meta.projectPath || flag("project-path") || flag("project_path");
+    }
+    return meta;
+  }
+
+  function matchToolField(text, field) {
+    const match = text.match(new RegExp(`"${field}"\\s*:\\s*"([^"]*)"`));
+    return match ? match[1] : undefined;
+  }
+
+  function extractDispatchRefs(message) {
+    const refs = [];
+    const seen = new Set();
+    const toolCalls = Array.isArray(message?.toolCalls) ? message.toolCalls : [];
+    for (const call of toolCalls) {
+      if (!isDispatchToolCall(call)) {
+        continue;
+      }
+      const parts = [];
+      collectToolCallText(call.rawOutput, parts);
+      collectToolCallText(call.content, parts);
+      const text = parts.join("\n");
+      const meta = parseDispatchMeta(call);
+      DISPATCH_TASK_ID_PATTERN.lastIndex = 0;
+      let match;
+      while ((match = DISPATCH_TASK_ID_PATTERN.exec(text)) !== null) {
+        const taskId = match[1].toLowerCase();
+        if (seen.has(taskId)) {
+          continue;
+        }
+        seen.add(taskId);
+        refs.push({
+          taskId,
+          name: meta.name,
+          provider: matchToolField(text, "provider") || meta.provider,
+          projectPath: matchToolField(text, "projectPath") || meta.projectPath,
+          address: matchToolField(text, "address")
+        });
+      }
+    }
+    return refs;
+  }
+
+  function registerDispatchRefs(message) {
+    const refs = extractDispatchRefs(message);
+    for (const ref of refs) {
+      messageTaskIds.add(ref.taskId);
+      const prev = taskFallbackMeta.get(ref.taskId) || {};
+      taskFallbackMeta.set(ref.taskId, {
+        ...prev,
+        ...(ref.name ? { name: ref.name } : {}),
+        ...(ref.provider ? { provider: ref.provider } : {}),
+        ...(ref.projectPath ? { projectPath: ref.projectPath } : {}),
+        ...(ref.address ? { address: ref.address } : {})
+      });
+    }
+    return refs;
+  }
+
+  function rebuildDispatchTaskLookup() {
+    dispatchTaskById.clear();
+    for (const task of dispatchTasks) {
+      if (task?.taskId) {
+        dispatchTaskById.set(String(task.taskId).toLowerCase(), task);
+      }
+    }
+  }
+
+  function resolveDispatchTaskView(taskId) {
+    const id = String(taskId || "").toLowerCase();
+    const task = dispatchTaskById.get(id);
+    const fallback = taskFallbackMeta.get(id) || {};
+    return {
+      taskId: id,
+      name: task?.name || fallback.name || "",
+      provider: task?.provider || fallback.provider || "",
+      projectPath: task?.projectPath || fallback.projectPath || "",
+      status: task?.status || "",
+      terminalState: task?.terminalState || "",
+      address: task?.address || fallback.address || "",
+      sessionRef: task?.sessionRef
+    };
+  }
+
+  function dispatchStatusClass(status) {
+    return status ? `status-${String(status).replace(/[^a-z0-9_-]/gi, "")}` : "";
+  }
+
+  function dispatchChipTitle(view) {
+    const parts = [
+      view.name || view.taskId,
+      view.name ? view.taskId : "",
+      view.provider,
+      basenameOf(view.projectPath),
+      view.status ? dispatchStatusLabel(view.status) : ""
+    ].filter(Boolean);
+    if (view.terminalState === "live") {
+      parts.push(uiStrings.dispatchOpen || "Open terminal");
+    } else if (view.sessionRef) {
+      parts.push(uiStrings.dispatchResumeSession || "Resume session");
+    }
+    return parts.join(" · ");
+  }
+
+  function applyTaskRefState(el, taskId) {
+    const view = resolveDispatchTaskView(taskId);
+    el.dataset.status = view.status || "";
+    el.title = dispatchChipTitle(view);
+    if (el.tagName === "CODE") {
+      el.setAttribute("aria-label", el.title || view.taskId);
+    }
+  }
+
+  function enhanceTaskReferences(container) {
+    if (!container) {
+      return;
+    }
+    const known = new Set(dispatchTaskById.keys());
+    for (const id of messageTaskIds) {
+      known.add(id);
+    }
+    if (!known.size) {
+      return;
+    }
+
+    const inlineCodes = container.querySelectorAll("code");
+    for (const code of inlineCodes) {
+      if (code.closest("pre, a, button") || code.classList.contains("task-ref-code")) {
+        continue;
+      }
+      const raw = (code.textContent || "").trim().toLowerCase();
+      if (!known.has(raw)) {
+        continue;
+      }
+      code.classList.add("task-ref-code");
+      code.dataset.taskId = raw;
+      code.setAttribute("role", "button");
+      code.setAttribute("tabindex", "0");
+      applyTaskRefState(code, raw);
+    }
+
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    const textNodes = [];
+    let current;
+    while ((current = walker.nextNode())) {
+      const parent = current.parentElement;
+      if (!parent || parent.closest("pre, code, a, button, script, style")) {
+        continue;
+      }
+      if (current.nodeValue && /[0-9a-fA-F]{8}/.test(current.nodeValue)) {
+        textNodes.push(current);
+      }
+    }
+
+    for (const node of textNodes) {
+      const text = node.nodeValue || "";
+      INLINE_TASK_ID_RE.lastIndex = 0;
+      let match;
+      let lastIndex = 0;
+      let fragment = null;
+      while ((match = INLINE_TASK_ID_RE.exec(text)) !== null) {
+        const candidate = match[0].toLowerCase();
+        if (!known.has(candidate)) {
+          continue;
+        }
+        const start = match.index;
+        if (!fragment) {
+          fragment = document.createDocumentFragment();
+        }
+        if (start > lastIndex) {
+          fragment.appendChild(document.createTextNode(text.slice(lastIndex, start)));
+        }
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "inline-task-ref";
+        btn.dataset.taskId = candidate;
+        btn.textContent = match[0];
+        applyTaskRefState(btn, candidate);
+        fragment.appendChild(btn);
+        lastIndex = start + match[0].length;
+      }
+      if (fragment) {
+        if (lastIndex < text.length) {
+          fragment.appendChild(document.createTextNode(text.slice(lastIndex)));
+        }
+        node.parentNode?.replaceChild(fragment, node);
+      }
+    }
+  }
+
+  function buildMessageDispatchChip(taskId) {
+    const view = resolveDispatchTaskView(taskId);
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = `dispatch-strip-pill message-dispatch-chip${
+      view.status ? ` ${dispatchStatusClass(view.status)}` : ""
+    }`;
+    chip.dataset.taskId = view.taskId;
+    chip.title = dispatchChipTitle(view);
+    chip.setAttribute("aria-label", chip.title || view.taskId);
+    const dot = document.createElement("span");
+    dot.className = "dispatch-strip-dot";
+    dot.setAttribute("aria-hidden", "true");
+    const name = document.createElement("span");
+    name.className = "dispatch-strip-name";
+    name.textContent = view.name || view.taskId;
+    chip.append(dot, name);
+    if (view.status) {
+      const state = document.createElement("span");
+      state.className = "dispatch-strip-status";
+      state.textContent = dispatchStatusLabel(view.status);
+      chip.appendChild(state);
+    }
+    return chip;
+  }
+
+  function renderMessageDispatchRefs(card, refs) {
+    if (!card) {
+      return;
+    }
+    let container = card.querySelector(".message-dispatch-refs");
+    const list = Array.isArray(refs) ? refs : [];
+    if (!list.length) {
+      container?.remove();
+      return;
+    }
+    if (!container) {
+      container = document.createElement("div");
+      container.className = "message-dispatch-refs";
+      const textEl = card.querySelector(".text");
+      if (textEl && textEl.parentNode === card) {
+        card.insertBefore(container, textEl.nextSibling);
+      } else {
+        card.appendChild(container);
+      }
+    }
+    const ids = list.map((ref) => ref.taskId);
+    container.dataset.taskIds = ids.join(",");
+    container.replaceChildren();
+    for (const taskId of ids) {
+      container.appendChild(buildMessageDispatchChip(taskId));
+    }
+  }
+
+  function refreshMessageDispatchRefs() {
+    if (!messagesInner) {
+      return;
+    }
+    const containers = messagesInner.querySelectorAll(".message-dispatch-refs[data-task-ids]");
+    for (const container of containers) {
+      const ids = (container.dataset.taskIds || "").split(",").filter(Boolean);
+      container.replaceChildren();
+      for (const id of ids) {
+        container.appendChild(buildMessageDispatchChip(id));
+      }
+    }
+    const refEls = messagesInner.querySelectorAll("[data-task-id]");
+    for (const el of refEls) {
+      if (el.closest(".message-dispatch-refs")) {
+        continue;
+      }
+      applyTaskRefState(el, el.dataset.taskId);
+    }
+    const known = new Set(dispatchTaskById.keys());
+    for (const id of messageTaskIds) {
+      known.add(id);
+    }
+    const signature = [...known].sort().join(",");
+    if (signature !== lastTaskEnhanceSignature) {
+      for (const textEl of messagesInner.querySelectorAll(".text")) {
+        enhanceTaskReferences(textEl);
+      }
+      lastTaskEnhanceSignature = signature;
+    }
+  }
+
   function getTurnCard(row) {
     return row?.querySelector(".turn-card") ?? null;
   }
@@ -845,6 +1430,7 @@
       textEl.classList.add("markdown-body");
       enhanceCodeBlocks(textEl, message.id);
       enhanceFileReferences(textEl);
+      enhanceTaskReferences(textEl);
     } else {
       textEl.textContent = text;
       textEl.classList.remove("markdown-body");
@@ -1214,15 +1800,48 @@
     updateScrollBottomButton();
   }
 
+  function parseCompactNotice(text) {
+    const match = String(text || "").trim().match(/^Long Chat context compacted \(#(\d+)\)(?::\s*(.*)|\.)?$/i);
+    if (!match) {
+      return null;
+    }
+    return { count: match[1], detail: (match[2] || "").trim() };
+  }
+
   function buildMessageRow(message) {
+    if (message.role === "system") {
+      const compactInfo = parseCompactNotice(message.text);
+      if (compactInfo) {
+        const row = document.createElement("div");
+        row.className = "turn-row system compact-divider-row";
+        row.dataset.id = message.id;
+        const divider = document.createElement("div");
+        divider.className = "compact-divider";
+        if (compactInfo.detail) {
+          divider.title = compactInfo.detail;
+        }
+        const badge = document.createElement("span");
+        badge.className = "compact-divider-pill";
+        badge.textContent = formatUi(
+          uiStrings.longChatCompactedDivider || "Context compacted #{0} · earlier messages remain recallable",
+          compactInfo.count
+        );
+        divider.appendChild(badge);
+        row.appendChild(divider);
+        rowById.set(message.id, row);
+        return row;
+      }
+    }
     const row = createMessageRow(message);
     const card = getTurnCard(row);
     renderTurnHeader(card, message);
     renderMessageImages(card, message.images);
+    const dispatchRefs = message.role === "assistant" ? registerDispatchRefs(message) : [];
     setMessageText(card, message);
     if (message.role === "assistant") {
       renderThinking(card, message.thinking, false);
       renderToolCalls(card, message.toolCalls);
+      renderMessageDispatchRefs(card, dispatchRefs);
     }
     rowById.set(message.id, row);
     return row;
@@ -1266,11 +1885,13 @@
     const card = getTurnCard(row);
     renderTurnHeader(card, message);
     renderMessageImages(card, message.images);
+    const dispatchRefs = message.role === "assistant" ? registerDispatchRefs(message) : [];
     setMessageText(card, message);
     if (message.role === "assistant") {
       const streaming = Boolean(options.streaming);
       renderThinking(card, message.thinking, streaming);
       renderToolCalls(card, message.toolCalls);
+      renderMessageDispatchRefs(card, dispatchRefs);
     }
     if (options.streaming != null) {
       setStreamingState(row, options.streaming);
@@ -1492,24 +2113,29 @@
   }
 
   function getConfigOptionsFromInit(init) {
-    if (Array.isArray(init?.configOptions) && init.configOptions.length) {
-      return init.configOptions;
+    let options = Array.isArray(init?.configOptions) && init.configOptions.length
+      ? init.configOptions
+      : [];
+    if (!options.length) {
+      const modes = init?.modes ?? [];
+      if (modes.length) {
+        options = [
+          {
+            id: "mode",
+            name: "Mode",
+            category: "mode",
+            type: "select",
+            currentValue: init.modeId || modes[0].id,
+            options: modes.map((m) => ({ value: m.id, name: m.name || m.id })),
+            source: "mode"
+          }
+        ];
+      }
     }
-    const modes = init?.modes ?? [];
-    if (modes.length) {
-      return [
-        {
-          id: "mode",
-          name: "Mode",
-          category: "mode",
-          type: "select",
-          currentValue: init.modeId || modes[0].id,
-          options: modes.map((m) => ({ value: m.id, name: m.name || m.id })),
-          source: "mode"
-        }
-      ];
+    if (!init?.isLongChat) {
+      return options;
     }
-    return [];
+    return options.filter((opt) => opt.category !== "mode" && opt.id !== "mode");
   }
 
   function renderConfigControls(init) {
@@ -1600,9 +2226,15 @@
       slashTriggerBtn.hidden = availableCommands.length === 0;
     }
     if (input) {
-      input.placeholder = imageUploadEnabled
-        ? uiStrings.inputPlaceholderWithImages || "Message the agent… (paste or drop images)"
-        : uiStrings.inputPlaceholder || "Message the agent…";
+      if (lastInit?.isLongChat) {
+        input.placeholder =
+          uiStrings.longChatInputPlaceholder ||
+          "Assign work with @agent or ask anything…";
+      } else {
+        input.placeholder = imageUploadEnabled
+          ? uiStrings.inputPlaceholderWithImages || "Message the agent… (paste or drop images)"
+          : uiStrings.inputPlaceholder || "Message the agent…";
+      }
     }
   }
 
@@ -1643,6 +2275,7 @@
         el.disabled = busy;
       }
     }
+    renderLongChatMemoryButton();
     updateStatusBadge(merged);
     updateSendStopButton();
     if (!merged.isRunning) {
@@ -1743,6 +2376,449 @@
     updateSendStopButton();
     saveDraft();
     input.focus();
+  }
+
+  function isMentionBoundary(raw, idx) {
+    if (idx <= 0) {
+      return true;
+    }
+    const prev = raw[idx - 1];
+    const curr = raw[idx];
+    if (/[-_/\s\\.~:]/.test(prev)) {
+      return true;
+    }
+    return prev >= "a" && prev <= "z" && curr >= "A" && curr <= "Z";
+  }
+
+  function canSubsequenceFrom(lower, q, textStart, qStart) {
+    let ti = textStart;
+    for (let qi = qStart; qi < q.length; qi += 1) {
+      const found = lower.indexOf(q[qi], ti);
+      if (found < 0) {
+        return false;
+      }
+      ti = found + 1;
+    }
+    return true;
+  }
+
+  function fuzzyMatchMention(query, rawText) {
+    const raw = String(rawText || "");
+    if (!query) {
+      return { score: 0, indices: [] };
+    }
+    const q = query.toLowerCase();
+    const lower = raw.toLowerCase();
+    const subIdx = lower.indexOf(q);
+    if (subIdx >= 0) {
+      const indices = [];
+      for (let i = 0; i < q.length; i += 1) {
+        indices.push(subIdx + i);
+      }
+      let score;
+      if (subIdx === 0) {
+        score = 1000 - Math.min(lower.length, 200);
+      } else if (isMentionBoundary(raw, subIdx)) {
+        score = 720 - Math.min(subIdx, 200);
+      } else {
+        score = 520 - Math.min(subIdx, 200);
+      }
+      return { score, indices };
+    }
+
+    const indices = [];
+    let cursor = 0;
+    let boundaryHits = 0;
+    let consecutiveHits = 0;
+    for (let qi = 0; qi < q.length; qi += 1) {
+      const ch = q[qi];
+      let firstIdx = -1;
+      let boundaryIdx = -1;
+      for (let ti = cursor; ti < lower.length; ti += 1) {
+        if (lower[ti] !== ch) {
+          continue;
+        }
+        if (firstIdx < 0) {
+          firstIdx = ti;
+        }
+        if (isMentionBoundary(raw, ti) && canSubsequenceFrom(lower, q, ti + 1, qi + 1)) {
+          boundaryIdx = ti;
+          break;
+        }
+      }
+      if (firstIdx < 0) {
+        return null;
+      }
+      const chosen = boundaryIdx >= 0 ? boundaryIdx : firstIdx;
+      if (boundaryIdx >= 0) {
+        boundaryHits += 1;
+      }
+      if (indices.length > 0 && chosen === indices[indices.length - 1] + 1) {
+        consecutiveHits += 1;
+      }
+      indices.push(chosen);
+      cursor = chosen + 1;
+    }
+
+    const span = indices[indices.length - 1] - indices[0] + 1;
+    const score = 120 + boundaryHits * 35 + consecutiveHits * 25 - (span - q.length) * 3 - indices[0];
+    return { score, indices };
+  }
+
+  function appendHighlightedMention(container, text, indices) {
+    const raw = String(text || "");
+    if (!indices || !indices.length) {
+      container.textContent = raw;
+      return;
+    }
+    const set = new Set(indices);
+    let i = 0;
+    while (i < raw.length) {
+      const hit = set.has(i);
+      let j = i + 1;
+      while (j < raw.length && set.has(j) === hit) {
+        j += 1;
+      }
+      const chunk = raw.slice(i, j);
+      if (hit) {
+        const mark = document.createElement("mark");
+        mark.className = "mention-match";
+        mark.textContent = chunk;
+        container.appendChild(mark);
+      } else {
+        container.appendChild(document.createTextNode(chunk));
+      }
+      i = j;
+    }
+  }
+
+  function closeMentionMenu() {
+    mentionMenuOpen = false;
+    mentionRange = null;
+    mentionUserPinnedSection = false;
+    renderMentionMenu();
+  }
+
+  function hasMentionResults() {
+    return filteredMentionAgents.length > 0 || filteredMentionProjects.length > 0;
+  }
+
+  function renderMentionMenu() {
+    if (!mentionMenuEl) {
+      return;
+    }
+    if (!mentionMenuOpen || !hasMentionResults()) {
+      mentionMenuEl.hidden = true;
+      mentionMenuEl.replaceChildren();
+      return;
+    }
+    if (mentionSection === "agents" && !filteredMentionAgents.length && filteredMentionProjects.length) {
+      mentionSection = "projects";
+    } else if (mentionSection === "projects" && !filteredMentionProjects.length && filteredMentionAgents.length) {
+      mentionSection = "agents";
+    }
+    mentionAgentIndex = Math.max(0, Math.min(mentionAgentIndex, Math.max(0, filteredMentionAgents.length - 1)));
+    mentionProjectIndex = Math.max(0, Math.min(mentionProjectIndex, Math.max(0, filteredMentionProjects.length - 1)));
+
+    mentionMenuEl.hidden = false;
+    mentionMenuEl.replaceChildren();
+
+    const tabs = document.createElement("div");
+    tabs.className = "mention-tabs";
+    tabs.setAttribute("role", "tablist");
+
+    const makeTab = (section, label, count) => {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = `mention-tab${mentionSection === section ? " is-active" : ""}`;
+      tab.disabled = count === 0;
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", String(mentionSection === section));
+      const title = document.createElement("span");
+      title.textContent = label;
+      const badge = document.createElement("span");
+      badge.className = "mention-tab-count";
+      badge.textContent = String(count);
+      tab.append(title, badge);
+      tab.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        if (count > 0) {
+          mentionSection = section;
+          mentionUserPinnedSection = true;
+          renderMentionMenu();
+        }
+      });
+      return tab;
+    };
+
+    tabs.append(
+      makeTab("agents", uiStrings.mentionSectionAgents || "Agents", filteredMentionAgents.length),
+      makeTab("projects", uiStrings.mentionSectionProjects || "Projects", filteredMentionProjects.length)
+    );
+    mentionMenuEl.appendChild(tabs);
+
+    const cols = document.createElement("div");
+    cols.className = "mention-columns";
+
+    const agentsCol = document.createElement("div");
+    agentsCol.className = `mention-col${mentionSection === "agents" ? " is-active" : ""}`;
+    agentsCol.setAttribute("role", "listbox");
+    agentsCol.setAttribute("aria-label", uiStrings.mentionSectionAgents || "Agents");
+
+    if (!filteredMentionAgents.length) {
+      const empty = document.createElement("div");
+      empty.className = "mention-col-empty";
+      empty.textContent = uiStrings.mentionEmpty || "No matches";
+      agentsCol.appendChild(empty);
+    } else {
+      filteredMentionAgents.forEach((entry, index) => {
+        const { agent, idIndices, labelIndices } = entry;
+        const isActive = mentionSection === "agents" && index === mentionAgentIndex;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `slash-item mention-item${isActive ? " active" : ""}`;
+        btn.setAttribute("role", "option");
+        btn.setAttribute("aria-selected", String(isActive));
+
+        const nameWrap = document.createElement("span");
+        nameWrap.className = "mention-item-name";
+        const agentIconSrc = resolveAgentIcon(agent.icon);
+        if (agentIconSrc) {
+          const img = document.createElement("img");
+          img.className = "dispatch-agent-icon";
+          img.src = agentIconSrc;
+          img.alt = "";
+          nameWrap.appendChild(img);
+        }
+        const idSpan = document.createElement("span");
+        idSpan.className = "slash-item-name";
+        idSpan.appendChild(document.createTextNode("@"));
+        appendHighlightedMention(idSpan, agent.id, idIndices);
+        nameWrap.appendChild(idSpan);
+
+        const descEl = document.createElement("span");
+        descEl.className = "slash-item-desc";
+        appendHighlightedMention(descEl, agent.label || agent.id, labelIndices);
+
+        btn.append(nameWrap, descEl);
+        btn.addEventListener("mouseenter", () => {
+          if (mentionSection !== "agents" || mentionAgentIndex !== index) {
+            mentionSection = "agents";
+            mentionAgentIndex = index;
+            mentionUserPinnedSection = true;
+            renderMentionMenu();
+          }
+        });
+        btn.addEventListener("mousedown", (event) => {
+          event.preventDefault();
+          applyMentionAgent(agent);
+        });
+        agentsCol.appendChild(btn);
+      });
+    }
+
+    const projectsCol = document.createElement("div");
+    projectsCol.className = `mention-col${mentionSection === "projects" ? " is-active" : ""}`;
+    projectsCol.setAttribute("role", "listbox");
+    projectsCol.setAttribute("aria-label", uiStrings.mentionSectionProjects || "Projects");
+
+    if (!filteredMentionProjects.length) {
+      const empty = document.createElement("div");
+      empty.className = "mention-col-empty";
+      empty.textContent = uiStrings.mentionEmpty || "No matches";
+      projectsCol.appendChild(empty);
+    } else {
+      const currentTag = uiStrings.dispatchProjectCurrent || "current";
+      filteredMentionProjects.forEach((entry, index) => {
+        const { project, nameIndices, pathIndices } = entry;
+        const isActive = mentionSection === "projects" && index === mentionProjectIndex;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `slash-item mention-item mention-project-item${isActive ? " active" : ""}`;
+        btn.setAttribute("role", "option");
+        btn.setAttribute("aria-selected", String(isActive));
+        btn.title = project.path;
+
+        const topRow = document.createElement("span");
+        topRow.className = "mention-project-top";
+        const nameEl = document.createElement("span");
+        nameEl.className = "mention-project-name";
+        appendHighlightedMention(nameEl, project.name, nameIndices);
+        topRow.appendChild(nameEl);
+        if (project.isCurrentWorkspace) {
+          const badge = document.createElement("span");
+          badge.className = "mention-project-badge";
+          badge.textContent = currentTag;
+          topRow.appendChild(badge);
+        }
+
+        const pathEl = document.createElement("span");
+        pathEl.className = "mention-project-path";
+        appendHighlightedMention(pathEl, project.displayPath || project.path, pathIndices);
+
+        btn.append(topRow, pathEl);
+        btn.addEventListener("mouseenter", () => {
+          if (mentionSection !== "projects" || mentionProjectIndex !== index) {
+            mentionSection = "projects";
+            mentionProjectIndex = index;
+            mentionUserPinnedSection = true;
+            renderMentionMenu();
+          }
+        });
+        btn.addEventListener("mousedown", (event) => {
+          event.preventDefault();
+          applyMentionProject(project);
+        });
+        projectsCol.appendChild(btn);
+      });
+    }
+
+    cols.append(agentsCol, projectsCol);
+    mentionMenuEl.appendChild(cols);
+
+    const activeEl = mentionMenuEl.querySelector(".mention-col.is-active .mention-item.active");
+    activeEl?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  function updateMentionAutocomplete() {
+    if (!lastInit?.isLongChat || slashMenuOpen || (!dispatchAgents.length && !dispatchProjects.length)) {
+      closeMentionMenu();
+      return;
+    }
+    const caret = input.selectionStart ?? input.value.length;
+    const before = input.value.slice(0, caret);
+    const match = before.match(/(?:^|\s)@([^\s]*)$/);
+    if (!match) {
+      closeMentionMenu();
+      return;
+    }
+    const query = match[1];
+    const atStart = before.length - query.length - 1;
+    const wasOpen = mentionMenuOpen;
+    mentionRange = { start: atStart, end: caret };
+
+    const isPathQuery = /^[~/.\\]/.test(query);
+
+    if (isPathQuery) {
+      filteredMentionAgents = [];
+    } else {
+      const scoredAgents = [];
+      dispatchAgents.forEach((agent, order) => {
+        const idMatch = fuzzyMatchMention(query, agent.id);
+        const labelMatch = fuzzyMatchMention(query, agent.label || "");
+        if (!idMatch && !labelMatch) {
+          return;
+        }
+        const score = Math.max(
+          idMatch ? idMatch.score + 40 : -Infinity,
+          labelMatch ? labelMatch.score : -Infinity
+        );
+        scoredAgents.push({
+          agent,
+          score,
+          order,
+          idIndices: idMatch?.indices || [],
+          labelIndices: labelMatch?.indices || []
+        });
+      });
+      scoredAgents.sort((a, b) => b.score - a.score || a.order - b.order);
+      filteredMentionAgents = scoredAgents;
+    }
+
+    const scoredProjects = [];
+    dispatchProjects.forEach((project, order) => {
+      const displayPath = project.displayPath || project.path;
+      const nameMatch = isPathQuery ? null : fuzzyMatchMention(query, project.name);
+      const displayMatch = fuzzyMatchMention(query, displayPath);
+      const rawMatch = displayMatch ? null : fuzzyMatchMention(query, project.path);
+      if (!nameMatch && !displayMatch && !rawMatch) {
+        return;
+      }
+      const score = Math.max(
+        nameMatch ? nameMatch.score + 60 : -Infinity,
+        displayMatch ? displayMatch.score + 20 : -Infinity,
+        rawMatch ? rawMatch.score : -Infinity
+      );
+      scoredProjects.push({
+        project,
+        score,
+        order,
+        nameIndices: nameMatch?.indices || [],
+        pathIndices: displayMatch?.indices || []
+      });
+    });
+    scoredProjects.sort((a, b) => b.score - a.score || a.order - b.order);
+    filteredMentionProjects = scoredProjects;
+
+    if (!hasMentionResults()) {
+      closeMentionMenu();
+      return;
+    }
+
+    if (!wasOpen) {
+      mentionUserPinnedSection = false;
+      mentionSection = isPathQuery
+        ? "projects"
+        : filteredMentionAgents.length > 0
+          ? "agents"
+          : "projects";
+    } else if (isPathQuery && filteredMentionProjects.length > 0) {
+      mentionSection = "projects";
+    } else if (!query && !mentionUserPinnedSection && filteredMentionAgents.length > 0) {
+      mentionSection = "agents";
+    } else if (mentionSection === "agents" && !filteredMentionAgents.length && filteredMentionProjects.length) {
+      mentionSection = "projects";
+    } else if (mentionSection === "projects" && !filteredMentionProjects.length && filteredMentionAgents.length) {
+      mentionSection = "agents";
+    }
+
+    mentionAgentIndex = 0;
+    mentionProjectIndex = 0;
+    mentionMenuOpen = true;
+    renderMentionMenu();
+  }
+
+  function insertMentionToken(token) {
+    if (!token || !mentionRange) {
+      return;
+    }
+    const before = input.value.slice(0, mentionRange.start);
+    const after = input.value.slice(mentionRange.end);
+    const trailingSpace = after && /^\s/.test(after) ? "" : " ";
+    input.value = `${before}${token}${trailingSpace}${after}`;
+    const nextCaret = before.length + token.length + trailingSpace.length;
+    closeMentionMenu();
+    resizeInput();
+    updateSendStopButton();
+    saveDraft();
+    input.focus();
+    input.setSelectionRange(nextCaret, nextCaret);
+  }
+
+  function applyMentionAgent(agent) {
+    if (!agent) {
+      return;
+    }
+    insertMentionToken(`@${agent.id}`);
+  }
+
+  function applyMentionProject(project) {
+    if (!project) {
+      return;
+    }
+    const rawPath = project.displayPath || project.path;
+    const token = /\s/.test(rawPath) ? `@"${rawPath}"` : `@${rawPath}`;
+    insertMentionToken(token);
+  }
+
+  function applyActiveMentionSelection() {
+    if (mentionSection === "projects" && filteredMentionProjects[mentionProjectIndex]) {
+      applyMentionProject(filteredMentionProjects[mentionProjectIndex].project);
+      return;
+    }
+    if (filteredMentionAgents[mentionAgentIndex]) {
+      applyMentionAgent(filteredMentionAgents[mentionAgentIndex].agent);
+    }
   }
 
   function openLightbox(src, alt) {
@@ -1875,6 +2951,13 @@
   });
 
   messagesInner.addEventListener("click", (event) => {
+    const taskEl = event.target.closest("[data-task-id]");
+    if (taskEl && taskEl.dataset.taskId) {
+      event.preventDefault();
+      event.stopPropagation();
+      vscode.postMessage({ type: "dispatchAction", action: "open", taskId: taskEl.dataset.taskId });
+      return;
+    }
     const fileEl = event.target.closest("[data-file-ref]");
     if (fileEl && fileEl.dataset.fileRef) {
       event.preventDefault();
@@ -1892,6 +2975,12 @@
 
   messagesInner.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" && event.key !== " ") {
+      return;
+    }
+    const taskEl = event.target.closest("code.task-ref-code[data-task-id]");
+    if (taskEl && taskEl.dataset.taskId) {
+      event.preventDefault();
+      vscode.postMessage({ type: "dispatchAction", action: "open", taskId: taskEl.dataset.taskId });
       return;
     }
     const fileEl = event.target.closest("code.file-path-code[data-file-ref]");
@@ -1959,6 +3048,350 @@
     }, 0);
   }
 
+  function dispatchStatusLabel(status) {
+    const labels = {
+      working: uiStrings.dispatchStatusWorking,
+      blocked: uiStrings.dispatchStatusBlocked,
+      error: uiStrings.dispatchStatusError,
+      done: uiStrings.dispatchStatusDone,
+      idle: uiStrings.dispatchStatusIdle,
+      unknown: uiStrings.dispatchStatusUnknown
+    };
+    return labels[status] || status;
+  }
+
+  function basenameOf(filePath) {
+    if (!filePath) {
+      return "";
+    }
+    const parts = String(filePath).split(/[\\/]/).filter(Boolean);
+    return parts[parts.length - 1] || filePath;
+  }
+
+  function syncDispatchAgents() {
+    dispatchAgents = Boolean(lastInit?.isLongChat) && Array.isArray(lastInit?.dispatchAgents)
+      ? lastInit.dispatchAgents
+      : [];
+  }
+
+  function isActiveDispatchTask(task) {
+    return task.status === "working" || task.status === "blocked" || task.status === "error";
+  }
+
+  function formatTaskDuration(task) {
+    if (!task?.createdAt) {
+      return "";
+    }
+    const endMs = task.finishedAt || Date.now();
+    const sec = Math.max(0, Math.floor((endMs - task.createdAt) / 1000));
+    if (sec < 60) {
+      return `${sec}s`;
+    }
+    const min = Math.floor(sec / 60);
+    if (min < 60) {
+      return `${min}m`;
+    }
+    return `${Math.floor(min / 60)}h`;
+  }
+
+  function renderDispatchActiveStrip() {
+    if (!dispatchActiveStrip) {
+      return;
+    }
+    const isLongChat = Boolean(lastInit?.isLongChat);
+    const activeTasks = dispatchTasks.filter(isActiveDispatchTask);
+    const shouldShow = isLongChat && !dispatchDrawerOpen && activeTasks.length > 0;
+    dispatchActiveStrip.hidden = !shouldShow;
+    if (!shouldShow) {
+      dispatchActiveStrip.replaceChildren();
+      return;
+    }
+    dispatchActiveStrip.replaceChildren();
+    for (const task of activeTasks) {
+      const pill = document.createElement("button");
+      pill.type = "button";
+      pill.className = `dispatch-strip-pill status-${task.status}`;
+      pill.title = [task.name || task.taskId, task.provider, basenameOf(task.projectPath), task.message]
+        .filter(Boolean)
+        .join(" · ");
+      const dot = document.createElement("span");
+      dot.className = "dispatch-strip-dot";
+      const name = document.createElement("span");
+      name.className = "dispatch-strip-name";
+      name.textContent = task.name || task.provider || task.taskId;
+      const state = document.createElement("span");
+      state.className = "dispatch-strip-status";
+      state.textContent = dispatchStatusLabel(task.status);
+      pill.append(dot, name, state);
+      pill.addEventListener("click", () => {
+        openDispatchDrawer(task.taskId);
+      });
+      dispatchActiveStrip.appendChild(pill);
+    }
+  }
+
+  function openDispatchDrawer(selectTaskId) {
+    window.AcpArtifacts?.closeDrawer?.();
+    dispatchDrawerOpen = true;
+    renderDispatchChrome();
+    renderDispatchList();
+    if (selectTaskId) {
+      selectDispatchTask(selectTaskId);
+    }
+  }
+
+  function renderDispatchChrome() {
+    const isLongChat = Boolean(lastInit?.isLongChat);
+    syncDispatchAgents();
+    renderLongChatMemoryButton();
+    if (dispatchToggleBtn) {
+      dispatchToggleBtn.hidden = !isLongChat;
+      dispatchToggleBtn.classList.toggle("active", isLongChat && dispatchDrawerOpen);
+      const label = uiStrings.dispatchToggle || "Dispatched workers";
+      dispatchToggleBtn.title = label;
+      dispatchToggleBtn.setAttribute("aria-label", label);
+    }
+    if (dispatchBadge) {
+      const active = dispatchTasks.filter((task) => task.status === "working").length;
+      const attention = dispatchTasks.filter((task) => task.status === "blocked" || task.status === "error").length;
+      const count = active + attention;
+      dispatchBadge.hidden = count === 0;
+      dispatchBadge.classList.toggle("has-attention", attention > 0);
+      dispatchBadge.textContent = attention > 0 ? `!${attention}` : String(active);
+    }
+    if (dispatchDrawer) {
+      dispatchDrawer.hidden = !isLongChat || !dispatchDrawerOpen;
+    }
+    renderDispatchActiveStrip();
+  }
+
+  function updateDispatchDetail(task) {
+    if (!dispatchDetail) {
+      return;
+    }
+    if (!task) {
+      dispatchDetail.hidden = true;
+      return;
+    }
+    dispatchDetail.hidden = false;
+    if (dispatchDetailName) {
+      const parts = [task.name || task.taskId, task.provider, basenameOf(task.projectPath)].filter(Boolean);
+      dispatchDetailName.textContent = `${parts.join(" · ")} — ${dispatchStatusLabel(task.status)}`;
+    }
+    if (dispatchOutputRow) {
+      const hasOutput = Boolean(task.outputFile);
+      dispatchOutputRow.hidden = !hasOutput;
+      if (hasOutput && dispatchOutputName) {
+        dispatchOutputName.textContent = basenameOf(task.outputFile);
+        dispatchOutputName.title = task.outputFile;
+      }
+      if (dispatchOutputOpen) {
+        dispatchOutputOpen.textContent = uiStrings.dispatchOutputOpen || "Open file";
+      }
+      if (dispatchOutputCite) {
+        dispatchOutputCite.textContent = uiStrings.dispatchOutputCite || "Cite";
+      }
+    }
+    const isLive = task.terminalState === "live";
+    const hasSession = Boolean(task.sessionRef);
+    if (dispatchOpen) {
+      dispatchOpen.textContent = isLive
+        ? uiStrings.dispatchOpen || "Open terminal"
+        : uiStrings.dispatchResumeSession || "Resume session";
+      dispatchOpen.hidden = !isLive && !hasSession;
+      dispatchOpen.disabled = !isLive && !hasSession;
+    }
+    if (dispatchPreview) {
+      dispatchPreview.hidden = !hasSession;
+      dispatchPreview.textContent = uiStrings.dispatchPreviewSession || "Preview";
+    }
+    if (dispatchRefresh) {
+      dispatchRefresh.hidden = !isLive;
+      dispatchRefresh.textContent = uiStrings.dispatchRefresh || "Refresh screen";
+    }
+    if (dispatchStop) {
+      dispatchStop.hidden = !isLive;
+      dispatchStop.disabled = !isLive;
+      dispatchStop.textContent = uiStrings.dispatchStop || "Stop";
+    }
+    if (dispatchInputRow) {
+      dispatchInputRow.hidden = !isLive;
+    }
+    if (dispatchInput) {
+      dispatchInput.placeholder = uiStrings.dispatchSendPlaceholder || "Message worker…";
+    }
+    if (dispatchSend) {
+      dispatchSend.textContent = uiStrings.dispatchSend || "Send";
+    }
+  }
+
+  function selectDispatchTask(taskId) {
+    dispatchSelectedId = taskId;
+    if (dispatchNotice) {
+      dispatchNotice.hidden = true;
+      dispatchNotice.textContent = "";
+    }
+    if (dispatchScreen) {
+      dispatchScreen.textContent = "";
+    }
+    const task = dispatchTasks.find((item) => item.taskId === taskId);
+    updateDispatchDetail(task);
+    renderDispatchList();
+    if (task) {
+      vscode.postMessage({ type: "dispatchAction", action: "read", taskId });
+    }
+  }
+
+  function buildDispatchCard(task) {
+    const card = document.createElement("div");
+    card.setAttribute("role", "button");
+    card.tabIndex = 0;
+    card.className = `dispatch-card${task.taskId === dispatchSelectedId ? " selected" : ""}`;
+    const top = document.createElement("div");
+    top.className = "dispatch-card-top";
+    const name = document.createElement("span");
+    name.className = "dispatch-card-name";
+    name.textContent = task.name || task.taskId;
+    const right = document.createElement("span");
+    right.className = "dispatch-card-right";
+    const pill = document.createElement("span");
+    pill.className = `dispatch-status status-${task.status}`;
+    pill.textContent = dispatchStatusLabel(task.status);
+    right.appendChild(pill);
+
+    const isLive = task.terminalState === "live";
+    const canJump = isLive || Boolean(task.sessionRef);
+    if (canJump) {
+      const jumpBtn = document.createElement("button");
+      jumpBtn.type = "button";
+      jumpBtn.className = "dispatch-card-jump";
+      const jumpLabel = isLive
+        ? uiStrings.dispatchOpen || "Open terminal"
+        : uiStrings.dispatchResumeSession || "Resume session";
+      jumpBtn.title = jumpLabel;
+      jumpBtn.setAttribute("aria-label", jumpLabel);
+      jumpBtn.textContent = "↗";
+      jumpBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        vscode.postMessage({ type: "dispatchAction", action: "open", taskId: task.taskId });
+      });
+      right.appendChild(jumpBtn);
+    }
+
+    top.appendChild(name);
+    top.appendChild(right);
+    card.appendChild(top);
+
+    const meta = document.createElement("div");
+    meta.className = "dispatch-card-meta";
+    const dur = formatTaskDuration(task);
+    meta.textContent = [task.provider, basenameOf(task.projectPath), dur].filter(Boolean).join(" · ");
+    card.appendChild(meta);
+
+    if (task.outputFile) {
+      const output = document.createElement("div");
+      output.className = "dispatch-card-output";
+      output.textContent = basenameOf(task.outputFile);
+      output.title = task.outputFile;
+      card.appendChild(output);
+    }
+
+    if (task.title || task.message) {
+      const line = document.createElement("div");
+      line.className = "dispatch-card-line";
+      line.textContent = task.message || task.title;
+      card.appendChild(line);
+    }
+    card.addEventListener("click", () => selectDispatchTask(task.taskId));
+    card.addEventListener("keydown", (event) => {
+      if (event.target !== card) {
+        return;
+      }
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        selectDispatchTask(task.taskId);
+      }
+    });
+    return card;
+  }
+
+  function renderDispatchList() {
+    if (!dispatchList) {
+      return;
+    }
+    dispatchList.replaceChildren();
+    if (!dispatchTasks.length) {
+      const empty = document.createElement("div");
+      empty.className = "dispatch-empty";
+      empty.textContent = uiStrings.dispatchEmpty || "No workers dispatched yet.";
+      dispatchList.appendChild(empty);
+      updateDispatchDetail(null);
+      return;
+    }
+    const activeTasks = dispatchTasks.filter(isActiveDispatchTask);
+    const completedTasks = dispatchTasks.filter((task) => !isActiveDispatchTask(task));
+
+    for (const task of activeTasks) {
+      dispatchList.appendChild(buildDispatchCard(task));
+    }
+
+    if (completedTasks.length) {
+      if (activeTasks.length === 0) {
+        for (const task of completedTasks) {
+          dispatchList.appendChild(buildDispatchCard(task));
+        }
+      } else {
+        const group = document.createElement("details");
+        group.className = "dispatch-completed-group";
+        group.open =
+          dispatchCompletedOpen !== null
+            ? dispatchCompletedOpen
+            : completedTasks.some((t) => t.taskId === dispatchSelectedId);
+        group.addEventListener("toggle", () => {
+          dispatchCompletedOpen = group.open;
+        });
+        const summary = document.createElement("summary");
+        summary.className = "dispatch-completed-summary";
+        summary.textContent = formatUi(
+          uiStrings.dispatchCompletedGroup || "Completed ({0})",
+          completedTasks.length
+        );
+        group.appendChild(summary);
+        const body = document.createElement("div");
+        body.className = "dispatch-completed-list";
+        for (const task of completedTasks) {
+          body.appendChild(buildDispatchCard(task));
+        }
+        group.appendChild(body);
+        dispatchList.appendChild(group);
+      }
+    }
+    if (dispatchSelectedId) {
+      updateDispatchDetail(dispatchTasks.find((item) => item.taskId === dispatchSelectedId));
+    }
+  }
+
+  function renderDispatchTasks(tasks) {
+    dispatchTasks = Array.isArray(tasks) ? tasks : [];
+    rebuildDispatchTaskLookup();
+    if (dispatchSelectedId && !dispatchTasks.some((task) => task.taskId === dispatchSelectedId)) {
+      dispatchSelectedId = null;
+      updateDispatchDetail(null);
+    }
+    renderDispatchChrome();
+    renderDispatchList();
+    refreshMessageDispatchRefs();
+    if (dispatchCounts) {
+      const counts = new Map();
+      for (const task of dispatchTasks) {
+        counts.set(task.status, (counts.get(task.status) || 0) + 1);
+      }
+      dispatchCounts.textContent = [...counts.entries()]
+        .map(([status, count]) => `${count} ${dispatchStatusLabel(status)}`)
+        .join(" · ");
+    }
+  }
+
   function dispatchHostMessage(message) {
     if (!message || typeof message.type !== "string") {
       return;
@@ -1984,8 +3417,11 @@
           vscode.setState({ chatId: message.init.chatId, draft: input.value });
         }
         renderHeader(message.init);
+        renderDispatchChrome();
+        renderEmptyState();
         renderConfigControls(message.init);
         applyStaticUi();
+        refreshMessageDispatchRefs();
         setComposerState(message.init);
         break;
       case "history": {
@@ -2000,6 +3436,9 @@
         messagesInner.replaceChildren();
         rowById.clear();
         clearStreamingRow();
+        messageTaskIds.clear();
+        taskFallbackMeta.clear();
+        lastTaskEnhanceSignature = "";
 
         const entries = (message.messages || []).filter((entry) => entry.role !== "tool");
         const windowStart = Math.max(0, entries.length - HISTORY_WINDOW);
@@ -2091,6 +3530,37 @@
         }
         renderUsage(message.usage);
         break;
+      case "longChat":
+        longChatSummary = message.longChat || null;
+        if (lastInit) {
+          lastInit.longChat = longChatSummary;
+        }
+        renderLongChatMeta();
+        renderLongChatMemoryButton();
+        break;
+      case "dispatchTasks":
+        renderDispatchTasks(message.tasks);
+        break;
+      case "dispatchProjects":
+        dispatchProjects = Array.isArray(message.projects) ? message.projects : [];
+        if (mentionMenuOpen) {
+          updateMentionAutocomplete();
+        }
+        break;
+      case "dispatchScreen":
+        if (message.taskId === dispatchSelectedId && dispatchScreen) {
+          dispatchScreen.textContent = message.screenTail || "";
+          dispatchScreen.scrollTop = dispatchScreen.scrollHeight;
+        }
+        break;
+      case "dispatchNotice":
+        if (dispatchNotice && (!message.taskId || message.taskId === dispatchSelectedId)) {
+          dispatchNotice.hidden = false;
+          dispatchNotice.textContent =
+            message.key === "dispatchSent" ? uiStrings.dispatchSent || message.text || "" : message.text || "";
+          dispatchNotice.classList.toggle("error", Boolean(message.error));
+        }
+        break;
       case "status":
         setComposerState(message);
         break;
@@ -2128,6 +3598,7 @@
     pendingImages = [];
     slashMenuOpen = false;
     renderSlashMenu();
+    closeMentionMenu();
     renderPendingImages();
     resizeInput();
     updateSendStopButton();
@@ -2173,14 +3644,106 @@
     await stageFiles(files);
   });
 
+  longChatMemoryBtn?.addEventListener("click", () => {
+    if (longChatMemoryBtn.disabled) {
+      return;
+    }
+    vscode.postMessage({ type: "compact" });
+  });
   reconnectBtn.addEventListener("click", () => {
     vscode.postMessage({ type: "reconnect" });
+  });
+
+  window.AcpArtifacts?.setOnOpen?.(() => {
+    if (dispatchDrawerOpen) {
+      dispatchDrawerOpen = false;
+      renderDispatchChrome();
+    }
+  });
+
+  dispatchToggleBtn?.addEventListener("click", () => {
+    if (!dispatchDrawerOpen) {
+      openDispatchDrawer();
+    } else {
+      dispatchDrawerOpen = false;
+      renderDispatchChrome();
+    }
+  });
+  dispatchClose?.addEventListener("click", () => {
+    dispatchDrawerOpen = false;
+    renderDispatchChrome();
+  });
+  dispatchOutputOpen?.addEventListener("click", () => {
+    const task = dispatchTasks.find((item) => item.taskId === dispatchSelectedId);
+    if (task?.outputFile) {
+      vscode.postMessage({ type: "openFile", path: task.outputFile });
+    }
+  });
+  dispatchOutputCite?.addEventListener("click", () => {
+    const task = dispatchTasks.find((item) => item.taskId === dispatchSelectedId);
+    if (!task?.outputFile || !input) {
+      return;
+    }
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? start;
+    const before = input.value.slice(0, start);
+    const after = input.value.slice(end);
+    const prefix = before && !/\s$/.test(before) ? " " : "";
+    const suffix = after && !/^\s/.test(after) ? " " : "";
+    input.value = `${before}${prefix}${task.outputFile}${suffix}${after}`;
+    const caret = before.length + prefix.length + task.outputFile.length;
+    resizeInput();
+    updateSendStopButton();
+    saveDraft();
+    input.focus();
+    input.setSelectionRange(caret, caret);
+  });
+  dispatchRefresh?.addEventListener("click", () => {
+    if (dispatchSelectedId) {
+      vscode.postMessage({ type: "dispatchAction", action: "read", taskId: dispatchSelectedId });
+    }
+  });
+  dispatchOpen?.addEventListener("click", () => {
+    if (dispatchSelectedId) {
+      vscode.postMessage({ type: "dispatchAction", action: "open", taskId: dispatchSelectedId });
+    }
+  });
+  dispatchPreview?.addEventListener("click", () => {
+    if (dispatchSelectedId) {
+      vscode.postMessage({ type: "dispatchAction", action: "preview", taskId: dispatchSelectedId });
+    }
+  });
+  dispatchStop?.addEventListener("click", () => {
+    if (dispatchSelectedId) {
+      vscode.postMessage({ type: "dispatchAction", action: "stop", taskId: dispatchSelectedId });
+    }
+  });
+  const submitDispatchMessage = () => {
+    const text = (dispatchInput?.value || "").trim();
+    if (!dispatchSelectedId || !text) {
+      return;
+    }
+    vscode.postMessage({ type: "dispatchAction", action: "send", taskId: dispatchSelectedId, text });
+    if (dispatchInput) {
+      dispatchInput.value = "";
+    }
+  };
+  dispatchSend?.addEventListener("click", submitDispatchMessage);
+  dispatchInput?.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) {
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      submitDispatchMessage();
+    }
   });
 
   input.addEventListener("input", () => {
     resizeInput();
     updateSendStopButton();
     updateSlashAutocomplete();
+    updateMentionAutocomplete();
     saveDraft();
   });
 
@@ -2215,6 +3778,60 @@
       }
     }
 
+    if (mentionMenuOpen && hasMentionResults()) {
+      if (event.key === "ArrowLeft") {
+        // Only swallow the key when it actually switches sections; otherwise the caret moves normally.
+        if (filteredMentionAgents.length > 0 && mentionSection !== "agents") {
+          event.preventDefault();
+          mentionSection = "agents";
+          mentionUserPinnedSection = true;
+          renderMentionMenu();
+        }
+        return;
+      }
+      if (event.key === "ArrowRight") {
+        if (filteredMentionProjects.length > 0 && mentionSection !== "projects") {
+          event.preventDefault();
+          mentionSection = "projects";
+          mentionUserPinnedSection = true;
+          renderMentionMenu();
+        }
+        return;
+      }
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        if (mentionSection === "projects" && filteredMentionProjects.length) {
+          mentionProjectIndex = (mentionProjectIndex + 1) % filteredMentionProjects.length;
+        } else if (filteredMentionAgents.length) {
+          mentionAgentIndex = (mentionAgentIndex + 1) % filteredMentionAgents.length;
+        }
+        renderMentionMenu();
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        if (mentionSection === "projects" && filteredMentionProjects.length) {
+          mentionProjectIndex =
+            (mentionProjectIndex - 1 + filteredMentionProjects.length) % filteredMentionProjects.length;
+        } else if (filteredMentionAgents.length) {
+          mentionAgentIndex =
+            (mentionAgentIndex - 1 + filteredMentionAgents.length) % filteredMentionAgents.length;
+        }
+        renderMentionMenu();
+        return;
+      }
+      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+        event.preventDefault();
+        applyActiveMentionSelection();
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeMentionMenu();
+        return;
+      }
+    }
+
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       sendCurrentMessage();
@@ -2228,6 +3845,8 @@
       } else if (slashMenuOpen) {
         slashMenuOpen = false;
         renderSlashMenu();
+      } else if (mentionMenuOpen) {
+        closeMentionMenu();
       }
     }
   });

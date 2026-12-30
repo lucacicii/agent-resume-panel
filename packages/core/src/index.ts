@@ -538,3 +538,29 @@ export type {
   ProviderSyncResult,
   ProviderSyncSession
 } from "./providers";
+export {
+  DISPATCH_LABEL_CHAT,
+  DISPATCH_LABEL_TASK,
+  DISPATCH_LABEL_PROVIDER,
+  DISPATCH_LABEL_PROJECT,
+  DISPATCH_LABEL_OUTPUT,
+  DISPATCH_SOCKET_FILENAME,
+  DISPATCH_METHODS,
+  dispatchSocketPath,
+  dispatchBridgeRegistryDir,
+  dispatchBridgeEntryPath,
+  dispatchTaskHistoryPath,
+  listDispatchableProviders,
+  resolveDispatchProvider
+} from "./dispatchProtocol";
+export type {
+  DispatchTask,
+  DispatchTaskStatus,
+  DispatchTaskResultPayload,
+  DispatchRpcRequest,
+  DispatchRpcResponse,
+  DispatchMethod,
+  DispatchRegistryEntry,
+  DispatchableProviderInfo,
+  DispatchProviderRegistryLike
+} from "./dispatchProtocol";

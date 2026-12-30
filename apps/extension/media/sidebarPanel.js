@@ -1,6 +1,7 @@
 (function () {
   const vscode = acquireVsCodeApi();
 
+  const longChatBarEl = document.getElementById("long-chat-bar");
   const tabBarEl = document.getElementById("tab-bar");
   const toolbarEl = document.getElementById("toolbar-row");
   const sessionKindBarEl = document.getElementById("session-kind-bar");
@@ -267,6 +268,9 @@
       for (const project of sessionsTab.archived?.projects || []) {
         mergeProjectState(project);
       }
+    }
+    if (patch.longChatStatus !== undefined) {
+      appState.longChatStatus = patch.longChatStatus;
     }
   }
 
@@ -682,6 +686,75 @@
       });
       tabBarEl.appendChild(btn);
     }
+  }
+
+  let longChatBarBound = false;
+
+  function renderLongChatBar() {
+    if (!longChatBarEl) {
+      return;
+    }
+    const label = uiStrings.filterKindLongChat || "Long Chat";
+    const status = appState.longChatStatus || { working: 0, attention: 0, total: 0 };
+    const working = Number(status.working) || 0;
+    const attention = Number(status.attention) || 0;
+    longChatBarEl.setAttribute("aria-label", label);
+    longChatBarEl.title = uiStrings.longChatOpenTooltip || label;
+    longChatBarEl.innerHTML = "";
+
+    const main = document.createElement("span");
+    main.className = "long-chat-bar-main";
+    const icon = createSvgIcon("M2.5 3.5h11a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.6L3.4 14v-2.3h-.9a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1zm2 2.5v1.3h7V6h-7zm0 2.7V10h4.8V8.7H4.5z", "long-chat-bar-icon");
+    const title = document.createElement("span");
+    title.className = "long-chat-bar-title";
+    title.textContent = label;
+    main.appendChild(icon);
+    main.appendChild(title);
+    longChatBarEl.appendChild(main);
+
+    const meta = document.createElement("span");
+    meta.className = "long-chat-bar-meta";
+    if (attention > 0) {
+      const pill = document.createElement("span");
+      pill.className = "long-chat-pill attention";
+      pill.textContent = `⚠ ${attention}`;
+      meta.appendChild(pill);
+    }
+    if (working > 0) {
+      const pill = document.createElement("span");
+      pill.className = "long-chat-pill working";
+      const dot = document.createElement("span");
+      dot.className = "long-chat-dot";
+      const count = document.createElement("span");
+      count.textContent = String(working);
+      pill.appendChild(dot);
+      pill.appendChild(count);
+      meta.appendChild(pill);
+    }
+    if (attention === 0 && working === 0) {
+      meta.appendChild(createSvgIcon("M6 3.5 10.5 8 6 12.5 5 11.4 8.4 8 5 4.6 6 3.5z", "long-chat-bar-arrow"));
+    }
+    longChatBarEl.appendChild(meta);
+
+    if (!longChatBarBound) {
+      longChatBarBound = true;
+      longChatBarEl.addEventListener("click", () => {
+        closeMenus();
+        vscode.postMessage({ type: "toolbarAction", action: "openLongChat" });
+      });
+    }
+  }
+
+  function createSvgIcon(pathD, className) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", className);
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("fill", "currentColor");
+    p.setAttribute("d", pathD);
+    svg.appendChild(p);
+    return svg;
   }
 
   function renderSessionKindBar() {
@@ -3263,6 +3336,7 @@
       tab,
       appState.sessionKindFilter || "all",
       appState.currentProjectFilter || null,
+      appState.longChatStatus || null,
       appState.activeStatus ? appState.activeStatus.summary || null : null,
       appState.mcpPromo || null,
       appState.capabilities || null,
@@ -3424,6 +3498,7 @@
     const chromeSig = computeChromeSig();
     if (chromeSig !== lastChromeSig) {
       lastChromeSig = chromeSig;
+      renderLongChatBar();
       renderTabs();
       renderToolbar();
       renderSessionKindBar();

@@ -5,6 +5,7 @@ import {
   probeAcpHostSocket,
   resolveSpawnCommand,
   type AcpAgentLaunchConfig,
+  type AcpMcpServer,
   type AcpSessionRecord
 } from "@agent-resume/acp-host";
 import { deriveSpaceNameFromFolder } from "../herdr/naming";
@@ -58,6 +59,30 @@ export async function findLiveHerdrAcpSocket(
 }
 
 /**
+ * Stop an incompatible live `arp-acp` Herdr host (e.g. missing required MCP servers)
+ * so a fresh host can be launched cleanly on the same `chatId`.
+ */
+export async function killHerdrAcpHost(endpoint: LiveHerdrAcpEndpoint): Promise<boolean> {
+  if (process.platform === "win32" || !endpoint.terminalAddress) {
+    return false;
+  }
+  const tracker = getHerdrSessionTracker();
+  if (!tracker?.isDaemonAvailable()) {
+    return false;
+  }
+  await tracker.client.call("terminal.kill", { terminal: endpoint.terminalAddress }).catch(() => undefined);
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    if (!(await probeAcpHostSocket(endpoint.socketPath, 150))) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  await tracker.refresh().catch(() => undefined);
+  return !(await probeAcpHostSocket(endpoint.socketPath, 150));
+}
+
+/**
  * Ensure a live `arp-acp` host is running in a `herdr-core` (`hc`) terminal for `record`.
  * Pure discovery/launcher boundary: knows nothing about Webview or AcpChatPanel internals.
  */
@@ -68,6 +93,7 @@ export async function ensureHerdrAcpHost(params: {
   cwd: string;
   launchConfig: AcpAgentLaunchConfig;
   autoApprove: boolean;
+  mcpServers?: AcpMcpServer[];
 }): Promise<LiveHerdrAcpEndpoint | undefined> {
   if (process.platform === "win32") {
     return undefined;
@@ -133,6 +159,12 @@ export async function ensureHerdrAcpHost(params: {
   }
   if (params.autoApprove) {
     argv.push("--auto-approve");
+  }
+  if (params.mcpServers && params.mcpServers.length > 0) {
+    argv.push("--mcp-servers-json", JSON.stringify(params.mcpServers));
+  }
+  if (params.record.source) {
+    argv.push("--record-source", params.record.source);
   }
 
   const labels: Record<string, string> = {

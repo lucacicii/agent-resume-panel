@@ -171,6 +171,7 @@ async function loadAllAgentSessionDetails(
       }
     })
   );
+  const longChatWorkspaceDir = path.resolve(options.panelHome, "long-chat");
   const excludedAcpSessionIdsByProvider = new Map<SyncableAgentProvider, Set<string>>();
   for (const [provider, ids] of knownAcpSessionIdsByProvider) {
     excludedAcpSessionIdsByProvider.set(provider, new Set(ids));
@@ -195,6 +196,16 @@ async function loadAllAgentSessionDetails(
       }
       for (const id of item.excludedSubagentIds) {
         set.add(id);
+      }
+    }
+    for (const entry of item.sessions) {
+      if (entry.projectPath && path.resolve(entry.projectPath) === longChatWorkspaceDir) {
+        let set = excludedAcpSessionIdsByProvider.get(item.provider);
+        if (!set) {
+          set = new Set<string>();
+          excludedAcpSessionIdsByProvider.set(item.provider, set);
+        }
+        set.add(entry.id);
       }
     }
     const excluded = excludedAcpSessionIdsByProvider.get(item.provider);
@@ -356,7 +367,11 @@ async function performSync(options: AgentSessionSyncOptions): Promise<AgentSessi
       );
     }
   }
-  await deleteAcpCatalogDuplicates(options.dbPath, excludedAcpSessionIdsByProvider);
+  await deleteAcpCatalogDuplicates(
+    options.dbPath,
+    excludedAcpSessionIdsByProvider,
+    path.resolve(options.panelHome, "long-chat")
+  );
   await deleteFilteredSubagents(
     options.dbPath,
     options,
@@ -414,6 +429,7 @@ async function loadAcpCatalogRecords(panelHome: string): Promise<AcpCatalogRecor
         title?: string;
         projectPath?: string;
         provider?: string;
+        source?: string;
         updatedAt?: number;
         messageCount?: number;
       };
@@ -423,6 +439,7 @@ async function loadAcpCatalogRecords(panelHome: string): Promise<AcpCatalogRecor
         title: row.title || row.id,
         projectPath: row.projectPath || panelHome,
         acpProvider: row.provider || providerRegistry.defaultAcpProviderId(),
+        source: row.source || undefined,
         updatedAt: Number(row.updatedAt) || Date.now(),
         messageCount: row.messageCount,
         model: row.provider || undefined
@@ -585,7 +602,8 @@ async function loadKnownAcpSessionIdsByProvider(
 
 async function deleteAcpCatalogDuplicates(
   dbPath: string,
-  excludedByProvider: ReadonlyMap<SyncableAgentProvider, ReadonlySet<string>>
+  excludedByProvider: ReadonlyMap<SyncableAgentProvider, ReadonlySet<string>>,
+  longChatWorkspaceDir?: string
 ): Promise<void> {
   const statements: string[] = [];
   for (const [provider, sessionIds] of excludedByProvider) {
@@ -595,6 +613,11 @@ async function deleteAcpCatalogDuplicates(
       const ids = uniqueIds.slice(i, i + BATCH_SIZE).map(sql).join(",");
       statements.push(`DELETE FROM sessions WHERE provider=${sql(provider)} AND agent_session_id IN (${ids})`);
     }
+  }
+  if (longChatWorkspaceDir) {
+    statements.push(
+      `DELETE FROM sessions WHERE provider != 'chat' AND (project_path=${sql(longChatWorkspaceDir)} OR native_project_path=${sql(longChatWorkspaceDir)})`
+    );
   }
   if (statements.length === 0) return;
   await runSqliteTransaction(dbPath, statements);
