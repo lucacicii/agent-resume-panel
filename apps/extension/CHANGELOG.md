@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.56.1]
+
 #### 修复
 
 - **移除 Long Chat 阻塞式 `wait_task` 工具并自动迁移旧宿主与指令模板**：彻底移除 `wait_task` MCP 工具，避免协调器在派发后继续阻塞回合导致输入框无法继续发送消息；未传 `pipeline_id` 直接调用 `dispatch_task` 时自动创建并绑定管线（启动前落盘通知 `PipelineWatcher`，失败自动回滚），确保后台唤醒不漏不重；新增 `LONG_CHAT_PIPELINE_PROTOCOL_VERSION = 2` 检测，打开 Long Chat 时自动重启旧版 Herdr ACP 宿主以加载新版 MCP 工具集，并按精确哈希自动升级未手改的旧版 `~/.agent-resume-panel/long-chat/AGENTS.md`（保留用户自定义编辑）。
@@ -1213,6 +1215,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.56.1]
 
 #### Fixed
 
