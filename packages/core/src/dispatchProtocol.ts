@@ -58,7 +58,16 @@ export interface DispatchRegistryEntry {
   updatedAt: number;
 }
 
-export type DispatchTaskStatus = "working" | "blocked" | "error" | "done" | "idle" | "unknown";
+export type DispatchTaskStatus =
+  | "working"
+  | "blocked"
+  | "error"
+  | "done"
+  | "stopped"
+  | "idle"
+  | "unknown";
+
+export type DispatchTaskStopReason = "user" | "coordinator";
 
 export interface DispatchTask {
   taskId: string;
@@ -68,6 +77,7 @@ export interface DispatchTask {
   provider: string;
   status: DispatchTaskStatus;
   rawState: string | null;
+  stopReason?: DispatchTaskStopReason;
   message?: string;
   progress?: number;
   title?: string;

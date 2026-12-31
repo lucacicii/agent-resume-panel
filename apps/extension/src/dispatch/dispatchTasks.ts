@@ -5,7 +5,8 @@ import {
   DISPATCH_LABEL_PROVIDER,
   DISPATCH_LABEL_TASK,
   type DispatchTask,
-  type DispatchTaskStatus
+  type DispatchTaskStatus,
+  type DispatchTaskStopReason
 } from "@agent-resume/core/extension";
 import type { HcTerminal } from "../herdr/types";
 
@@ -63,6 +64,34 @@ export function collectDispatchTasks(terminals: HcTerminal[], chatId: string): D
     }
   }
   return tasks.sort((a, b) => a.createdAt - b.createdAt);
+}
+
+/** Whether a worker terminal is confirmed non-live after a stop request. */
+export function isTerminalSettledAfterKill(
+  terminal: Pick<HcTerminal, "state"> | undefined
+): boolean {
+  return !terminal || terminal.state !== "live";
+}
+
+/**
+ * Preserve an explicit manual/coordinator stop state once the terminal is no longer live,
+ * preventing stale Herdr `status.state` values (e.g. `blocked`/`error`) from overwriting it.
+ */
+export function resolvePersistedStopOverride(
+  existing: Pick<DispatchTask, "status" | "stopReason"> | undefined,
+  terminal: Pick<HcTerminal, "state"> | undefined
+): { status: "stopped"; stopReason?: DispatchTaskStopReason } | undefined {
+  if (existing?.status !== "stopped" || !isTerminalSettledAfterKill(terminal)) {
+    return undefined;
+  }
+  return {
+    status: "stopped",
+    ...(existing.stopReason ? { stopReason: existing.stopReason } : {})
+  };
+}
+
+export function formatStoppedTaskMessage(stopReason?: DispatchTaskStopReason): string {
+  return stopReason === "user" ? "Stopped by user." : "Stopped by coordinator.";
 }
 
 /** Whether a follow-up text should be handed off via a file instead of typed inline into an interactive TUI. */

@@ -86,6 +86,7 @@
     "webview.settings.apiKeyPlaceholderConfigured",
     "webview.settings.apiKeyPlaceholderEmpty",
     "webview.sidebar.filterKindAcp",
-    "webview.sidebar.filterKindCli"
+    "webview.sidebar.filterKindCli",
+    "webview.sidebar.filterKindLongChat"
   ]
 }

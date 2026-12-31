@@ -1656,6 +1656,7 @@ body.vscode-light .hljs-property,
 }
 
 .dispatch-strip-pill.status-idle .dispatch-strip-dot,
+.dispatch-strip-pill.status-stopped .dispatch-strip-dot,
 .dispatch-strip-pill.status-unknown .dispatch-strip-dot {
   background: var(--vscode-descriptionForeground);
 }
@@ -2765,6 +2766,16 @@ body.artifact-resizing,
 
 .dispatch-status.status-done {
   color: var(--vscode-charts-green, #89d185);
+  border-color: currentColor;
+}
+
+.dispatch-status.status-stopped {
+  color: var(--vscode-descriptionForeground);
+  border-color: currentColor;
+}
+
+#dispatch-stop.confirming {
+  color: var(--vscode-errorForeground, #f48771);
   border-color: currentColor;
 }
 

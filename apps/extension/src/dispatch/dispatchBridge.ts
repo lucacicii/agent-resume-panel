@@ -24,7 +24,8 @@ import {
   type DispatchRpcResponse,
   type DispatchTask,
   type DispatchTaskResultPayload,
-  type DispatchTaskStatus
+  type DispatchTaskStatus,
+  type DispatchTaskStopReason
 } from "@agent-resume/core/extension";
 import {
   loadCatalogSettings,
@@ -40,10 +41,13 @@ import { getHerdrSessionTracker, launchCommandInHerdr } from "../terminal/herdrT
 import {
   collectDispatchTasks,
   formatFollowUpTerminalLine,
+  formatStoppedTaskMessage,
   inferDispatchStatusFromJsonlTail,
   isDispatchWaitSettled,
+  isTerminalSettledAfterKill,
   mapDispatchStatus,
   needsFileHandoffForFollowUp,
+  resolvePersistedStopOverride,
   terminalToDispatchTask
 } from "./dispatchTasks";
 
@@ -56,12 +60,52 @@ const DEFAULT_RESULT_PREVIEW_CHARS = 1_200;
 const MAX_RESULT_PREVIEW_CHARS = 4_000;
 const JSONL_TAIL_READ_BYTES = 32_768;
 const MAX_PERSISTED_DISPATCH_TASKS = 100;
+const STOP_VERIFY_RETRY_DELAY_MS = 200;
+const STOP_VERIFY_MAX_RETRIES = 5;
 
 const taskLastSentAt = new Map<string, number>();
+const pendingStopTasks = new Map<
+  string,
+  Promise<{ ok: true; taskId: string; address: string; status: "stopped"; stopReason: DispatchTaskStopReason }>
+>();
 const sessionFileCache = new Map<string, string>();
 const jsonlStatusCache = new Map<string, { sig: string; status: DispatchTaskStatus | undefined }>();
 const persistedHistoryJsonCache = new Map<string, string>();
 let followUpCounter = 0;
+
+function stopTaskKey(chatId: string, taskId: string): string {
+  return `${chatId}:${taskId}`;
+}
+
+function findDispatchTerminalInList(
+  terminals: HcTerminal[],
+  chatId: string,
+  taskId: string
+): HcTerminal | undefined {
+  return terminals.find(
+    (term) => term.labels?.[DISPATCH_LABEL_TASK] === taskId && term.labels?.[DISPATCH_LABEL_CHAT] === chatId
+  );
+}
+
+async function waitForPendingStopsForChat(chatId: string): Promise<void> {
+  const prefix = `${chatId}:`;
+  const inflight: Promise<unknown>[] = [];
+  for (const [key, promise] of pendingStopTasks) {
+    if (key.startsWith(prefix)) {
+      inflight.push(promise);
+    }
+  }
+  if (inflight.length > 0) {
+    await Promise.allSettled(inflight);
+  }
+}
+
+async function waitForPendingStop(chatId: string, taskId: string): Promise<void> {
+  const inflight = pendingStopTasks.get(stopTaskKey(chatId, taskId));
+  if (inflight) {
+    await inflight.catch(() => undefined);
+  }
+}
 
 function loadPersistedDispatchTasks(panelHome: string, chatId: string): DispatchTask[] {
   const filePath = dispatchTaskHistoryPath(panelHome, chatId);
@@ -237,7 +281,12 @@ async function handleRequest(
         optionalString(params, "filePath")
       );
     case "stop_task":
-      return stopDispatchTask(chatId, requireString(params, "taskId"), bridgeParams.panelHome);
+      return stopDispatchTask(
+        chatId,
+        requireString(params, "taskId"),
+        bridgeParams.panelHome,
+        "coordinator"
+      );
     case "read_task": {
       const lines = typeof params.lines === "number" ? params.lines : undefined;
       const previewChars = typeof params.previewChars === "number" ? params.previewChars : undefined;
@@ -352,13 +401,14 @@ export async function listDispatchTasks(
   panelHome?: string,
   options?: { refresh?: boolean }
 ): Promise<DispatchTask[]> {
-  const persisted = panelHome ? loadPersistedDispatchTasks(panelHome, chatId) : [];
-  const persistedById = new Map(persisted.map((item) => [item.taskId, item]));
-
   const tracker = getHerdrSessionTracker();
   if (tracker && options?.refresh !== false) {
     await tracker.refresh().catch(() => undefined);
   }
+  // Wait for any in-flight stop on this chat so callers never observe a transient done/error before stopped is persisted.
+  await waitForPendingStopsForChat(chatId);
+  const persisted = panelHome ? loadPersistedDispatchTasks(panelHome, chatId) : [];
+  const persistedById = new Map(persisted.map((item) => [item.taskId, item]));
   // Only treat missing terminals as closed when the daemon snapshot is authoritative;
   // an offline/restarting daemon must never mark still-running persisted tasks as done.
   const liveTerminals =
@@ -385,7 +435,10 @@ export async function listDispatchTasks(
             next = { ...next, sessionFile };
           }
         }
-        if (terminal.state === "live" && !terminal.status?.state && next.status === "working") {
+        const stoppedOverride = resolvePersistedStopOverride(prev, terminal);
+        if (stoppedOverride) {
+          next = { ...next, ...stoppedOverride, message: undefined };
+        } else if (terminal.state === "live" && !terminal.status?.state && next.status === "working") {
           const effective = await resolveEffectiveDispatchStatus(
             terminal,
             next.taskId,
@@ -434,10 +487,17 @@ export async function listDispatchTasks(
   }
   merged.sort((a, b) => a.createdAt - b.createdAt);
 
-  if (panelHome && merged.length > 0 && canCloseMissing) {
-    savePersistedDispatchTasks(panelHome, chatId, merged);
+  // Re-wait and synchronously reconcile against the latest disk state so concurrent
+  // stop_task or send_task updates that landed during the async enrichment window are never clobbered.
+  await waitForPendingStopsForChat(chatId);
+  const finalTerminals =
+    tracker && tracker.isDaemonAvailable() ? tracker.getTerminals() : undefined;
+  const latestPersisted = panelHome ? loadPersistedDispatchTasks(panelHome, chatId) : [];
+  const finalMerged = mergeLatestPersistedIntoList(merged, latestPersisted, finalTerminals);
+  if (panelHome && finalMerged.length > 0 && finalTerminals !== undefined) {
+    savePersistedDispatchTasks(panelHome, chatId, finalMerged);
   }
-  return merged;
+  return finalMerged;
 }
 
 async function resolveDispatchTerminal(chatId: string, taskId: string): Promise<HcTerminal> {
@@ -455,6 +515,66 @@ async function resolveDispatchTerminal(chatId: string, taskId: string): Promise<
     throw new Error(`Task "${taskId}" was not found for this dispatcher.`);
   }
   return terminal;
+}
+
+function mergeLatestPersistedIntoList(
+  computed: DispatchTask[],
+  latestPersisted: DispatchTask[],
+  liveTerminals: HcTerminal[] | undefined
+): DispatchTask[] {
+  const latestById = new Map(latestPersisted.map((item) => [item.taskId, item]));
+  const terminalByTaskId = new Map<string, HcTerminal>();
+  for (const term of liveTerminals ?? []) {
+    const id = term.labels?.[DISPATCH_LABEL_TASK];
+    if (id) {
+      terminalByTaskId.set(id, term);
+    }
+  }
+  const canCloseMissing = liveTerminals !== undefined;
+  const seen = new Set<string>();
+  const reconciled: DispatchTask[] = computed.map((task) => {
+    seen.add(task.taskId);
+    const latestPrev = latestById.get(task.taskId);
+    if (!latestPrev) {
+      return task;
+    }
+    const currentTerm = canCloseMissing ? terminalByTaskId.get(task.taskId) : undefined;
+    const stoppedOverride = canCloseMissing
+      ? resolvePersistedStopOverride(latestPrev, currentTerm)
+      : latestPrev.status === "stopped" && task.terminalState !== "live"
+        ? {
+            status: "stopped" as const,
+            ...(latestPrev.stopReason ? { stopReason: latestPrev.stopReason } : {})
+          }
+        : undefined;
+    const merged: DispatchTask = {
+      ...task,
+      ...(latestPrev.outputFile && !task.outputFile ? { outputFile: latestPrev.outputFile } : {}),
+      ...(latestPrev.sessionRef && !task.sessionRef ? { sessionRef: latestPrev.sessionRef } : {}),
+      ...(latestPrev.sessionFile && !task.sessionFile ? { sessionFile: latestPrev.sessionFile } : {}),
+      ...(latestPrev.lastSentAt !== undefined &&
+      (task.lastSentAt === undefined || latestPrev.lastSentAt > task.lastSentAt)
+        ? { lastSentAt: latestPrev.lastSentAt }
+        : {})
+    };
+    if (stoppedOverride) {
+      return {
+        ...merged,
+        ...stoppedOverride,
+        message: undefined,
+        terminalState: currentTerm ? currentTerm.state : "closed",
+        finishedAt: latestPrev.finishedAt ?? currentTerm?.finished_ms ?? merged.finishedAt
+      };
+    }
+    return merged;
+  });
+  for (const latestPrev of latestPersisted) {
+    if (!seen.has(latestPrev.taskId)) {
+      reconciled.push(latestPrev);
+    }
+  }
+  reconciled.sort((a, b) => a.createdAt - b.createdAt);
+  return reconciled;
 }
 
 function resolvePreviewMaxChars(raw?: number): number {
@@ -795,6 +915,7 @@ export async function waitDispatchTask(
   taskId: string;
   address: string;
   status: DispatchTaskStatus;
+  stopReason?: DispatchTaskStopReason;
   timedOut: boolean;
   exitCode?: number;
   message?: string;
@@ -810,13 +931,15 @@ export async function waitDispatchTask(
       : DEFAULT_WAIT_TIMEOUT_SEC;
 
   const findTerminal = (): HcTerminal | undefined =>
-    tracker
-      .getTerminals()
-      .find(
-        (term) => term.labels?.[DISPATCH_LABEL_TASK] === taskId && term.labels?.[DISPATCH_LABEL_CHAT] === chatId
-      );
+    findDispatchTerminalInList(tracker.getTerminals(), chatId, taskId);
+
+  const loadLatestPersisted = (): DispatchTask | undefined =>
+    bridgeParams.panelHome
+      ? loadPersistedDispatchTasks(bridgeParams.panelHome, chatId).find((item) => item.taskId === taskId)
+      : undefined;
 
   await tracker.refresh().catch(() => undefined);
+  await waitForPendingStop(chatId, taskId);
   let terminal = findTerminal();
   if (!terminal) {
     const archived = await readDispatchTask(
@@ -838,24 +961,25 @@ export async function waitDispatchTask(
         taskId,
         address: archived.address,
         status: archived.status,
+        ...(archived.stopReason ? { stopReason: archived.stopReason } : {}),
         timedOut: false,
-        message: "Worker terminal is no longer live; returning the persisted task result.",
+        message:
+          archived.status === "stopped"
+            ? formatStoppedTaskMessage(archived.stopReason)
+            : "Worker terminal is no longer live; returning the persisted task result.",
         result
       };
     }
     throw new Error(`Task "${taskId}" was not found for this dispatcher.`);
   }
 
-  const persistedTask = bridgeParams.panelHome
-    ? loadPersistedDispatchTasks(bridgeParams.panelHome, chatId).find((item) => item.taskId === taskId)
-    : undefined;
   let timedOut = false;
   let missing = false;
   let settledStatus: DispatchTaskStatus | undefined;
 
   const isEffectivelySettled = async (current: HcTerminal): Promise<boolean> => {
     // Re-read per check: a follow-up sent while waiting must extend the wait.
-    const lastSentAt = taskLastSentAt.get(taskId) ?? persistedTask?.lastSentAt;
+    const lastSentAt = taskLastSentAt.get(taskId) ?? loadLatestPersisted()?.lastSentAt;
     if (isDispatchWaitSettled(current, lastSentAt, Date.now())) {
       settledStatus = mapDispatchStatus(current);
       return true;
@@ -947,6 +1071,9 @@ export async function waitDispatchTask(
     });
   }
 
+  // Wait for any concurrent stopDispatchTask to finish verifying exit and persisting stopReason.
+  await waitForPendingStop(chatId, taskId);
+  const latestPersisted = loadLatestPersisted();
   const maxChars = resolvePreviewMaxChars(rawPreviewChars);
   if (missing) {
     const explicitOutput = terminal.labels?.[DISPATCH_LABEL_OUTPUT]?.trim();
@@ -980,6 +1107,18 @@ export async function waitDispatchTask(
         /* ignore read error */
       }
     }
+    const stoppedOverride = resolvePersistedStopOverride(latestPersisted, undefined);
+    if (stoppedOverride) {
+      return {
+        taskId,
+        address: terminal.address,
+        status: stoppedOverride.status,
+        ...(stoppedOverride.stopReason ? { stopReason: stoppedOverride.stopReason } : {}),
+        timedOut: false,
+        message: formatStoppedTaskMessage(stoppedOverride.stopReason),
+        result: outputResult
+      };
+    }
     return {
       taskId,
       address: terminal.address,
@@ -990,23 +1129,34 @@ export async function waitDispatchTask(
     };
   }
 
-  const status = settledStatus ?? (
-    await resolveEffectiveDispatchStatus(terminal, taskId, taskLastSentAt.get(taskId) ?? persistedTask?.lastSentAt)
+  const currentTerminal = findTerminal();
+  const latestTerminal = currentTerminal ?? terminal;
+  const stoppedOverride = resolvePersistedStopOverride(latestPersisted, currentTerminal);
+  const status = stoppedOverride?.status ?? settledStatus ?? (
+    await resolveEffectiveDispatchStatus(
+      latestTerminal,
+      taskId,
+      taskLastSentAt.get(taskId) ?? latestPersisted?.lastSentAt
+    )
   );
   const result = await extractDispatchTaskResult(
-    terminal,
+    latestTerminal,
     taskId,
     bridgeParams.panelHome,
     DEFAULT_SCREEN_TAIL_LINES,
     maxChars
   );
+  const message = stoppedOverride
+    ? formatStoppedTaskMessage(stoppedOverride.stopReason)
+    : latestTerminal.status?.msg;
   return {
     taskId,
-    address: terminal.address,
+    address: latestTerminal.address,
     status,
-    timedOut,
-    ...(typeof terminal.exit_code === "number" ? { exitCode: terminal.exit_code } : {}),
-    ...(terminal.status?.msg ? { message: terminal.status.msg } : {}),
+    ...(stoppedOverride?.stopReason ? { stopReason: stoppedOverride.stopReason } : {}),
+    timedOut: stoppedOverride ? false : timedOut,
+    ...(typeof latestTerminal.exit_code === "number" ? { exitCode: latestTerminal.exit_code } : {}),
+    ...(message ? { message } : {}),
     result
   };
 }
@@ -1075,23 +1225,83 @@ export async function sendDispatchTask(
 export async function stopDispatchTask(
   chatId: string,
   taskId: string,
-  panelHome?: string
-): Promise<{ ok: true; taskId: string; address: string }> {
-  const terminal = await resolveDispatchTerminal(chatId, taskId);
-  const tracker = getHerdrSessionTracker();
-  if (!tracker) {
-    throw new Error("Herdr daemon is not running.");
+  panelHome?: string,
+  stopReason: DispatchTaskStopReason = "coordinator"
+): Promise<{ ok: true; taskId: string; address: string; status: "stopped"; stopReason: DispatchTaskStopReason }> {
+  const stopKey = stopTaskKey(chatId, taskId);
+  const existing = pendingStopTasks.get(stopKey);
+  if (existing) {
+    return existing;
   }
-  await tracker.client.call("terminal.kill", { terminal: terminal.address });
-  taskLastSentAt.delete(taskId);
-  await tracker.refresh().catch(() => undefined);
-  if (panelHome) {
-    const task = terminalToDispatchTask(terminal);
-    if (task) {
-      upsertPersistedDispatchTask(panelHome, chatId, { ...task, status: "done", terminalState: "finished" });
+
+  // Register synchronously before any await so concurrent callers share one kill request.
+  const stopPromise = (async () => {
+    const terminal = await resolveDispatchTerminal(chatId, taskId);
+    const tracker = getHerdrSessionTracker();
+    if (!tracker) {
+      throw new Error("Herdr daemon is not running.");
+    }
+
+    await tracker.client.call("terminal.kill", { terminal: terminal.address });
+    let afterKill: HcTerminal | undefined;
+    let confirmed = false;
+    let lastVerifyUncertain = false;
+    for (let attempt = 0; attempt <= STOP_VERIFY_MAX_RETRIES; attempt += 1) {
+      let refreshOk = false;
+      try {
+        await tracker.refresh();
+        refreshOk = true;
+      } catch {
+        refreshOk = false;
+      }
+      const daemonAvailable = tracker.isDaemonAvailable();
+      if (refreshOk && daemonAvailable) {
+        lastVerifyUncertain = false;
+        afterKill = findDispatchTerminalInList(tracker.getTerminals(), chatId, taskId);
+        if (isTerminalSettledAfterKill(afterKill)) {
+          confirmed = true;
+          break;
+        }
+      } else {
+        lastVerifyUncertain = true;
+      }
+      if (attempt < STOP_VERIFY_MAX_RETRIES) {
+        await new Promise((resolve) => setTimeout(resolve, STOP_VERIFY_RETRY_DELAY_MS));
+      }
+    }
+    if (!confirmed) {
+      throw new Error(
+        lastVerifyUncertain
+          ? `Could not confirm worker terminal "${terminal.address}" for task "${taskId}" stopped (Herdr daemon unavailable or refresh failed).`
+          : `Could not confirm worker terminal "${terminal.address}" for task "${taskId}" stopped (still live).`
+      );
+    }
+
+    taskLastSentAt.delete(taskId);
+    if (panelHome) {
+      const task = terminalToDispatchTask(afterKill ?? terminal);
+      if (task) {
+        upsertPersistedDispatchTask(panelHome, chatId, {
+          ...task,
+          status: "stopped",
+          stopReason,
+          message: undefined,
+          terminalState: afterKill ? afterKill.state : "closed",
+          finishedAt: afterKill?.finished_ms ?? task.finishedAt ?? Date.now()
+        });
+      }
+    }
+    return { ok: true as const, taskId, address: terminal.address, status: "stopped" as const, stopReason };
+  })();
+
+  pendingStopTasks.set(stopKey, stopPromise);
+  try {
+    return await stopPromise;
+  } finally {
+    if (pendingStopTasks.get(stopKey) === stopPromise) {
+      pendingStopTasks.delete(stopKey);
     }
   }
-  return { ok: true, taskId, address: terminal.address };
 }
 
 export async function readDispatchTask(
@@ -1104,6 +1314,8 @@ export async function readDispatchTask(
   taskId: string;
   address: string;
   status: DispatchTaskStatus;
+  stopReason?: DispatchTaskStopReason;
+  message?: string;
   screenTail: string;
   result?: DispatchTaskResultPayload;
 }> {
@@ -1111,6 +1323,7 @@ export async function readDispatchTask(
     typeof rawLines === "number" && Number.isFinite(rawLines) && rawLines > 0
       ? Math.min(Math.floor(rawLines), 200)
       : DEFAULT_SCREEN_TAIL_LINES;
+  await waitForPendingStop(chatId, taskId);
   let terminal: HcTerminal | undefined;
   try {
     terminal = await resolveDispatchTerminal(chatId, taskId);
@@ -1180,6 +1393,8 @@ export async function readDispatchTask(
         taskId,
         address: archived.address,
         status,
+        ...(archived.stopReason ? { stopReason: archived.stopReason } : {}),
+        ...(status === "stopped" ? { message: formatStoppedTaskMessage(archived.stopReason) } : {}),
         screenTail: previewText.split("\n").slice(-tailLines).join("\n").trim(),
         ...(result ? { result } : {})
       };
@@ -1190,13 +1405,27 @@ export async function readDispatchTask(
     throw new Error(`Task "${taskId}" was not found for this dispatcher.`);
   }
 
-  const [status, screenTail] = await Promise.all([
-    resolveEffectiveDispatchStatus(terminal, taskId, taskLastSentAt.get(taskId)),
-    readTerminalScreenTail(terminal.address, tailLines)
+  await waitForPendingStop(chatId, taskId);
+  const tracker = getHerdrSessionTracker();
+  const currentTerminal =
+    tracker && tracker.isDaemonAvailable()
+      ? findDispatchTerminalInList(tracker.getTerminals(), chatId, taskId)
+      : terminal;
+  const persisted = panelHome
+    ? loadPersistedDispatchTasks(panelHome, chatId).find((item) => item.taskId === taskId)
+    : undefined;
+  const stoppedOverride = resolvePersistedStopOverride(persisted, currentTerminal);
+  const effectiveTerminal = currentTerminal ?? terminal;
+  const [rawStatus, screenTail] = await Promise.all([
+    stoppedOverride
+      ? Promise.resolve(stoppedOverride.status)
+      : resolveEffectiveDispatchStatus(effectiveTerminal, taskId, taskLastSentAt.get(taskId)),
+    readTerminalScreenTail(effectiveTerminal.address, tailLines)
   ]);
+  const status = stoppedOverride?.status ?? rawStatus;
   const result = panelHome
     ? await extractDispatchTaskResult(
-        terminal,
+        effectiveTerminal,
         taskId,
         panelHome,
         tailLines,
@@ -1205,8 +1434,10 @@ export async function readDispatchTask(
     : undefined;
   return {
     taskId,
-    address: terminal.address,
+    address: effectiveTerminal.address,
     status,
+    ...(stoppedOverride?.stopReason ? { stopReason: stoppedOverride.stopReason } : {}),
+    ...(stoppedOverride ? { message: formatStoppedTaskMessage(stoppedOverride.stopReason) } : {}),
     screenTail,
     ...(result ? { result } : {})
   };

@@ -294,10 +294,10 @@ export function registerDispatchTools(
     {
       title: "List dispatched workers",
       description:
-        "List all workers dispatched by this Long Chat, with live status (working/blocked/error/done/idle), project path and provider.",
+        "List all workers dispatched by this Long Chat, with live status (working/blocked/error/done/stopped/idle), project path and provider.",
       inputSchema: {
         status: z
-          .enum(["working", "blocked", "error", "done", "idle", "unknown"])
+          .enum(["working", "blocked", "error", "done", "stopped", "idle", "unknown"])
           .optional()
           .describe("Optional status filter.")
       },
@@ -316,7 +316,7 @@ export function registerDispatchTools(
     {
       title: "Wait for dispatched worker to finish or block",
       description:
-        "Block on Herdr status events (no polling loop) until a dispatched worker reaches idle, done, blocked, or error, or until timeout_sec elapses. Returns the worker's final status plus a compact result preview (default 1200 chars, max 4000) and outputFile path containing the full output so you can chain Plan -> Implement -> Review -> Counter-review without bloating Long Chat context.",
+        "Block on Herdr status events (no polling loop) until a dispatched worker reaches idle, done, stopped, blocked, or error, or until timeout_sec elapses. Returns the worker's final status plus a compact result preview (default 1200 chars, max 4000) and outputFile path containing the full output so you can chain Plan -> Implement -> Review -> Counter-review without bloating Long Chat context.",
       inputSchema: {
         task_id: z.string().describe("Task id returned by dispatch_task."),
         timeout_sec: z
@@ -389,7 +389,8 @@ export function registerDispatchTools(
     "stop_task",
     {
       title: "Stop dispatched worker",
-      description: "Kill a dispatched worker terminal.",
+      description:
+        "Kill a dispatched worker terminal, verify exit (throws if still live or Herdr cannot be refreshed), and mark the task stopped with stopReason='coordinator' (distinct from done/error); any concurrent wait_task resolves as stopped.",
       inputSchema: {
         task_id: z.string().describe("Task id returned by dispatch_task.")
       },

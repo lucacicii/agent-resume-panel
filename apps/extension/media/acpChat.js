@@ -155,6 +155,9 @@
   let dispatchSelectedId = null;
   let dispatchDrawerOpen = false;
   let dispatchCompletedOpen = null;
+  let dispatchStopConfirmTaskId = null;
+  let dispatchStopConfirmTimer = null;
+  let dispatchStoppingTaskId = null;
   let dispatchProjects = [];
   let dispatchAgents = [];
   let longChatSummary = null;
@@ -3054,6 +3057,7 @@
       blocked: uiStrings.dispatchStatusBlocked,
       error: uiStrings.dispatchStatusError,
       done: uiStrings.dispatchStatusDone,
+      stopped: uiStrings.dispatchStatusStopped,
       idle: uiStrings.dispatchStatusIdle,
       unknown: uiStrings.dispatchStatusUnknown
     };
@@ -3162,7 +3166,18 @@
     if (dispatchDrawer) {
       dispatchDrawer.hidden = !isLongChat || !dispatchDrawerOpen;
     }
+    if (!dispatchDrawerOpen) {
+      clearDispatchStopConfirm();
+    }
     renderDispatchActiveStrip();
+  }
+
+  function clearDispatchStopConfirm() {
+    dispatchStopConfirmTaskId = null;
+    if (dispatchStopConfirmTimer !== null) {
+      clearTimeout(dispatchStopConfirmTimer);
+      dispatchStopConfirmTimer = null;
+    }
   }
 
   function updateDispatchDetail(task) {
@@ -3210,9 +3225,17 @@
       dispatchRefresh.textContent = uiStrings.dispatchRefresh || "Refresh screen";
     }
     if (dispatchStop) {
+      if (dispatchStopConfirmTaskId === task.taskId && (!isLive || task.status !== "working")) {
+        clearDispatchStopConfirm();
+      }
+      const isConfirming = isLive && task.status === "working" && dispatchStopConfirmTaskId === task.taskId;
+      const isStopping = isLive && dispatchStoppingTaskId === task.taskId;
       dispatchStop.hidden = !isLive;
-      dispatchStop.disabled = !isLive;
-      dispatchStop.textContent = uiStrings.dispatchStop || "Stop";
+      dispatchStop.disabled = !isLive || isStopping;
+      dispatchStop.classList.toggle("confirming", isConfirming);
+      dispatchStop.textContent = isConfirming
+        ? uiStrings.dispatchStopConfirm || "Confirm stop?"
+        : uiStrings.dispatchStop || "Stop";
     }
     if (dispatchInputRow) {
       dispatchInputRow.hidden = !isLive;
@@ -3226,6 +3249,9 @@
   }
 
   function selectDispatchTask(taskId) {
+    if (dispatchSelectedId !== taskId) {
+      clearDispatchStopConfirm();
+    }
     dispatchSelectedId = taskId;
     if (dispatchNotice) {
       dispatchNotice.hidden = true;
@@ -3374,7 +3400,14 @@
   function renderDispatchTasks(tasks) {
     dispatchTasks = Array.isArray(tasks) ? tasks : [];
     rebuildDispatchTaskLookup();
+    if (dispatchStoppingTaskId) {
+      const stoppingTask = dispatchTaskById.get(dispatchStoppingTaskId);
+      if (!stoppingTask || stoppingTask.terminalState !== "live") {
+        dispatchStoppingTaskId = null;
+      }
+    }
     if (dispatchSelectedId && !dispatchTasks.some((task) => task.taskId === dispatchSelectedId)) {
+      clearDispatchStopConfirm();
       dispatchSelectedId = null;
       updateDispatchDetail(null);
     }
@@ -3554,6 +3587,13 @@
         }
         break;
       case "dispatchNotice":
+        if (message.error && message.taskId && message.taskId === dispatchStoppingTaskId) {
+          dispatchStoppingTaskId = null;
+          const failedTask = dispatchTaskById.get(message.taskId);
+          if (failedTask && failedTask.taskId === dispatchSelectedId) {
+            updateDispatchDetail(failedTask);
+          }
+        }
         if (dispatchNotice && (!message.taskId || message.taskId === dispatchSelectedId)) {
           dispatchNotice.hidden = false;
           dispatchNotice.textContent =
@@ -3714,9 +3754,32 @@
     }
   });
   dispatchStop?.addEventListener("click", () => {
-    if (dispatchSelectedId) {
-      vscode.postMessage({ type: "dispatchAction", action: "stop", taskId: dispatchSelectedId });
+    if (!dispatchSelectedId) {
+      return;
     }
+    const task = dispatchTasks.find((item) => item.taskId === dispatchSelectedId);
+    if (!task || task.terminalState !== "live" || dispatchStoppingTaskId === task.taskId) {
+      return;
+    }
+    if (task.status === "working" && dispatchStopConfirmTaskId !== task.taskId) {
+      clearDispatchStopConfirm();
+      dispatchStopConfirmTaskId = task.taskId;
+      dispatchStopConfirmTimer = setTimeout(() => {
+        if (dispatchStopConfirmTaskId === task.taskId) {
+          clearDispatchStopConfirm();
+          const latest = dispatchTaskById.get(task.taskId);
+          if (latest && latest.taskId === dispatchSelectedId) {
+            updateDispatchDetail(latest);
+          }
+        }
+      }, 4000);
+      updateDispatchDetail(task);
+      return;
+    }
+    clearDispatchStopConfirm();
+    dispatchStoppingTaskId = task.taskId;
+    updateDispatchDetail(task);
+    vscode.postMessage({ type: "dispatchAction", action: "stop", taskId: task.taskId });
   });
   const submitDispatchMessage = () => {
     const text = (dispatchInput?.value || "").trim();

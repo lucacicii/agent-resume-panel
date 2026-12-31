@@ -827,7 +827,7 @@ export class AcpChatPanel {
           break;
         }
         case "stop": {
-          await stopDispatchTask(this.record.id, message.taskId, this.panelHome);
+          await stopDispatchTask(this.record.id, message.taskId, this.panelHome, "user");
           await this.pollDispatchTasks();
           break;
         }

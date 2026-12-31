@@ -8,10 +8,13 @@ const {
   DISPATCH_WAIT_IDLE_GRACE_MS,
   collectDispatchTasks,
   formatFollowUpTerminalLine,
+  formatStoppedTaskMessage,
   inferDispatchStatusFromJsonlTail,
   isDispatchWaitSettled,
+  isTerminalSettledAfterKill,
   mapDispatchStatus,
   needsFileHandoffForFollowUp,
+  resolvePersistedStopOverride,
   terminalToDispatchTask
 } = require("../out/dispatch/dispatchTasks.js");
 const {
@@ -170,5 +173,36 @@ const codexDoneTail = [
   JSON.stringify({ type: "event_msg", timestamp: "2026-12-30T07:38:15.000Z", payload: { type: "task_complete" } })
 ].join("\n");
 assert.equal(inferDispatchStatusFromJsonlTail(codexDoneTail), "done");
+
+// Exit verification and persisted stop override after manual/coordinator stop:
+assert.equal(isTerminalSettledAfterKill(undefined), true);
+assert.equal(isTerminalSettledAfterKill({ state: "finished" }), true);
+assert.equal(isTerminalSettledAfterKill({ state: "closed" }), true);
+assert.equal(isTerminalSettledAfterKill({ state: "live" }), false);
+
+assert.deepEqual(
+  resolvePersistedStopOverride({ status: "stopped", stopReason: "user" }, { state: "finished" }),
+  { status: "stopped", stopReason: "user" }
+);
+assert.deepEqual(
+  resolvePersistedStopOverride({ status: "stopped", stopReason: "coordinator" }, undefined),
+  { status: "stopped", stopReason: "coordinator" }
+);
+assert.deepEqual(
+  resolvePersistedStopOverride({ status: "stopped" }, { state: "closed" }),
+  { status: "stopped" }
+);
+assert.equal(
+  resolvePersistedStopOverride({ status: "stopped", stopReason: "user" }, { state: "live" }),
+  undefined
+);
+assert.equal(
+  resolvePersistedStopOverride({ status: "done" }, { state: "finished" }),
+  undefined
+);
+
+assert.equal(formatStoppedTaskMessage("user"), "Stopped by user.");
+assert.equal(formatStoppedTaskMessage("coordinator"), "Stopped by coordinator.");
+assert.equal(formatStoppedTaskMessage(undefined), "Stopped by coordinator.");
 
 console.log("dispatch-tasks.test.mjs: all assertions passed");

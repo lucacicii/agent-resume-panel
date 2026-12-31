@@ -556,6 +556,7 @@ export {
 export type {
   DispatchTask,
   DispatchTaskStatus,
+  DispatchTaskStopReason,
   DispatchTaskResultPayload,
   DispatchRpcRequest,
   DispatchRpcResponse,

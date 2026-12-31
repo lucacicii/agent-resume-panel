@@ -120,6 +120,11 @@ test("dispatch tools forward RPCs to the dispatch bridge with the chat id", asyn
     );
     assert.deepEqual(listedTasks.params, { chatId: "chat-long-1", status: "working" });
 
+    const stoppedTasks = parseToolJson(
+      await client.callTool({ name: "list_tasks", arguments: { status: "stopped" } })
+    );
+    assert.deepEqual(stoppedTasks.params, { chatId: "chat-long-1", status: "stopped" });
+
     const waited = parseToolJson(
       await client.callTool({ name: "wait_task", arguments: { task_id: "t1", timeout_sec: 30, preview_chars: 800 } })
     );
@@ -150,7 +155,7 @@ test("dispatch tools forward RPCs to the dispatch bridge with the chat id", asyn
 
     assert.deepEqual(
       requests.map((request) => request.method),
-      ["dispatch_task", "dispatch_task", "dispatch_task", "list_tasks", "wait_task", "read_task", "send_task", "stop_task"]
+      ["dispatch_task", "dispatch_task", "dispatch_task", "list_tasks", "list_tasks", "wait_task", "read_task", "send_task", "stop_task"]
     );
 
     failNext = true;
