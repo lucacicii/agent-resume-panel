@@ -10,6 +10,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+### [2.56.0]
+
 #### 新增
 
 - **Long Chat 多管线并发编排与任务路由**：新增三层调度模型（Long Chat → 多条管线 → 多个 Worker），同一 Long Chat 可同时监听并推进多条任务管线。新增 `create_pipeline` / `list_pipelines` / `update_pipeline` / `stop_pipeline` / `request_pipeline_route` MCP 工具并扩展 `dispatch_task` / `send_task` / `list_tasks`；协调器可通过动态管线上下文判断新消息归属，拿不准时生成内联路由决策卡片交由用户选择。面板新增管线标签条（支持钉选/筛选）、双层管线→Worker 抽屉（支持完成/释放、归档、worktree 运行与清理、消息重归属），以及后台独立运行的扩展级 `PipelineWatcher`（关页不中断、重开自动恢复、重启自动发现持久化管线，采用 Persist-Before-Ack 与发送仲裁保证事件不丢不重）。
@@ -1207,6 +1209,8 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+### [2.56.0]
 
 #### Added
 
