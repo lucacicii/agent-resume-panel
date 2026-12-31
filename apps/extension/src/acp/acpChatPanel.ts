@@ -14,6 +14,7 @@ import {
   type AcpMode,
   type AcpPendingPermission,
   type AcpPermissionOutcome,
+  type AcpSendOptions,
   type LongChatMemorySummary
 } from "@agent-resume/acp-host";
 import { expandHome } from "../history/pathUtils";
@@ -33,17 +34,48 @@ import { ACP_CHAT_MARKUP } from "./acpChatMarkup";
 import { parseFileReference, resolveTargetFilePath, isPathInWorkspace } from "./fileNavigation";
 import { ensureHerdrAcpHost, killHerdrAcpHost } from "./herdrAcpHost";
 import {
+  ensureDispatchBridgeForChat,
   listDispatchTasks,
   readDispatchTask,
-  sendDispatchTask,
-  startDispatchBridge,
   stopDispatchTask,
   type DispatchBridgeHandle
 } from "../dispatch/dispatchBridge";
-import { listDispatchableProviders, listProjects, providerRegistry } from "@agent-resume/core/extension";
+import { clearChatTurnContext, setChatTurnContext } from "../dispatch/dispatchMutex";
+import {
+  buildPipelineContextPrefix,
+  buildRouteDecisionReplayPrefix,
+  collectDeliveredWakeupIds,
+  findLatestRealUserMessage,
+  ROUTE_REPLAY_SYNTHETIC_TEXT
+} from "../dispatch/pipelineContext";
+import {
+  cleanupPipelineWorktree,
+  clearPendingRouteDecisions,
+  forceRunQueuedPipeline,
+  promoteQueuedPipelineToWorktree,
+  resolveDecision,
+  sendPipelineTask,
+  stopPipeline,
+  type ResolveDecisionChoice
+} from "../dispatch/pipelineService";
+import { loadPipelineStore, mutatePipelineStore } from "../dispatch/pipelineStore";
+import {
+  getSharedPipelineWatcher,
+  type PipelineWakeupBatch,
+  type PipelineWatcher
+} from "../dispatch/pipelineWatcher";
+import {
+  listDispatchableProviders,
+  listProjects,
+  providerRegistry,
+  type ChatTurnKind,
+  type DispatchPendingDecision,
+  type DispatchPipeline,
+  type DispatchTask,
+  type PipelineWakeupEvent
+} from "@agent-resume/core/extension";
 import { loadCatalogSettings } from "../catalog";
-import { getHerdrSessionTracker, revealHerdrTerminalByAddress } from "../terminal/herdrTerminal";
-import type { DispatchTask } from "@agent-resume/core/extension";
+import { revealHerdrTerminalByAddress } from "../terminal/herdrTerminal";
 import {
   getAcpRecord,
   IncomingAcpImage,
@@ -84,11 +116,23 @@ interface WebviewSendPayload {
   action?: "read" | "send" | "stop" | "open" | "preview";
   taskId?: string;
   lines?: number;
+  pipelineId?: string;
+  messageId?: string;
+  decisionId?: string;
+  choice?: ResolveDecisionChoice;
+  pipelineAction?: "stop" | "archive" | "done" | "promoteWorktree" | "forceRun" | "cleanupWorktree" | "openWorktree";
+  confirmAbortRunning?: boolean;
+  events?: PipelineWakeupEvent[];
 }
 
 interface AcpPanelHostBridge {
   readonly isRemote: boolean;
-  sendMessage(text: string, images?: IncomingAcpImage[]): void;
+  sendMessage(
+    text: string,
+    images?: IncomingAcpImage[],
+    options?: AcpSendOptions
+  ): Promise<{ ok: boolean; error?: string }>;
+  annotateMessage(messageId: string, pipelineId: string): Promise<{ ok: boolean; error?: string }>;
   cancel(): void;
   setMode(modeId: string): void;
   setConfigOption(params: {
@@ -131,17 +175,29 @@ export class AcpChatPanel {
   private pendingExternalStoreRefresh = false;
   private cwdFallbackNotice?: AcpChatMessage;
   private readonly statusTracker?: AcpStatusTracker;
+  private readonly pipelineWatcher?: PipelineWatcher;
   private statusTrackerSub?: { dispose(): void };
   private lastPermissionPending = false;
   private disposed = false;
-  private dispatchPollTimer?: NodeJS.Timeout;
-  private dispatchTrackerSub?: vscode.Disposable;
   private lastDispatchTasksJson = "";
+  private lastPipelinesStateJson = "";
   private dispatchTasks: DispatchTask[] = [];
+  private dispatchPipelines: DispatchPipeline[] = [];
+  private dispatchDecisions: DispatchPendingDecision[] = [];
   private dispatchPollSeq = 0;
   private dispatchAppliedSeq = 0;
   private dispatchBadge = "";
   private dispatchBridgeHandle?: DispatchBridgeHandle;
+  private turnReserved = false;
+  private currentTurnKind: ChatTurnKind = "idle";
+  private lastUserMessage?: { id: string; text: string };
+  private activeWakeupEvents: PipelineWakeupEvent[] = [];
+  private deferredHighPriorityTurn?: {
+    kind: "user" | "decision_replay";
+    text: string;
+    images?: IncomingAcpImage[];
+    options?: AcpSendOptions;
+  };
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -152,11 +208,13 @@ export class AcpChatPanel {
       initialPrompt?: string;
       existingPanel?: vscode.WebviewPanel;
       statusTracker?: AcpStatusTracker;
+      pipelineWatcher?: PipelineWatcher;
       surface?: AcpChatHostSurface;
     }
   ) {
     this.initialPrompt = options?.initialPrompt?.trim() || undefined;
     this.statusTracker = options?.statusTracker;
+    this.pipelineWatcher = options?.pipelineWatcher ?? getSharedPipelineWatcher();
     this.record = record;
     this.panelHome = expandHome(
       vscode.workspace.getConfiguration("agentResume").get<string>("panelHome", "~/.agent-resume-panel")
@@ -275,23 +333,24 @@ export class AcpChatPanel {
       return;
     }
     this.disposed = true;
-    this.relayDeltaTextById.clear();
-    if (this.dispatchPollTimer) {
-      clearInterval(this.dispatchPollTimer);
-      this.dispatchPollTimer = undefined;
+    this.turnReserved = false;
+    this.currentTurnKind = "idle";
+    this.activeWakeupEvents = [];
+    this.deferredHighPriorityTurn = undefined;
+    clearChatTurnContext(this.record.id);
+    if (this.isLongChat()) {
+      this.pipelineWatcher?.unbindPanel(this.record.id);
     }
-    this.dispatchTrackerSub?.dispose();
-    this.dispatchTrackerSub = undefined;
+    this.relayDeltaTextById.clear();
     this.statusTrackerSub?.dispose();
     this.statusTrackerSub = undefined;
     this.statusTracker?.unregisterPanel(this.record.id);
     this.dismissActivePermissionQuickPick();
     this.hostBridge?.close();
     this.hostBridge = undefined;
-    if (this.dispatchBridgeHandle) {
-      void this.dispatchBridgeHandle.close();
-      this.dispatchBridgeHandle = undefined;
-    }
+    // Extension-level DispatchBridgeRegistry owns the UDS bridge lifecycle so background
+    // pipelines and MCP callbacks keep running even after the Long Chat tab is closed.
+    this.dispatchBridgeHandle = undefined;
     this.onDispose();
   }
 
@@ -488,8 +547,23 @@ export class AcpChatPanel {
 
     this.hostBridge = {
       isRemote: false,
-      sendMessage: (text, images) => {
-        void host.sendMessage(text, images);
+      sendMessage: async (text, images, options) => {
+        const res = host.submitMessage(text, images ?? [], options);
+        if (!res.accepted) {
+          return { ok: false, error: res.reason };
+        }
+        if (options?.messageKind === "pipeline_event" || options?.wakeupEventIds?.length) {
+          try {
+            await res.persisted;
+          } catch (persistErr) {
+            return { ok: false, error: formatError(persistErr) };
+          }
+        }
+        return { ok: true };
+      },
+      annotateMessage: async (messageId, pipelineId) => {
+        const updated = await host.annotateMessage(messageId, pipelineId);
+        return updated ? { ok: true } : { ok: false, error: "Message not found." };
       },
       cancel: () => {
         void host.cancel();
@@ -533,6 +607,14 @@ export class AcpChatPanel {
     }
     this.messages = migrateLegacyToolMessages(await loadAcpMessages(this.panelHome, this.record.id));
     this.appendCwdFallbackNoticeIfMissing();
+    this.syncLastUserMessageFromThread();
+    if (this.isLongChat()) {
+      void this.pipelineWatcher?.pruneDeliveredWakeups(
+        this.panelHome,
+        this.record.id,
+        collectDeliveredWakeupIds(this.messages)
+      );
+    }
     this.postHistory();
     this.postInit();
   }
@@ -569,19 +651,35 @@ export class AcpChatPanel {
           this.post({ type: "longChat", longChat: this.longChatSummary });
         }
         if (this.isLongChat()) {
+          this.postPipelineState(true);
           void this.pollDispatchTasks();
-          this.post({ type: "dispatchTasks", tasks: this.dispatchTasks });
           void this.postDispatchProjects();
         }
         return;
       case "dispatchAction":
         await this.handleDispatchAction(message);
         return;
+      case "dispatchDecision":
+        await this.handleDispatchDecision(message);
+        return;
+      case "pipelineAction":
+        await this.handlePipelineAction(message);
+        return;
+      case "annotateMessage":
+        if (message.messageId && typeof message.pipelineId === "string" && this.hostBridge) {
+          await this.hostBridge.annotateMessage(message.messageId, message.pipelineId).catch(() => undefined);
+        }
+        return;
+      case "retryWakeup":
+        if (this.isLongChat() && Array.isArray(message.events) && message.events.length > 0) {
+          await this.pipelineWatcher?.retryWakeupsManually(this.panelHome, this.record.id, message.events);
+        }
+        return;
       case "send":
         if (this.isLongChat()) {
           this.dispatchBridgeHandle?.touch();
         }
-        await this.sendMessage(message.text ?? "", message.images ?? []);
+        await this.sendMessage(message.text ?? "", message.images ?? [], message.pipelineId);
         return;
       case "stop":
         this.hostBridge?.cancel();
@@ -721,9 +819,8 @@ export class AcpChatPanel {
 
   private async startDispatchBridge(): Promise<void> {
     try {
-      const handle = await startDispatchBridge({ panelHome: this.panelHome, chatId: this.record.id });
+      const handle = await ensureDispatchBridgeForChat(this.panelHome, this.record.id);
       if (this.disposed) {
-        await handle.close();
         return;
       }
       this.dispatchBridgeHandle = handle;
@@ -736,33 +833,77 @@ export class AcpChatPanel {
   }
 
   private startDispatchPolling(): void {
-    if (!this.isLongChat() || this.dispatchPollTimer || this.dispatchTrackerSub) {
+    if (!this.isLongChat() || !this.pipelineWatcher) {
       return;
     }
-    void this.pollDispatchTasks(true);
-    const tracker = getHerdrSessionTracker();
-    if (tracker) {
-      this.dispatchTrackerSub = tracker.onDidChange(() => {
-        void this.pollDispatchTasks(false);
+    const store = loadPipelineStore(this.panelHome, this.record.id);
+    this.dispatchPipelines = store.pipelines;
+    this.dispatchDecisions = store.pendingDecisions;
+    this.pipelineWatcher.bindPanel({
+      chatId: this.record.id,
+      panelHome: this.panelHome,
+      getState: () => ({
+        online: !this.disposed && Boolean(this.hostBridge),
+        isRunning: this.isRunning || this.turnReserved,
+        isConnecting: this.isConnecting,
+        currentTurnKind: this.currentTurnKind,
+        hasPendingHighPrioritySend: Boolean(this.deferredHighPriorityTurn)
+      }),
+      onStateChanged: ({ tasks, pipelines, pendingDecisions }) => {
+        if (this.disposed) {
+          return;
+        }
+        this.applyPipelineWatcherState(tasks, pipelines, pendingDecisions);
+      },
+      deliverWakeupBatch: (batch) => this.deliverWakeupBatchViaArbiter(batch),
+      getDeliveredWakeupIds: () => collectDeliveredWakeupIds(this.messages)
+    });
+  }
+
+  private applyPipelineWatcherState(
+    tasks: DispatchTask[],
+    pipelines: DispatchPipeline[],
+    pendingDecisions: DispatchPendingDecision[]
+  ): void {
+    this.dispatchTasks = tasks;
+    this.dispatchPipelines = pipelines;
+    this.dispatchDecisions = pendingDecisions;
+    this.postPipelineState(false);
+    this.updateDispatchBadge();
+  }
+
+  private postPipelineState(force: boolean): void {
+    if (this.disposed || !this.isLongChat()) {
+      return;
+    }
+    const tasksJson = JSON.stringify(this.dispatchTasks);
+    if (force || tasksJson !== this.lastDispatchTasksJson) {
+      this.lastDispatchTasksJson = tasksJson;
+      this.post({ type: "dispatchTasks", tasks: this.dispatchTasks });
+    }
+    const statePayload = {
+      pipelines: this.dispatchPipelines,
+      pendingDecisions: this.dispatchDecisions
+    };
+    const stateJson = JSON.stringify(statePayload);
+    if (force || stateJson !== this.lastPipelinesStateJson) {
+      this.lastPipelinesStateJson = stateJson;
+      this.post({
+        type: "dispatchPipelines",
+        pipelines: this.dispatchPipelines,
+        pendingDecisions: this.dispatchDecisions
       });
     }
-    // Check every 3s while any worker is still working (needed for agents like omp that don't emit
-    // OSC 7501 status events), and relax to 15s when idle.
-    let idleTicks = 0;
-    this.dispatchPollTimer = setInterval(() => {
-      const hasWorking = this.dispatchTasks.some((task) => task.status === "working");
-      if (hasWorking) {
-        idleTicks = 0;
-        void this.pollDispatchTasks(false);
-        return;
-      }
-      idleTicks += 1;
-      if (idleTicks >= 5) {
-        idleTicks = 0;
-        void this.pollDispatchTasks(true);
-      }
-    }, 3_000);
-    this.dispatchPollTimer.unref?.();
+  }
+
+  private updateDispatchBadge(): void {
+    const active = this.dispatchTasks.filter((task) => task.status === "working").length;
+    const attention =
+      this.dispatchTasks.filter((task) => task.status === "blocked" || task.status === "error").length +
+      this.dispatchDecisions.length;
+    const badge = active || attention ? ` · ${active}${attention ? ` ⚠${attention}` : ""}` : "";
+    this.dispatchBadge = badge;
+    this.surface.setTitle(`${this.title()}${badge}`);
   }
 
   private async pollDispatchTasks(refresh = false): Promise<void> {
@@ -777,23 +918,305 @@ export class AcpChatPanel {
       console.error("[acp] dispatch task poll failed", error);
       return;
     }
-    // Keep the newest applied snapshot; an older poll that resolves late must not roll the list back.
     if (this.disposed || seq <= this.dispatchAppliedSeq) {
       return;
     }
     this.dispatchAppliedSeq = seq;
-    this.dispatchTasks = tasks;
-    const serialized = JSON.stringify(tasks);
-    if (serialized === this.lastDispatchTasksJson) {
+    const store = loadPipelineStore(this.panelHome, this.record.id);
+    this.applyPipelineWatcherState(tasks, store.pipelines, store.pendingDecisions);
+  }
+
+  private syncLastUserMessageFromThread(): void {
+    this.lastUserMessage = findLatestRealUserMessage(this.messages);
+    if (!this.isLongChat()) {
       return;
     }
-    this.lastDispatchTasksJson = serialized;
-    this.post({ type: "dispatchTasks", tasks });
-    const active = tasks.filter((task) => task.status === "working").length;
-    const attention = tasks.filter((task) => task.status === "blocked" || task.status === "error").length;
-    const badge = active || attention ? ` · ${active}${attention ? ` ⚠${attention}` : ""}` : "";
-    this.dispatchBadge = badge;
-    this.surface.setTitle(`${this.title()}${badge}`);
+    setChatTurnContext(this.record.id, {
+      currentTurnKind: this.currentTurnKind,
+      lastUserMessage: this.lastUserMessage
+    });
+    // Expire persisted route decisions whose originalMessageId no longer matches the thread's latest user message.
+    const store = loadPipelineStore(this.panelHome, this.record.id);
+    const hasStaleRoute = store.pendingDecisions.some(
+      (dec) =>
+        dec.kind === "route" &&
+        (!dec.originalMessageId ||
+          !this.lastUserMessage?.id ||
+          dec.originalMessageId !== this.lastUserMessage.id)
+    );
+    if (hasStaleRoute) {
+      void mutatePipelineStore(this.panelHome, this.record.id, (draft) => {
+        draft.pendingDecisions = draft.pendingDecisions.filter(
+          (dec) =>
+            dec.kind !== "route" ||
+            (Boolean(dec.originalMessageId) &&
+              Boolean(this.lastUserMessage?.id) &&
+              dec.originalMessageId === this.lastUserMessage?.id)
+        );
+      });
+    }
+  }
+
+  private resetTurnState(outcome: "ready" | "stopped" | "error" | "disconnected" | "rejected", detail?: string): void {
+    const failedWakeups =
+      this.currentTurnKind === "pipeline_event" &&
+      (outcome === "error" || outcome === "stopped" || outcome === "disconnected") &&
+      this.activeWakeupEvents.length > 0
+        ? [...this.activeWakeupEvents]
+        : [];
+    this.activeWakeupEvents = [];
+    this.turnReserved = false;
+    this.currentTurnKind = "idle";
+    if (this.isLongChat()) {
+      setChatTurnContext(this.record.id, {
+        currentTurnKind: "idle",
+        lastUserMessage: this.lastUserMessage
+      });
+    }
+    if (failedWakeups.length > 0 && this.isLongChat() && this.pipelineWatcher) {
+      void this.pipelineWatcher
+        .handleWakeupTurnFailed(this.panelHome, this.record.id, failedWakeups)
+        .then(({ exhausted }) => {
+          if (exhausted && !this.disposed) {
+            this.post({
+              type: "wakeupFailed",
+              events: failedWakeups,
+              message: detail || "Coordinator wakeup turn failed."
+            });
+          }
+        });
+    }
+
+    // Drain high-priority user/decision turn BEFORE notifying Watcher to flush background wakeups.
+    if (
+      this.deferredHighPriorityTurn &&
+      !this.disposed &&
+      this.hostBridge &&
+      !this.isConnecting &&
+      !this.isRunning &&
+      outcome !== "disconnected"
+    ) {
+      const next = this.deferredHighPriorityTurn;
+      this.deferredHighPriorityTurn = undefined;
+      void this.dispatchTurnThroughArbiter(next.kind, next.text, next.images ?? [], next.options);
+      return;
+    }
+
+    if (this.isLongChat() && outcome !== "disconnected") {
+      this.pipelineWatcher?.notifyPanelIdle(this.record.id);
+    }
+  }
+
+  private async dispatchTurnThroughArbiter(
+    kind: "user" | "decision_replay",
+    text: string,
+    images: IncomingAcpImage[],
+    options?: AcpSendOptions
+  ): Promise<boolean> {
+    if (!this.hostBridge || this.disposed || this.isConnecting) {
+      return false;
+    }
+    if (this.isRunning || this.turnReserved) {
+      if (this.currentTurnKind === "pipeline_event") {
+        this.deferredHighPriorityTurn = { kind, text, images, options };
+        return true;
+      }
+      return false;
+    }
+
+    this.turnReserved = true;
+    this.currentTurnKind = kind;
+    if (this.isLongChat()) {
+      setChatTurnContext(this.record.id, {
+        currentTurnKind: kind,
+        lastUserMessage: this.lastUserMessage
+      });
+    }
+
+    try {
+      const ack = await this.hostBridge.sendMessage(text, images, options);
+      if (!ack.ok) {
+        this.resetTurnState("rejected", ack.error);
+        if (ack.error) {
+          this.post({ type: "error", message: ack.error });
+        }
+        return false;
+      }
+      return true;
+    } catch (error) {
+      const message = formatError(error);
+      this.resetTurnState("rejected", message);
+      this.post({ type: "error", message });
+      return false;
+    }
+  }
+
+  private async deliverWakeupBatchViaArbiter(batch: PipelineWakeupBatch): Promise<boolean> {
+    if (
+      !this.hostBridge ||
+      this.disposed ||
+      this.isRunning ||
+      this.isConnecting ||
+      this.turnReserved ||
+      this.deferredHighPriorityTurn
+    ) {
+      return false;
+    }
+    this.turnReserved = true;
+    this.currentTurnKind = "pipeline_event";
+    this.activeWakeupEvents = batch.events;
+    setChatTurnContext(this.record.id, {
+      currentTurnKind: "pipeline_event",
+      lastUserMessage: this.lastUserMessage
+    });
+    try {
+      const ack = await this.hostBridge.sendMessage(batch.summaryText, [], {
+        contextPrefix: batch.eventPayload,
+        pipelineId: batch.pipelineId,
+        messageKind: "pipeline_event",
+        wakeupEventIds: batch.wakeupEventIds
+      });
+      if (!ack.ok) {
+        // Persist/ack failed: clear activeWakeupEvents before reset so Watcher retains pendingWakeups cleanly.
+        this.activeWakeupEvents = [];
+        this.resetTurnState("rejected", ack.error);
+        return false;
+      }
+      return true;
+    } catch {
+      this.activeWakeupEvents = [];
+      this.resetTurnState("rejected");
+      return false;
+    }
+  }
+
+  private async handleDispatchDecision(message: WebviewSendPayload): Promise<void> {
+    if (!this.isLongChat() || !message.decisionId || !message.choice) {
+      return;
+    }
+    try {
+      const res = await resolveDecision(
+        this.panelHome,
+        this.record.id,
+        message.decisionId,
+        message.choice
+      );
+      if (!res.ok) {
+        if (res.error && !res.requiresAbortConfirm) {
+          this.post({ type: "error", message: res.error });
+        }
+        return;
+      }
+      const decision = res.decision;
+      if (!decision || decision.kind !== "route") {
+        return;
+      }
+      const choice = message.choice;
+      if (choice.action === "select_pipeline") {
+        const store = loadPipelineStore(this.panelHome, this.record.id);
+        const targetPipeline = store.pipelines.find((p) => p.pipelineId === choice.pipelineId);
+        const activeWorker = targetPipeline?.activeWorkerId
+          ? this.dispatchTasks.find((t) => t.taskId === targetPipeline.activeWorkerId)
+          : undefined;
+        if (decision.originalMessageId && this.hostBridge) {
+          await this.hostBridge
+            .annotateMessage(decision.originalMessageId, choice.pipelineId)
+            .catch(() => undefined);
+        }
+        const contextPrefix = buildRouteDecisionReplayPrefix({
+          decision,
+          action: "select_pipeline",
+          targetPipeline,
+          activeWorker
+        });
+        await this.dispatchTurnThroughArbiter("decision_replay", ROUTE_REPLAY_SYNTHETIC_TEXT, [], {
+          contextPrefix,
+          pipelineId: choice.pipelineId,
+          suppressUserEcho: true
+        });
+      } else if (choice.action === "new_pipeline") {
+        const contextPrefix = buildRouteDecisionReplayPrefix({
+          decision,
+          action: "new_pipeline"
+        });
+        await this.dispatchTurnThroughArbiter("decision_replay", ROUTE_REPLAY_SYNTHETIC_TEXT, [], {
+          contextPrefix,
+          suppressUserEcho: true
+        });
+      }
+    } catch (error) {
+      this.post({ type: "error", message: formatError(error) });
+    }
+  }
+
+  private async handlePipelineAction(message: WebviewSendPayload): Promise<void> {
+    if (!this.isLongChat() || !message.pipelineId || !message.pipelineAction) {
+      return;
+    }
+    try {
+      switch (message.pipelineAction) {
+        case "stop":
+        case "done":
+          await stopPipeline(this.panelHome, this.record.id, {
+            pipelineId: message.pipelineId,
+            stopReason: "user"
+          });
+          break;
+        case "archive":
+          await stopPipeline(this.panelHome, this.record.id, {
+            pipelineId: message.pipelineId,
+            archive: true,
+            stopReason: "user"
+          });
+          break;
+        case "promoteWorktree": {
+          const res = await promoteQueuedPipelineToWorktree(
+            this.panelHome,
+            this.record.id,
+            message.pipelineId,
+            Boolean(message.confirmAbortRunning)
+          );
+          if (!res.ok && res.error) {
+            this.post({ type: "error", message: res.error });
+          }
+          break;
+        }
+        case "forceRun": {
+          const res = await forceRunQueuedPipeline(
+            this.panelHome,
+            this.record.id,
+            message.pipelineId
+          );
+          if (!res.ok && res.error) {
+            this.post({ type: "error", message: res.error });
+          }
+          break;
+        }
+        case "cleanupWorktree": {
+          const res = await cleanupPipelineWorktree(
+            this.panelHome,
+            this.record.id,
+            message.pipelineId
+          );
+          if (!res.removed && res.warning) {
+            this.post({ type: "error", message: res.warning });
+          }
+          break;
+        }
+        case "openWorktree": {
+          const pipeline = this.dispatchPipelines.find((p) => p.pipelineId === message.pipelineId);
+          if (pipeline?.worktreePath && isExistingDirectory(pipeline.worktreePath)) {
+            await vscode.commands.executeCommand(
+              "revealFileInOS",
+              vscode.Uri.file(pipeline.worktreePath)
+            );
+          }
+          break;
+        }
+      }
+    } catch (error) {
+      this.post({ type: "error", message: formatError(error) });
+    }
   }
 
   private async handleDispatchAction(message: WebviewSendPayload): Promise<void> {
@@ -817,13 +1240,34 @@ export class AcpChatPanel {
           if (!text) {
             return;
           }
-          await sendDispatchTask(this.record.id, message.taskId, text, this.panelHome);
-          this.post({
-            type: "dispatchNotice",
+          const sent = await sendPipelineTask({
+            chatId: this.record.id,
+            panelHome: this.panelHome,
             taskId: message.taskId,
-            key: "dispatchSent",
-            text: t("webview.acpChat.dispatchSent")
+            text,
+            delivery: "auto"
           });
+          if (sent.status === "conflict_pending") {
+            this.post({
+              type: "dispatchNotice",
+              taskId: message.taskId,
+              text: "Directory write conflict detected; choose an option on the conflict card."
+            });
+          } else if (sent.ok === false) {
+            this.post({
+              type: "dispatchNotice",
+              taskId: message.taskId,
+              text: String(sent.message ?? sent.error ?? "Failed to send message."),
+              error: true
+            });
+          } else {
+            this.post({
+              type: "dispatchNotice",
+              taskId: message.taskId,
+              key: "dispatchSent",
+              text: t("webview.acpChat.dispatchSent")
+            });
+          }
           break;
         }
         case "stop": {
@@ -1069,10 +1513,17 @@ export class AcpChatPanel {
     await this.sendMessage(this.initialPrompt);
   }
 
-  private async sendMessage(rawText: string, rawImages: IncomingAcpImage[] = []): Promise<void> {
+  private async sendMessage(
+    rawText: string,
+    rawImages: IncomingAcpImage[] = [],
+    pinnedPipelineId?: string
+  ): Promise<void> {
     const text = rawText.trim();
     const images = rawImages.filter((image) => image.data);
-    if (!this.hostBridge || (!text && !images.length) || this.isRunning || this.isConnecting) {
+    if (!this.hostBridge || (!text && !images.length) || this.isConnecting) {
+      return;
+    }
+    if ((this.isRunning || this.turnReserved) && this.currentTurnKind !== "pipeline_event") {
       return;
     }
     if (images.length) {
@@ -1087,7 +1538,24 @@ export class AcpChatPanel {
         return;
       }
     }
-    this.hostBridge.sendMessage(text, images);
+
+    let sendOptions: AcpSendOptions | undefined;
+    if (this.isLongChat()) {
+      await clearPendingRouteDecisions(this.panelHome, this.record.id).catch(() => undefined);
+      const store = loadPipelineStore(this.panelHome, this.record.id);
+      const contextPrefix = buildPipelineContextPrefix({
+        pipelines: store.pipelines,
+        tasks: this.dispatchTasks,
+        pinnedPipelineId
+      });
+      sendOptions = {
+        contextPrefix,
+        ...(pinnedPipelineId ? { pipelineId: pinnedPipelineId } : {}),
+        messageKind: "user"
+      };
+    }
+
+    await this.dispatchTurnThroughArbiter("user", text, images, sendOptions);
   }
 
   private postInit(): void {
@@ -1149,7 +1617,8 @@ export class AcpChatPanel {
 
       const bridge: AcpPanelHostBridge = {
         isRemote: true,
-        sendMessage: (text, images) => client.sendMessage(text, images),
+        sendMessage: (text, images, options) => client.sendMessage(text, images, options),
+        annotateMessage: (messageId, pipelineId) => client.annotateMessage(messageId, pipelineId),
         cancel: () => client.cancel(),
         setMode: (modeId) => client.setMode(modeId),
         setConfigOption: (params) => client.setConfigOption(params),
@@ -1172,6 +1641,7 @@ export class AcpChatPanel {
         this.relayDeltaTextById.clear();
         this.isRunning = false;
         this.isConnecting = false;
+        this.resetTurnState("disconnected", "Disconnected from Herdr ACP host");
         this.dismissActivePermissionQuickPick();
         if (graceful) {
           this.statusTracker?.setReady(this.record.id);
@@ -1193,6 +1663,14 @@ export class AcpChatPanel {
     this.activeAcpSessionId = snapshot.record.acpSessionId;
     this.messages = migrateLegacyToolMessages(snapshot.messages);
     this.appendCwdFallbackNoticeIfMissing();
+    this.syncLastUserMessageFromThread();
+    if (this.isLongChat()) {
+      void this.pipelineWatcher?.pruneDeliveredWakeups(
+        this.panelHome,
+        this.record.id,
+        collectDeliveredWakeupIds(this.messages)
+      );
+    }
     this.availableModes = snapshot.modes;
     this.currentModeId = snapshot.modeId;
     this.configOptions = snapshot.configOptions;
@@ -1259,6 +1737,12 @@ export class AcpChatPanel {
         } else {
           this.messages.push(event.message);
           this.post({ type: "message", message: this.enrichMessageForWebview(event.message) });
+        }
+        if (event.message.role === "user" && event.message.messageKind !== "pipeline_event") {
+          this.lastUserMessage = { id: event.message.id, text: event.message.text };
+          if (this.isLongChat()) {
+            setChatTurnContext(this.record.id, { lastUserMessage: this.lastUserMessage });
+          }
         }
         break;
       }
@@ -1387,9 +1871,15 @@ export class AcpChatPanel {
           isConnecting: event.isConnecting
         });
         if (event.status === "ready" && !this.isConnecting && !this.isRunning) {
+          this.resetTurnState("ready");
           void this.sendInitialPromptIfNeeded();
           void this.flushExternalStoreRefresh();
         } else if (!this.isConnecting && !this.isRunning) {
+          if (event.status === "stopped") {
+            this.resetTurnState("stopped", event.detail);
+          } else if (event.status === "error") {
+            this.resetTurnState("error", event.detail);
+          }
           void this.flushExternalStoreRefresh();
         }
         break;

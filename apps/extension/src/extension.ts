@@ -4,6 +4,8 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { providerRegistry, resolvePluginSettings, runSqliteReadOnlyJson, setProjectAliasInCatalog, setProjectPinnedInCatalog } from "@agent-resume/core/extension";
 import { AcpChatManager, refreshAcpChatPanels } from "./acp/acpChatManager";
+import { closeAllDispatchBridges } from "./dispatch/dispatchBridge";
+import { disposeSharedPipelineWatcher, getSharedPipelineWatcher } from "./dispatch/pipelineWatcher";
 import { AcpChatTreeProvider } from "./acp/acpChatTree";
 import {
   createAcpChatSession,
@@ -426,7 +428,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
   };
   const acpStatusTracker = new AcpStatusTracker();
   setActiveAcpStatusTracker(acpStatusTracker);
-  const acpChatManager = new AcpChatManager(context, refreshAfterAcpChange, acpStatusTracker);
+  const pipelineWatcher = getSharedPipelineWatcher();
+  pipelineWatcher.start(panelHomeFromConfig());
+  context.subscriptions.push({
+    dispose: () => {
+      disposeSharedPipelineWatcher();
+      void closeAllDispatchBridges();
+    }
+  });
+  const acpChatManager = new AcpChatManager(
+    context,
+    refreshAfterAcpChange,
+    acpStatusTracker,
+    pipelineWatcher
+  );
   backgroundAutoRename = new BackgroundAutoRenameController({
     context,
     refreshCatalog: () => {
@@ -1676,6 +1691,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<AgentR
 
 export function deactivate(): void {
   backgroundAutoRename = undefined;
+  disposeSharedPipelineWatcher();
+  void closeAllDispatchBridges();
   // AcpChatManager disposes via context.subscriptions.
 }
 

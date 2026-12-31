@@ -6,9 +6,12 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import {
   DISPATCH_LABEL_CHAT,
+  DISPATCH_LABEL_MODE,
   DISPATCH_LABEL_OUTPUT,
+  DISPATCH_LABEL_PIPELINE,
   DISPATCH_LABEL_PROJECT,
   DISPATCH_LABEL_PROVIDER,
+  DISPATCH_LABEL_STAGE,
   DISPATCH_LABEL_TASK,
   dispatchBridgeEntryPath,
   dispatchSocketPath,
@@ -25,7 +28,8 @@ import {
   type DispatchTask,
   type DispatchTaskResultPayload,
   type DispatchTaskStatus,
-  type DispatchTaskStopReason
+  type DispatchTaskStopReason,
+  type DispatchWorkerMode
 } from "@agent-resume/core/extension";
 import {
   loadCatalogSettings,
@@ -42,14 +46,27 @@ import {
   collectDispatchTasks,
   formatFollowUpTerminalLine,
   formatStoppedTaskMessage,
-  inferDispatchStatusFromJsonlTail,
+  inferDispatchStatusDetailFromJsonlTail,
   isDispatchWaitSettled,
   isTerminalSettledAfterKill,
   mapDispatchStatus,
   needsFileHandoffForFollowUp,
+  pickCanonicalTerminal,
   resolvePersistedStopOverride,
-  terminalToDispatchTask
+  terminalToDispatchTask,
+  type DispatchJsonlStatusDetail,
+  type DispatchStatusSource
 } from "./dispatchTasks";
+import { loadPipelineStore } from "./pipelineStore";
+import {
+  createPipeline,
+  dispatchPipelineTask,
+  listPipelines,
+  requestPipelineRoute,
+  sendPipelineTask,
+  stopPipeline,
+  updatePipeline
+} from "./pipelineService";
 
 const MAX_INLINE_PROMPT_CHARS = 6000;
 const DEFAULT_SCREEN_TAIL_LINES = 40;
@@ -69,22 +86,27 @@ const pendingStopTasks = new Map<
   Promise<{ ok: true; taskId: string; address: string; status: "stopped"; stopReason: DispatchTaskStopReason }>
 >();
 const sessionFileCache = new Map<string, string>();
-const jsonlStatusCache = new Map<string, { sig: string; status: DispatchTaskStatus | undefined }>();
+const jsonlStatusCache = new Map<string, { sig: string; detail: DispatchJsonlStatusDetail | undefined }>();
 const persistedHistoryJsonCache = new Map<string, string>();
 let followUpCounter = 0;
+
+export interface DispatchTaskObservation {
+  task: DispatchTask;
+  terminal?: HcTerminal;
+  statusSource: DispatchStatusSource;
+  inferredDecisionTs?: number;
+}
 
 function stopTaskKey(chatId: string, taskId: string): string {
   return `${chatId}:${taskId}`;
 }
 
-function findDispatchTerminalInList(
-  terminals: HcTerminal[],
+export function findDispatchTerminalInList(
+  terminals: readonly HcTerminal[],
   chatId: string,
   taskId: string
 ): HcTerminal | undefined {
-  return terminals.find(
-    (term) => term.labels?.[DISPATCH_LABEL_TASK] === taskId && term.labels?.[DISPATCH_LABEL_CHAT] === chatId
-  );
+  return pickCanonicalTerminal(terminals, chatId, taskId);
 }
 
 async function waitForPendingStopsForChat(chatId: string): Promise<void> {
@@ -107,7 +129,7 @@ async function waitForPendingStop(chatId: string, taskId: string): Promise<void>
   }
 }
 
-function loadPersistedDispatchTasks(panelHome: string, chatId: string): DispatchTask[] {
+export function loadPersistedDispatchTasks(panelHome: string, chatId: string): DispatchTask[] {
   const filePath = dispatchTaskHistoryPath(panelHome, chatId);
   try {
     const raw = fs.readFileSync(filePath, "utf8");
@@ -159,11 +181,20 @@ function mergePersistedTask(existing: DispatchTask | undefined, incoming: Dispat
       : {}),
     ...(incoming.sessionFile || existing.sessionFile
       ? { sessionFile: incoming.sessionFile || existing.sessionFile }
+      : {}),
+    ...(incoming.pipelineId || existing.pipelineId
+      ? { pipelineId: incoming.pipelineId || existing.pipelineId }
+      : {}),
+    ...(incoming.stage || existing.stage
+      ? { stage: incoming.stage || existing.stage }
+      : {}),
+    ...(incoming.mode || existing.mode
+      ? { mode: incoming.mode || existing.mode }
       : {})
   };
 }
 
-function upsertPersistedDispatchTask(panelHome: string, chatId: string, task: DispatchTask): void {
+export function upsertPersistedDispatchTask(panelHome: string, chatId: string, task: DispatchTask): void {
   const list = loadPersistedDispatchTasks(panelHome, chatId);
   const idx = list.findIndex((item) => item.taskId === task.taskId);
   if (idx >= 0) {
@@ -172,6 +203,10 @@ function upsertPersistedDispatchTask(panelHome: string, chatId: string, task: Di
     list.push(task);
   }
   savePersistedDispatchTasks(panelHome, chatId, list);
+}
+
+export function recordTaskLastSentAt(taskId: string, timestampMs: number): void {
+  taskLastSentAt.set(taskId, timestampMs);
 }
 
 export interface DispatchBridgeHandle {
@@ -261,25 +296,40 @@ async function handleRequest(
 
   switch (request.method) {
     case "dispatch_task":
-      return dispatchTask(params, chatId, bridgeParams);
+      return dispatchPipelineTask(params, chatId, bridgeParams.panelHome);
     case "list_tasks": {
       const statusFilter = optionalString(params, "status");
-      const tasks = await listDispatchTasks(chatId, bridgeParams.panelHome);
-      return { tasks: statusFilter ? tasks.filter((task) => task.status === statusFilter) : tasks };
+      const pipelineFilter = optionalString(params, "pipelineId") ?? optionalString(params, "pipeline_id");
+      let tasks = await listDispatchTasks(chatId, bridgeParams.panelHome);
+      if (statusFilter) {
+        tasks = tasks.filter((task) => task.status === statusFilter);
+      }
+      if (pipelineFilter) {
+        tasks = tasks.filter((task) => task.pipelineId === pipelineFilter);
+      }
+      return { tasks };
     }
     case "wait_task": {
       const timeoutSec = typeof params.timeoutSec === "number" ? params.timeoutSec : undefined;
       const previewChars = typeof params.previewChars === "number" ? params.previewChars : undefined;
       return waitDispatchTask(chatId, requireString(params, "taskId"), bridgeParams, timeoutSec, previewChars);
     }
-    case "send_task":
-      return sendDispatchTask(
+    case "send_task": {
+      const rawDelivery = optionalString(params, "delivery");
+      const delivery =
+        rawDelivery === "immediate" || rawDelivery === "queue" || rawDelivery === "auto"
+          ? rawDelivery
+          : "auto";
+      return sendPipelineTask({
         chatId,
-        requireString(params, "taskId"),
-        requireString(params, "text"),
-        bridgeParams.panelHome,
-        optionalString(params, "filePath")
-      );
+        panelHome: bridgeParams.panelHome,
+        taskId: requireString(params, "taskId"),
+        text: requireString(params, "text"),
+        filePath: optionalString(params, "filePath"),
+        delivery,
+        allowRepoConflict: params.allowRepoConflict === true || params.allow_repo_conflict === true
+      });
+    }
     case "stop_task":
       return stopDispatchTask(
         chatId,
@@ -292,33 +342,53 @@ async function handleRequest(
       const previewChars = typeof params.previewChars === "number" ? params.previewChars : undefined;
       return readDispatchTask(chatId, requireString(params, "taskId"), lines, bridgeParams.panelHome, previewChars);
     }
+    case "create_pipeline":
+      return createPipeline(bridgeParams.panelHome, chatId, params);
+    case "list_pipelines":
+      return listPipelines(bridgeParams.panelHome, chatId, params);
+    case "update_pipeline":
+      return updatePipeline(bridgeParams.panelHome, chatId, params);
+    case "stop_pipeline":
+      return stopPipeline(bridgeParams.panelHome, chatId, params);
+    case "request_pipeline_route":
+      return requestPipelineRoute(bridgeParams.panelHome, chatId, params);
     default:
       throw new Error(`Unknown dispatch method "${request.method}"`);
   }
 }
 
-async function dispatchTask(
-  params: Record<string, unknown>,
-  chatId: string,
-  bridgeParams: BridgeParams
-): Promise<Record<string, unknown>> {
-  const requestedProject =
-    optionalString(params, "projectPath") ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  if (!requestedProject) {
-    throw new Error('Missing "projectPath" (and no VS Code workspace folder is open).');
-  }
-  const projectPath = path.resolve(expandHome(requestedProject));
-  const prompt = requireString(params, "prompt");
-  const requestedProvider = optionalString(params, "provider");
-  const nameHint = optionalString(params, "name");
-  const rawOutputFile = optionalString(params, "outputFile");
-  const outputFile = rawOutputFile ? path.resolve(expandHome(rawOutputFile)) : undefined;
+export interface LaunchWorkerTerminalParams {
+  panelHome: string;
+  chatId: string;
+  projectPath: string;
+  prompt: string;
+  provider?: string;
+  name?: string;
+  outputFile?: string;
+  pipelineId?: string;
+  stage?: string;
+  mode?: DispatchWorkerMode;
+  explicitTaskId?: string;
+}
 
+export async function launchDispatchWorkerTerminal(
+  params: LaunchWorkerTerminalParams
+): Promise<{
+  taskId: string;
+  address: string;
+  projectPath: string;
+  provider: string;
+  outputFile?: string;
+  pipelineId?: string;
+  stage?: string;
+  mode: DispatchWorkerMode;
+}> {
+  const projectPath = path.resolve(expandHome(params.projectPath));
   if (!fs.existsSync(projectPath) || !fs.statSync(projectPath).isDirectory()) {
     throw new Error(`Project directory does not exist: ${projectPath}`);
   }
   const provider = selectDispatchProvider(
-    requestedProvider,
+    params.provider,
     listDispatchableProviders(providerRegistry),
     projectPath
   );
@@ -328,12 +398,15 @@ async function dispatchTask(
     throw new Error("Herdr daemon is not running; dispatched workers require Herdr.");
   }
 
-  const taskId = crypto.randomUUID().slice(0, 8);
+  const taskId = params.explicitTaskId || crypto.randomUUID().slice(0, 8);
+  const mode: DispatchWorkerMode = params.mode === "readonly" ? "readonly" : "write";
+  const outputFile = params.outputFile ? path.resolve(expandHome(params.outputFile)) : undefined;
+
   let handoffFilePath = "";
-  if (prompt.length > MAX_INLINE_PROMPT_CHARS) {
-    handoffFilePath = path.join(bridgeParams.panelHome, "dispatch", `${taskId}.md`);
+  if (params.prompt.length > MAX_INLINE_PROMPT_CHARS) {
+    handoffFilePath = path.join(params.panelHome, "dispatch", `${taskId}.md`);
   }
-  const command = buildHandoffCliLaunchCommand(provider, projectPath, prompt, handoffFilePath);
+  const command = buildHandoffCliLaunchCommand(provider, projectPath, params.prompt, handoffFilePath);
   const commandToken = firstCommandToken(command) ?? "";
   const commandSpec = commandToken
     ? resolveSpawnCommand(commandToken, process.env, undefined, resolveProviderExtraPathDirs(provider))
@@ -345,24 +418,31 @@ async function dispatchTask(
   }
   if (handoffFilePath) {
     fs.mkdirSync(path.dirname(handoffFilePath), { recursive: true });
-    fs.writeFileSync(handoffFilePath, prompt, { encoding: "utf8", mode: 0o600 });
+    fs.writeFileSync(handoffFilePath, params.prompt, { encoding: "utf8", mode: 0o600 });
   }
 
   const labels: Record<string, string> = {
-    [DISPATCH_LABEL_CHAT]: chatId,
+    [DISPATCH_LABEL_CHAT]: params.chatId,
     [DISPATCH_LABEL_TASK]: taskId,
     [DISPATCH_LABEL_PROVIDER]: provider,
     [DISPATCH_LABEL_PROJECT]: projectPath,
+    [DISPATCH_LABEL_MODE]: mode,
     workspace: projectPath
   };
   if (outputFile) {
     labels[DISPATCH_LABEL_OUTPUT] = outputFile;
   }
+  if (params.pipelineId) {
+    labels[DISPATCH_LABEL_PIPELINE] = params.pipelineId;
+  }
+  if (params.stage) {
+    labels[DISPATCH_LABEL_STAGE] = params.stage;
+  }
   const terminalName = `Dispatch → ${provider} · ${path.basename(projectPath) || "project"}`;
   const launched = await launchCommandInHerdr({
     cwd: projectPath,
     command,
-    name: nameHint || terminalName,
+    name: params.name || terminalName,
     labels,
     background: true,
     size: { cols: 120, rows: 40 }
@@ -374,55 +454,141 @@ async function dispatchTask(
   const now = Date.now();
   taskLastSentAt.set(taskId, now);
   await tracker.refresh().catch(() => undefined);
-  const task = (await listDispatchTasks(chatId, bridgeParams.panelHome)).find(
+  const task = (await listDispatchTasks(params.chatId, params.panelHome)).find(
     (item) => item.taskId === taskId
   );
   const address = launched.prefillAddress || task?.address || "";
-  upsertPersistedDispatchTask(bridgeParams.panelHome, chatId, {
+  upsertPersistedDispatchTask(params.panelHome, params.chatId, {
     ...(task ?? {
       taskId,
       address,
-      name: nameHint || terminalName,
+      name: params.name || terminalName,
       projectPath,
       provider,
       status: "working",
       rawState: null,
       terminalState: "live",
       createdAt: now,
-      ...(outputFile ? { outputFile } : {})
+      ...(outputFile ? { outputFile } : {}),
+      ...(params.pipelineId ? { pipelineId: params.pipelineId } : {}),
+      ...(params.stage ? { stage: params.stage } : {}),
+      mode
     }),
+    ...(params.pipelineId ? { pipelineId: params.pipelineId } : {}),
+    ...(params.stage ? { stage: params.stage } : {}),
+    mode,
     lastSentAt: now
   });
-  return { taskId, address, projectPath, provider, ...(outputFile ? { outputFile } : {}) };
+  return {
+    taskId,
+    address,
+    projectPath,
+    provider,
+    ...(outputFile ? { outputFile } : {}),
+    ...(params.pipelineId ? { pipelineId: params.pipelineId } : {}),
+    ...(params.stage ? { stage: params.stage } : {}),
+    mode
+  };
 }
 
-export async function listDispatchTasks(
+export async function resumeWorkerTerminalWithLabels(params: {
+  panelHome: string;
+  chatId: string;
+  task: DispatchTask;
+  command: string;
+}): Promise<{ address: string; launchedAt: number }> {
+  const { panelHome, chatId, task, command } = params;
+  const tracker = getHerdrSessionTracker();
+  if (!tracker || !tracker.isDaemonAvailable()) {
+    throw new Error("Herdr daemon is not running; resuming workers requires Herdr.");
+  }
+  const projectPath = path.resolve(expandHome(task.projectPath));
+  const mode: DispatchWorkerMode = task.mode === "readonly" ? "readonly" : "write";
+  // Copy ALL 9 original labels so `terminalToDispatchTask` and `resolveWorkerSessionRef` stay 100% intact.
+  const labels: Record<string, string> = {
+    [DISPATCH_LABEL_CHAT]: chatId,
+    [DISPATCH_LABEL_TASK]: task.taskId,
+    [DISPATCH_LABEL_PROVIDER]: task.provider,
+    [DISPATCH_LABEL_PROJECT]: projectPath,
+    [DISPATCH_LABEL_MODE]: mode,
+    workspace: projectPath
+  };
+  if (task.outputFile) {
+    labels[DISPATCH_LABEL_OUTPUT] = task.outputFile;
+  }
+  if (task.pipelineId) {
+    labels[DISPATCH_LABEL_PIPELINE] = task.pipelineId;
+  }
+  if (task.stage) {
+    labels[DISPATCH_LABEL_STAGE] = task.stage;
+  }
+  const terminalName =
+    task.name || `Dispatch → ${task.provider} · ${path.basename(projectPath) || "project"}`;
+  const launched = await launchCommandInHerdr({
+    cwd: projectPath,
+    command,
+    name: terminalName,
+    labels,
+    background: true,
+    size: { cols: 120, rows: 40 }
+  });
+  if (!launched.launched) {
+    throw new Error(`Failed to resume Herdr terminal for task "${task.taskId}".`);
+  }
+  const launchedAt = Date.now();
+  taskLastSentAt.set(task.taskId, launchedAt);
+  await tracker.refresh().catch(() => undefined);
+  const refreshed = findDispatchTerminalInList(tracker.getTerminals(), chatId, task.taskId);
+  const address = launched.prefillAddress || refreshed?.address || task.address;
+  upsertPersistedDispatchTask(panelHome, chatId, {
+    ...task,
+    address,
+    status: "working",
+    rawState: null,
+    terminalState: "live",
+    finishedAt: undefined,
+    stopReason: undefined,
+    lastSentAt: launchedAt
+  });
+  return { address, launchedAt };
+}
+
+export async function listDispatchTaskObservations(
   chatId: string,
   panelHome?: string,
   options?: { refresh?: boolean }
-): Promise<DispatchTask[]> {
+): Promise<DispatchTaskObservation[]> {
   const tracker = getHerdrSessionTracker();
   if (tracker && options?.refresh !== false) {
     await tracker.refresh().catch(() => undefined);
   }
-  // Wait for any in-flight stop on this chat so callers never observe a transient done/error before stopped is persisted.
   await waitForPendingStopsForChat(chatId);
   const persisted = panelHome ? loadPersistedDispatchTasks(panelHome, chatId) : [];
   const persistedById = new Map(persisted.map((item) => [item.taskId, item]));
-  // Only treat missing terminals as closed when the daemon snapshot is authoritative;
-  // an offline/restarting daemon must never mark still-running persisted tasks as done.
   const liveTerminals =
     tracker && tracker.isDaemonAvailable() ? tracker.getTerminals() : undefined;
   const canCloseMissing = liveTerminals !== undefined;
   const terminalByAddress = new Map((liveTerminals ?? []).map((term) => [term.address, term]));
   const liveTasks = collectDispatchTasks(liveTerminals ?? [], chatId);
 
+  const metaByTaskId = new Map<
+    string,
+    { terminal?: HcTerminal; statusSource: DispatchStatusSource; inferredDecisionTs?: number }
+  >();
+
   const enrichedLive = await Promise.all(
     liveTasks.map(async (task) => {
       const prev = persistedById.get(task.taskId);
       let next = mergePersistedTask(prev, task);
       const terminal = terminalByAddress.get(task.address);
+      let statusSource: DispatchStatusSource = "fallback";
+      let inferredDecisionTs: number | undefined;
       if (terminal) {
+        if (terminal.state === "finished") {
+          statusSource = "exit";
+        } else if (terminal.status?.state) {
+          statusSource = "osc";
+        }
         if (!next.sessionRef) {
           const sessionRef = await resolveWorkerSessionRef(terminal);
           if (sessionRef) {
@@ -438,15 +604,18 @@ export async function listDispatchTasks(
         const stoppedOverride = resolvePersistedStopOverride(prev, terminal);
         if (stoppedOverride) {
           next = { ...next, ...stoppedOverride, message: undefined };
+          statusSource = "exit";
         } else if (terminal.state === "live" && !terminal.status?.state && next.status === "working") {
-          const effective = await resolveEffectiveDispatchStatus(
+          const detail = await resolveEffectiveDispatchStatusDetail(
             terminal,
             next.taskId,
             taskLastSentAt.get(next.taskId) ?? next.lastSentAt
           );
-          if (effective !== next.status) {
-            next = { ...next, status: effective };
+          if (detail.status !== next.status) {
+            next = { ...next, status: detail.status };
           }
+          statusSource = detail.source;
+          inferredDecisionTs = detail.inferredDecisionTs;
         }
       }
       if (panelHome && !next.outputFile) {
@@ -455,6 +624,7 @@ export async function listDispatchTasks(
           next = { ...next, outputFile: resultFile };
         }
       }
+      metaByTaskId.set(next.taskId, { terminal, statusSource, inferredDecisionTs });
       return next;
     })
   );
@@ -467,6 +637,7 @@ export async function listDispatchTasks(
     }
     if (!canCloseMissing) {
       merged.push(old);
+      metaByTaskId.set(old.taskId, { statusSource: "fallback" });
       continue;
     }
     const resultFile =
@@ -477,57 +648,97 @@ export async function listDispatchTasks(
       old.outputFile || (resultFile && fs.existsSync(resultFile) ? resultFile : undefined);
     const closedStatus: DispatchTaskStatus =
       old.status === "working" || old.status === "blocked" ? "done" : old.status;
-    merged.push({
+    const closedTask: DispatchTask = {
       ...old,
       status: closedStatus,
       terminalState: "closed",
       finishedAt: old.finishedAt ?? Date.now(),
       ...(outputFile ? { outputFile } : {})
-    });
+    };
+    merged.push(closedTask);
+    metaByTaskId.set(old.taskId, { statusSource: "exit" });
   }
   merged.sort((a, b) => a.createdAt - b.createdAt);
 
-  // Re-wait and synchronously reconcile against the latest disk state so concurrent
-  // stop_task or send_task updates that landed during the async enrichment window are never clobbered.
   await waitForPendingStopsForChat(chatId);
   const finalTerminals =
     tracker && tracker.isDaemonAvailable() ? tracker.getTerminals() : undefined;
   const latestPersisted = panelHome ? loadPersistedDispatchTasks(panelHome, chatId) : [];
-  const finalMerged = mergeLatestPersistedIntoList(merged, latestPersisted, finalTerminals);
+  const finalMerged = mergeLatestPersistedIntoList(merged, latestPersisted, finalTerminals, chatId);
   if (panelHome && finalMerged.length > 0 && finalTerminals !== undefined) {
     savePersistedDispatchTasks(panelHome, chatId, finalMerged);
   }
-  return finalMerged;
+  const retiredById = panelHome ? loadPipelineStore(panelHome, chatId).retiredTasksById : {};
+  return finalMerged.map((task) => {
+    const retired = retiredById[task.taskId];
+    const projected: DispatchTask = retired
+      ? {
+          ...task,
+          retiredAt: retired.retiredAt,
+          ...(retired.supersededByTaskId ? { supersededByTaskId: retired.supersededByTaskId } : {})
+        }
+      : task;
+    const meta = metaByTaskId.get(task.taskId);
+    const currentTerminal = finalTerminals
+      ? pickCanonicalTerminal(finalTerminals, chatId, task.taskId)
+      : meta?.terminal;
+    return {
+      task: projected,
+      terminal: currentTerminal ?? meta?.terminal,
+      statusSource: meta?.statusSource ?? "fallback",
+      inferredDecisionTs: meta?.inferredDecisionTs
+    };
+  });
 }
 
-async function resolveDispatchTerminal(chatId: string, taskId: string): Promise<HcTerminal> {
+export async function listDispatchTasks(
+  chatId: string,
+  panelHome?: string,
+  options?: { refresh?: boolean }
+): Promise<DispatchTask[]> {
+  const observations = await listDispatchTaskObservations(chatId, panelHome, options);
+  return observations.map((entry) => entry.task);
+}
+
+export async function resolveDispatchTerminal(chatId: string, taskId: string): Promise<HcTerminal> {
   const tracker = getHerdrSessionTracker();
   if (!tracker || !tracker.isDaemonAvailable()) {
     throw new Error("Herdr daemon is not running.");
   }
   await tracker.refresh().catch(() => undefined);
-  const terminal = tracker
-    .getTerminals()
-    .find(
-      (term) => term.labels?.[DISPATCH_LABEL_TASK] === taskId && term.labels?.[DISPATCH_LABEL_CHAT] === chatId
-    );
+  const terminal = pickCanonicalTerminal(tracker.getTerminals(), chatId, taskId);
   if (!terminal) {
     throw new Error(`Task "${taskId}" was not found for this dispatcher.`);
   }
   return terminal;
 }
 
-function mergeLatestPersistedIntoList(
+export function mergeLatestPersistedIntoList(
   computed: DispatchTask[],
   latestPersisted: DispatchTask[],
-  liveTerminals: HcTerminal[] | undefined
+  liveTerminals: HcTerminal[] | undefined,
+  chatId?: string
 ): DispatchTask[] {
   const latestById = new Map(latestPersisted.map((item) => [item.taskId, item]));
   const terminalByTaskId = new Map<string, HcTerminal>();
-  for (const term of liveTerminals ?? []) {
-    const id = term.labels?.[DISPATCH_LABEL_TASK];
-    if (id) {
-      terminalByTaskId.set(id, term);
+  if (liveTerminals) {
+    const seenTaskIds = new Set<string>();
+    for (const term of liveTerminals) {
+      const id = term.labels?.[DISPATCH_LABEL_TASK];
+      const termChat = term.labels?.[DISPATCH_LABEL_CHAT];
+      if (!id || (chatId && termChat !== chatId)) {
+        continue;
+      }
+      if (seenTaskIds.has(id)) {
+        continue;
+      }
+      seenTaskIds.add(id);
+      const canonical = chatId
+        ? pickCanonicalTerminal(liveTerminals, chatId, id)
+        : pickCanonicalTerminal(liveTerminals, termChat ?? "", id);
+      if (canonical) {
+        terminalByTaskId.set(id, canonical);
+      }
     }
   }
   const canCloseMissing = liveTerminals !== undefined;
@@ -552,6 +763,9 @@ function mergeLatestPersistedIntoList(
       ...(latestPrev.outputFile && !task.outputFile ? { outputFile: latestPrev.outputFile } : {}),
       ...(latestPrev.sessionRef && !task.sessionRef ? { sessionRef: latestPrev.sessionRef } : {}),
       ...(latestPrev.sessionFile && !task.sessionFile ? { sessionFile: latestPrev.sessionFile } : {}),
+      ...(latestPrev.pipelineId && !task.pipelineId ? { pipelineId: latestPrev.pipelineId } : {}),
+      ...(latestPrev.stage && !task.stage ? { stage: latestPrev.stage } : {}),
+      ...(latestPrev.mode && !task.mode ? { mode: latestPrev.mode } : {}),
       ...(latestPrev.lastSentAt !== undefined &&
       (task.lastSentAt === undefined || latestPrev.lastSentAt > task.lastSentAt)
         ? { lastSentAt: latestPrev.lastSentAt }
@@ -759,23 +973,29 @@ function readFileTailUtf8(filePath: string, maxBytes = JSONL_TAIL_READ_BYTES): s
   }
 }
 
-async function resolveEffectiveDispatchStatus(
+export async function resolveEffectiveDispatchStatusDetail(
   terminal: HcTerminal,
   _taskId: string,
   lastSentAtMs?: number
-): Promise<DispatchTaskStatus> {
+): Promise<{ status: DispatchTaskStatus; source: DispatchStatusSource; inferredDecisionTs?: number }> {
   const native = mapDispatchStatus(terminal);
-  if (terminal.state !== "live" || terminal.status?.state) {
-    return native;
+  if (terminal.state === "finished") {
+    return { status: native, source: "exit" };
+  }
+  if (terminal.status?.state) {
+    return { status: native, source: "osc" };
+  }
+  if (terminal.state !== "live") {
+    return { status: native, source: "fallback" };
   }
 
   const sessionRef = await resolveWorkerSessionRef(terminal);
   if (!sessionRef) {
-    return native;
+    return { status: native, source: "fallback" };
   }
   const sessionFile = await resolveWorkerSessionFile(terminal, sessionRef);
   if (!sessionFile) {
-    return native;
+    return { status: native, source: "fallback" };
   }
 
   try {
@@ -784,21 +1004,43 @@ async function resolveEffectiveDispatchStatus(
     const sig = `${stat.mtimeMs}:${stat.size}`;
     const cached = jsonlStatusCache.get(cacheKey);
     if (cached && cached.sig === sig) {
-      return cached.status ?? native;
+      if (cached.detail) {
+        return {
+          status: cached.detail.status,
+          source: "jsonl",
+          inferredDecisionTs: cached.detail.lastDecisionTs
+        };
+      }
+      return { status: native, source: "fallback" };
     }
     const tail = readFileTailUtf8(sessionFile);
-    const inferred = inferDispatchStatusFromJsonlTail(tail, { lastSentAtMs });
-    jsonlStatusCache.set(cacheKey, { sig, status: inferred });
+    const detail = inferDispatchStatusDetailFromJsonlTail(tail, { lastSentAtMs });
+    jsonlStatusCache.set(cacheKey, { sig, detail });
     if (jsonlStatusCache.size > 128) {
       const oldest = jsonlStatusCache.keys().next().value;
       if (oldest !== undefined) {
         jsonlStatusCache.delete(oldest);
       }
     }
-    return inferred ?? native;
+    if (detail) {
+      return {
+        status: detail.status,
+        source: "jsonl",
+        inferredDecisionTs: detail.lastDecisionTs
+      };
+    }
+    return { status: native, source: "fallback" };
   } catch {
-    return native;
+    return { status: native, source: "fallback" };
   }
+}
+
+async function resolveEffectiveDispatchStatus(
+  terminal: HcTerminal,
+  taskId: string,
+  lastSentAtMs?: number
+): Promise<DispatchTaskStatus> {
+  return (await resolveEffectiveDispatchStatusDetail(terminal, taskId, lastSentAtMs)).status;
 }
 
 async function readTerminalScreenTail(address: string, tailLines: number): Promise<string> {
@@ -1161,14 +1403,14 @@ export async function waitDispatchTask(
   };
 }
 
-export async function sendDispatchTask(
+export async function deliverTextToLiveTerminal(
   chatId: string,
   taskId: string,
+  terminal: HcTerminal,
   text: string,
   panelHome?: string,
   explicitFilePath?: string
 ): Promise<{ ok: true; taskId: string; address: string; handedOffFile?: string }> {
-  const terminal = await resolveDispatchTerminal(chatId, taskId);
   const tracker = getHerdrSessionTracker();
   if (!tracker) {
     throw new Error("Herdr daemon is not running.");
@@ -1220,6 +1462,17 @@ export async function sendDispatchTask(
     address: terminal.address,
     ...(handedOffFile ? { handedOffFile } : {})
   };
+}
+
+export async function sendDispatchTask(
+  chatId: string,
+  taskId: string,
+  text: string,
+  panelHome?: string,
+  explicitFilePath?: string
+): Promise<{ ok: true; taskId: string; address: string; handedOffFile?: string }> {
+  const terminal = await resolveDispatchTerminal(chatId, taskId);
+  return deliverTextToLiveTerminal(chatId, taskId, terminal, text, panelHome, explicitFilePath);
 }
 
 export async function stopDispatchTask(
@@ -1586,4 +1839,103 @@ export async function startDispatchBridge(params: BridgeParams): Promise<Dispatc
         });
       })
   };
+}
+
+interface ManagedBridgeEntry {
+  panelHome: string;
+  chatId: string;
+  handle: DispatchBridgeHandle;
+  idleSinceMs?: number;
+}
+
+const BRIDGE_GC_IDLE_MS = 5 * 60_000;
+const managedBridges = new Map<string, ManagedBridgeEntry>();
+const pendingBridgeStarts = new Map<string, Promise<DispatchBridgeHandle>>();
+
+function bridgeRegistryKey(panelHome: string, chatId: string): string {
+  return `${path.resolve(panelHome)}\0${chatId}`;
+}
+
+/**
+ * Extension-level UDS bridge registry keyed by `(panelHome, chatId)`.
+ * Keeps the MCP UDS server alive across `AcpChatPanel.dispose()` while pipelines remain active.
+ */
+export async function ensureDispatchBridgeForChat(
+  panelHome: string,
+  chatId: string
+): Promise<DispatchBridgeHandle> {
+  const key = bridgeRegistryKey(panelHome, chatId);
+  const existing = managedBridges.get(key);
+  if (existing) {
+    existing.idleSinceMs = undefined;
+    existing.handle.touch();
+    return existing.handle;
+  }
+  const inflight = pendingBridgeStarts.get(key);
+  if (inflight) {
+    return inflight;
+  }
+  const startPromise = startDispatchBridge({ panelHome, chatId }).then((handle) => {
+    managedBridges.set(key, { panelHome, chatId, handle });
+    return handle;
+  });
+  pendingBridgeStarts.set(key, startPromise);
+  try {
+    return await startPromise;
+  } finally {
+    if (pendingBridgeStarts.get(key) === startPromise) {
+      pendingBridgeStarts.delete(key);
+    }
+  }
+}
+
+export async function closeDispatchBridgeForChat(panelHome: string, chatId: string): Promise<void> {
+  const key = bridgeRegistryKey(panelHome, chatId);
+  const entry = managedBridges.get(key);
+  if (!entry) {
+    return;
+  }
+  managedBridges.delete(key);
+  await entry.handle.close().catch(() => undefined);
+}
+
+/**
+ * GC an idle UDS bridge when panel is unbound, no active/queued/waiting_user/blocked pipelines exist,
+ * no live workers remain, no pending follow-ups exist, and either the ACP host is offline or
+ * the idle grace window (5 min) has elapsed.
+ */
+export async function maybeGcDispatchBridge(
+  panelHome: string,
+  chatId: string,
+  state: { canGc: boolean; hostOffline: boolean; nowMs?: number }
+): Promise<boolean> {
+  const key = bridgeRegistryKey(panelHome, chatId);
+  const entry = managedBridges.get(key);
+  if (!entry) {
+    return false;
+  }
+  if (!state.canGc) {
+    entry.idleSinceMs = undefined;
+    return false;
+  }
+  const now = state.nowMs ?? Date.now();
+  if (state.hostOffline) {
+    await closeDispatchBridgeForChat(panelHome, chatId);
+    return true;
+  }
+  if (entry.idleSinceMs === undefined) {
+    entry.idleSinceMs = now;
+    return false;
+  }
+  if (now - entry.idleSinceMs >= BRIDGE_GC_IDLE_MS) {
+    await closeDispatchBridgeForChat(panelHome, chatId);
+    return true;
+  }
+  return false;
+}
+
+export async function closeAllDispatchBridges(): Promise<void> {
+  const entries = [...managedBridges.values()];
+  managedBridges.clear();
+  await Promise.allSettled(entries.map((entry) => entry.handle.close()));
 }

@@ -68,6 +68,11 @@ export interface AgentCliSpec {
 
 export interface AgentCliHooks {
   buildResumeCommand?: (session: { id: string; projectPath: string }) => string;
+  buildResumeFollowUpCommand?: (
+    session: { id: string; projectPath: string },
+    prompt: string,
+    handoffFilePath?: string
+  ) => string;
   buildNewSessionCommand?: (projectPath: string) => string;
   buildHandoffCommand?: (ctx: AgentCliHandoffContext) => string;
 }

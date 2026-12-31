@@ -1,17 +1,120 @@
 import {
   DISPATCH_LABEL_CHAT,
+  DISPATCH_LABEL_MODE,
   DISPATCH_LABEL_OUTPUT,
+  DISPATCH_LABEL_PIPELINE,
   DISPATCH_LABEL_PROJECT,
   DISPATCH_LABEL_PROVIDER,
+  DISPATCH_LABEL_STAGE,
   DISPATCH_LABEL_TASK,
   type DispatchTask,
   type DispatchTaskStatus,
-  type DispatchTaskStopReason
+  type DispatchTaskStopReason,
+  type DispatchWorkerMode
 } from "@agent-resume/core/extension";
 import type { HcTerminal } from "../herdr/types";
 
 export const DISPATCH_SEND_INLINE_MAX_CHARS = 400;
 export const DISPATCH_WAIT_IDLE_GRACE_MS = 4_000;
+
+export type DispatchStatusSource = "exit" | "jsonl" | "osc" | "fallback";
+
+export interface DispatchJsonlStatusDetail {
+  status: DispatchTaskStatus;
+  lastDecisionTs?: number;
+}
+
+const SHELL_NAMES = new Set([
+  "sh",
+  "bash",
+  "zsh",
+  "fish",
+  "dash",
+  "ash",
+  "csh",
+  "tcsh",
+  "ksh",
+  "nu",
+  "pwsh",
+  "powershell",
+  "cmd"
+]);
+
+/** Whether the Herdr terminal's current foreground process is a plain interactive shell. */
+export function isForegroundShell(terminal: Pick<HcTerminal, "foreground"> | undefined): boolean {
+  const rawName = terminal?.foreground?.name?.trim();
+  if (!rawName) {
+    return false;
+  }
+  const normalized = rawName
+    .replace(/^-+/, "")
+    .replace(/\.exe$/i, "")
+    .toLowerCase();
+  return SHELL_NAMES.has(normalized);
+}
+
+/**
+ * Pick the canonical Herdr terminal for `(chatId, taskId)`:
+ * always prefer `state === "live"`, and within the same state prefer the newest `created_ms`.
+ */
+export function pickCanonicalTerminal(
+  terminals: readonly HcTerminal[],
+  chatId: string,
+  taskId: string
+): HcTerminal | undefined {
+  let best: HcTerminal | undefined;
+  for (const terminal of terminals) {
+    if (
+      terminal.labels?.[DISPATCH_LABEL_TASK] !== taskId ||
+      terminal.labels?.[DISPATCH_LABEL_CHAT] !== chatId
+    ) {
+      continue;
+    }
+    if (!best) {
+      best = terminal;
+      continue;
+    }
+    const bestLive = best.state === "live";
+    const curLive = terminal.state === "live";
+    if (curLive && !bestLive) {
+      best = terminal;
+    } else if (curLive === bestLive && terminal.created_ms > best.created_ms) {
+      best = terminal;
+    }
+  }
+  return best;
+}
+
+/**
+ * Build a deterministic transition eventKey strictly from the authoritative status source.
+ * Never falls back to stale `status_ms` / `lastSentAt` via `Math.max` when `rawTs` is missing;
+ * instead uses persisted `turn:seq` so repeated transitions under the same `lastSentAt` are never swallowed.
+ */
+export function buildDispatchEventKey(params: {
+  taskId: string;
+  address: string;
+  nextStatus: DispatchTaskStatus;
+  statusSource: DispatchStatusSource;
+  terminal?: Pick<HcTerminal, "finished_ms" | "status_ms" | "turn">;
+  finishedAt?: number;
+  inferredDecisionTs?: number;
+  transitionSeq: number;
+}): string {
+  const { taskId, address, nextStatus, statusSource, terminal, finishedAt, inferredDecisionTs, transitionSeq } = params;
+  const rawTs =
+    statusSource === "exit"
+      ? (terminal?.finished_ms ?? finishedAt)
+      : statusSource === "jsonl"
+        ? inferredDecisionTs
+        : statusSource === "osc"
+          ? terminal?.status_ms
+          : undefined;
+  const eventStamp =
+    typeof rawTs === "number" && Number.isFinite(rawTs) && rawTs > 0
+      ? `${statusSource}:${rawTs}`
+      : `turn:${terminal?.turn ?? 0}:seq:${transitionSeq}`;
+  return `${taskId}:${address}:${nextStatus}:${eventStamp}`;
+}
 
 export function mapDispatchStatus(terminal: Pick<HcTerminal, "state" | "status">): DispatchTaskStatus {
   const raw = terminal.status?.state?.toLowerCase();
@@ -33,6 +136,11 @@ export function terminalToDispatchTask(terminal: HcTerminal): DispatchTask | und
   if (!taskId) {
     return undefined;
   }
+  const pipelineId = terminal.labels?.[DISPATCH_LABEL_PIPELINE]?.trim() || undefined;
+  const stage = terminal.labels?.[DISPATCH_LABEL_STAGE]?.trim() || undefined;
+  const rawMode = terminal.labels?.[DISPATCH_LABEL_MODE]?.trim().toLowerCase();
+  const mode: DispatchWorkerMode | undefined =
+    rawMode === "readonly" ? "readonly" : rawMode === "write" ? "write" : undefined;
   return {
     taskId,
     address: terminal.address,
@@ -48,17 +156,31 @@ export function terminalToDispatchTask(terminal: HcTerminal): DispatchTask | und
     createdAt: terminal.created_ms,
     ...(terminal.finished_ms ? { finishedAt: terminal.finished_ms } : {}),
     ...(typeof terminal.exit_code === "number" ? { exitCode: terminal.exit_code } : {}),
-    ...(terminal.labels[DISPATCH_LABEL_OUTPUT] ? { outputFile: terminal.labels[DISPATCH_LABEL_OUTPUT] } : {})
+    ...(terminal.labels[DISPATCH_LABEL_OUTPUT] ? { outputFile: terminal.labels[DISPATCH_LABEL_OUTPUT] } : {}),
+    ...(pipelineId ? { pipelineId } : {}),
+    ...(stage ? { stage } : {}),
+    ...(mode ? { mode } : {})
   };
 }
 
 export function collectDispatchTasks(terminals: HcTerminal[], chatId: string): DispatchTask[] {
-  const tasks: DispatchTask[] = [];
+  const taskIds = new Set<string>();
   for (const terminal of terminals) {
     if (terminal.labels?.[DISPATCH_LABEL_CHAT] !== chatId) {
       continue;
     }
-    const task = terminalToDispatchTask(terminal);
+    const taskId = terminal.labels?.[DISPATCH_LABEL_TASK];
+    if (taskId) {
+      taskIds.add(taskId);
+    }
+  }
+  const tasks: DispatchTask[] = [];
+  for (const taskId of taskIds) {
+    const canonical = pickCanonicalTerminal(terminals, chatId, taskId);
+    if (!canonical) {
+      continue;
+    }
+    const task = terminalToDispatchTask(canonical);
     if (task) {
       tasks.push(task);
     }
@@ -173,17 +295,16 @@ function contentHasToolUseBlock(content: unknown): boolean {
 }
 
 /**
- * Infer a live worker's turn status from the tail of its native session JSONL
+ * Infer a live worker's turn status and its decision timestamp from the tail of its native session JSONL
  * when the CLI agent does not report OSC 7501 status to Herdr (e.g. `omp`).
  *
- * Returns `"done"` / `"error"` / `"working"` when a decisive turn event is found,
- * or `undefined` if no conclusion can be drawn (or if the last terminal turn
- * predates `lastSentAtMs`, preventing stale completion after a follow-up `send_task`).
+ * Returns `{ status, lastDecisionTs? }` when a decisive turn event is found,
+ * or `undefined` if no conclusion can be drawn (or if the last terminal turn predates `lastSentAtMs`).
  */
-export function inferDispatchStatusFromJsonlTail(
+export function inferDispatchStatusDetailFromJsonlTail(
   tailContent: string,
   options?: { lastSentAtMs?: number }
-): DispatchTaskStatus | undefined {
+): DispatchJsonlStatusDetail | undefined {
   if (!tailContent || !tailContent.trim()) {
     return undefined;
   }
@@ -286,5 +407,12 @@ export function inferDispatchStatusFromJsonlTail(
     return undefined;
   }
 
-  return inferred;
+  return inferred ? { status: inferred, ...(lastDecisionTs !== undefined ? { lastDecisionTs } : {}) } : undefined;
+}
+
+export function inferDispatchStatusFromJsonlTail(
+  tailContent: string,
+  options?: { lastSentAtMs?: number }
+): DispatchTaskStatus | undefined {
+  return inferDispatchStatusDetailFromJsonlTail(tailContent, options)?.status;
 }

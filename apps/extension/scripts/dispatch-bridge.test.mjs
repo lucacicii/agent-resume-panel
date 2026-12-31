@@ -23,7 +23,7 @@ Module._load = function (request, parent, isMain) {
   }
   if (
     request === "../terminal/herdrTerminal" &&
-    parent?.filename?.endsWith(path.join("out", "dispatch", "dispatchBridge.js"))
+    parent?.filename?.includes(path.join("out", "dispatch") + path.sep)
   ) {
     return {
       getHerdrSessionTracker: () => activeTracker,
@@ -34,7 +34,7 @@ Module._load = function (request, parent, isMain) {
   }
   if (
     request === "../catalog" &&
-    parent?.filename?.endsWith(path.join("out", "dispatch", "dispatchBridge.js"))
+    parent?.filename?.includes(path.join("out", "dispatch") + path.sep)
   ) {
     return {
       loadCatalogSettings: () => ({ dbPath: "" }),

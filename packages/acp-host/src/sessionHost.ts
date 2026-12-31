@@ -57,6 +57,7 @@ import type {
   AcpPendingPermission,
   AcpPermissionOutcome,
   AcpPlanEntry,
+  AcpSendOptions,
   AcpSessionModes,
   AcpSessionRecord,
   AcpToolCallInfo,
@@ -85,7 +86,7 @@ export interface AcpSessionHostOptions {
 }
 
 export type SubmitMessageResult =
-  | { accepted: true; done: Promise<void> }
+  | { accepted: true; persisted: Promise<void>; done: Promise<void> }
   | { accepted: false; reason: string };
 
 interface PendingPermissionEntry {
@@ -96,6 +97,7 @@ interface PendingPermissionEntry {
 interface ActiveTurn {
   readonly epoch: number;
   readonly assistantId: string;
+  readonly pipelineId?: string;
   cancelled: boolean;
   streamingStarted: boolean;
   streamingText: string;
@@ -531,10 +533,15 @@ export class AcpSessionHost extends EventEmitter {
    * Synchronous gate + turn lock: claims `activeTurn` and `isRunning = true`
    * BEFORE the very first `await` so concurrent prompts can never overlap.
    */
-  submitMessage(rawText: string, rawImages: IncomingAcpImage[] = []): SubmitMessageResult {
+  submitMessage(
+    rawText: string,
+    rawImages: IncomingAcpImage[] = [],
+    options?: AcpSendOptions
+  ): SubmitMessageResult {
     const text = rawText.trim();
+    const contextPrefix = options?.contextPrefix?.trim() || undefined;
     const images = rawImages.filter((image) => image.data);
-    if (!text && !images.length) {
+    if (!text && !images.length && !contextPrefix) {
       return { accepted: false, reason: "Message is empty." };
     }
     if (this.isConnecting) {
@@ -564,6 +571,7 @@ export class AcpSessionHost extends EventEmitter {
     const turn: ActiveTurn = {
       epoch: ++this.turnCounter,
       assistantId: crypto.randomUUID(),
+      ...(options?.pipelineId ? { pipelineId: options.pipelineId } : {}),
       cancelled: false,
       streamingStarted: false,
       streamingText: "",
@@ -575,12 +583,31 @@ export class AcpSessionHost extends EventEmitter {
     this.planProgress = undefined;
     this.planProgressCounts = undefined;
 
-    const done = this.executeTurn(turn, text, images);
-    return { accepted: true, done };
+    let resolvePersisted!: () => void;
+    let rejectPersisted!: (error: Error) => void;
+    const persisted = new Promise<void>((resolve, reject) => {
+      resolvePersisted = resolve;
+      rejectPersisted = reject;
+    });
+    // Prevent unhandled rejections when callers ignore `persisted` (e.g. non-pipeline sends).
+    persisted.catch(() => undefined);
+
+    const done = this.executeTurn(
+      turn,
+      text,
+      images,
+      options,
+      { resolve: resolvePersisted, reject: rejectPersisted }
+    );
+    return { accepted: true, persisted, done };
   }
 
-  async sendMessage(rawText: string, rawImages: IncomingAcpImage[] = []): Promise<boolean> {
-    const result = this.submitMessage(rawText, rawImages);
+  async sendMessage(
+    rawText: string,
+    rawImages: IncomingAcpImage[] = [],
+    options?: AcpSendOptions
+  ): Promise<boolean> {
+    const result = this.submitMessage(rawText, rawImages, options);
     if (!result.accepted) {
       if (result.reason !== "Message is empty.") {
         this.emitHostEvent({ type: "error", message: result.reason });
@@ -591,40 +618,121 @@ export class AcpSessionHost extends EventEmitter {
     return true;
   }
 
+  /**
+   * Append-only message annotation (e.g. binding a user message to a pipeline after route selection).
+   * Persists the full updated message row and broadcasts `messageUpdate`.
+   */
+  async annotateMessage(messageId: string, pipelineId: string): Promise<AcpChatMessage | undefined> {
+    const idx = this.messages.findIndex((entry) => entry.id === messageId);
+    if (idx < 0) {
+      return undefined;
+    }
+    const existing = this.messages[idx];
+    const trimmedPipelineId = pipelineId.trim();
+    const updated: AcpChatMessage = trimmedPipelineId
+      ? { ...existing, pipelineId: trimmedPipelineId }
+      : { ...existing };
+    if (!trimmedPipelineId) {
+      delete updated.pipelineId;
+    }
+    this.messages[idx] = updated;
+    await this.enqueueThreadWrite(() => appendAcpMessage(this.panelHome, this.record.id, updated));
+    this.emitHostEvent({ type: "messageUpdate", message: updated });
+    return updated;
+  }
+
   private async executeTurn(
     turn: ActiveTurn,
     text: string,
-    images: IncomingAcpImage[]
+    images: IncomingAcpImage[],
+    options: AcpSendOptions | undefined,
+    persistedGate: { resolve: () => void; reject: (error: Error) => void }
   ): Promise<void> {
     let hadErrorStatus = false;
+    let persistedSettled = false;
+    const markPersisted = (): void => {
+      if (!persistedSettled) {
+        persistedSettled = true;
+        persistedGate.resolve();
+      }
+    };
+    const failPersisted = (error: unknown): void => {
+      if (!persistedSettled) {
+        persistedSettled = true;
+        persistedGate.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    };
+
     try {
       const messageId = crypto.randomUUID();
-      const savedImages = images.length
-        ? await saveAcpImageAttachments(this.panelHome, this.record.id, messageId, images)
-        : undefined;
+      const messageKind = options?.messageKind ?? "user";
+      const suppressUserEcho = Boolean(options?.suppressUserEcho);
+      const contextPrefix = options?.contextPrefix?.trim() || undefined;
+      const pipelineId = options?.pipelineId?.trim() || undefined;
+      const wakeupEventIds = options?.wakeupEventIds?.filter(Boolean);
+      const savedImages =
+        !suppressUserEcho && messageKind !== "pipeline_event" && images.length
+          ? await saveAcpImageAttachments(this.panelHome, this.record.id, messageId, images)
+          : undefined;
 
       // Guard if cancelled during attachment save.
       if (this.activeTurn !== turn || turn.cancelled) {
+        failPersisted(new Error("Turn cancelled before persistence."));
         return;
       }
 
-      const userMessage: AcpChatMessage = {
-        id: messageId,
-        role: "user",
-        text,
-        timestamp: Date.now(),
-        images: savedImages
-      };
+      if (suppressUserEcho) {
+        markPersisted();
+      } else if (messageKind === "pipeline_event") {
+        const summaryText = truncate(text || "Pipeline update", 200);
+        const systemMessage: AcpChatMessage = {
+          id: messageId,
+          role: "system",
+          text: summaryText,
+          timestamp: Date.now(),
+          messageKind: "pipeline_event",
+          ...(pipelineId ? { pipelineId } : {}),
+          ...(wakeupEventIds?.length ? { wakeupEventIds } : {})
+        };
+        try {
+          await this.enqueueThreadWrite(() => appendAcpMessage(this.panelHome, this.record.id, systemMessage));
+        } catch (persistErr) {
+          failPersisted(persistErr);
+          hadErrorStatus = true;
+          this.emitHostEvent({ type: "error", message: formatError(persistErr) });
+          return;
+        }
+        this.messages.push(systemMessage);
+        this.emitHostEvent({ type: "message", message: systemMessage });
+        markPersisted();
+      } else {
+        const userMessage: AcpChatMessage = {
+          id: messageId,
+          role: "user",
+          text,
+          timestamp: Date.now(),
+          images: savedImages,
+          ...(pipelineId ? { pipelineId } : {})
+        };
 
-      this.messages.push(userMessage);
-      await this.enqueueThreadWrite(() => appendAcpMessage(this.panelHome, this.record.id, userMessage));
-      this.emitHostEvent({ type: "message", message: userMessage });
+        try {
+          await this.enqueueThreadWrite(() => appendAcpMessage(this.panelHome, this.record.id, userMessage));
+        } catch (persistErr) {
+          failPersisted(persistErr);
+          hadErrorStatus = true;
+          this.emitHostEvent({ type: "error", message: formatError(persistErr) });
+          return;
+        }
+        this.messages.push(userMessage);
+        this.emitHostEvent({ type: "message", message: userMessage });
+        markPersisted();
 
-      const titleSource = text || savedImages?.[0]?.fileName || "Image message";
-      await this.persistRecord({
-        autoTitle: truncate(titleSource, 48),
-        incrementMessageCount: 1
-      });
+        const titleSource = text || savedImages?.[0]?.fileName || "Image message";
+        await this.persistRecord({
+          autoTitle: truncate(titleSource, 48),
+          incrementMessageCount: 1
+        });
+      }
 
       if (this.activeTurn !== turn || turn.cancelled || !this.connection || !this.activeAcpSessionId) {
         return;
@@ -632,22 +740,29 @@ export class AcpSessionHost extends EventEmitter {
 
       this.setStatus("thinking", { phase: "thinking" });
 
-      const blocks = await this.buildPromptBlocks(text, savedImages);
+      const blocks =
+        messageKind === "pipeline_event"
+          ? [{ type: "text" as const, text: contextPrefix || text }]
+          : await this.buildPromptBlocks(text, savedImages);
+      if (messageKind !== "pipeline_event" && contextPrefix) {
+        blocks.unshift({ type: "text", text: contextPrefix });
+      }
       const archivedForContext = this.messages.filter((entry) => entry.id !== messageId);
+      const retrievalQuery = messageKind === "pipeline_event" ? contextPrefix || text : text;
       let primer: string | undefined;
       if (this.isLongChat() && this.longChatPrimerPending) {
-        primer = this.buildLongChatPrimer(text, archivedForContext);
+        primer = this.buildLongChatPrimer(retrievalQuery, archivedForContext);
         this.longChatPrimerPending = false;
       }
       if (primer) {
         blocks.unshift({ type: "text", text: primer });
-      } else if (this.isLongChat()) {
-        const retrieval = this.buildLongChatRetrieval(text, this.archivedMessagesBeforeCurrentSession());
+      } else if (this.isLongChat() && messageKind !== "pipeline_event") {
+        const retrieval = this.buildLongChatRetrieval(retrievalQuery, this.archivedMessagesBeforeCurrentSession());
         if (retrieval) {
           blocks.unshift({ type: "text", text: retrieval });
         }
       }
-      this.sessionCharCount += text.length;
+      this.sessionCharCount += messageKind === "pipeline_event" ? (contextPrefix || text).length : text.length;
       const promptResult = await this.connection.prompt(this.activeAcpSessionId, blocks);
 
       // Critical epoch guard: if this turn was cancelled or superseded by a newer turn
@@ -690,12 +805,14 @@ export class AcpSessionHost extends EventEmitter {
       await this.maybeCompactLongChat(turn);
       this.emitLongChatSummary();
     } catch (error) {
+      failPersisted(error);
       if (this.activeTurn !== turn || turn.cancelled) {
         return;
       }
       hadErrorStatus = true;
       this.emitHostEvent({ type: "error", message: formatError(error) });
     } finally {
+      failPersisted(new Error("Turn ended before persistence."));
       // Only clear running state if this turn is STILL the active turn.
       if (this.activeTurn === turn) {
         this.activeTurn = undefined;
@@ -1640,7 +1757,8 @@ export class AcpSessionHost extends EventEmitter {
       text,
       ...(thinking ? { thinking } : {}),
       timestamp: existing?.timestamp ?? Date.now(),
-      toolCalls: toolCalls?.length ? toolCalls : undefined
+      toolCalls: toolCalls?.length ? toolCalls : undefined,
+      ...(turn.pipelineId ? { pipelineId: turn.pipelineId } : {})
     };
     this.sessionCharCount += text.length;
 

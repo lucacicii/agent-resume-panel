@@ -245,16 +245,187 @@ export function registerDispatchTools(
   const providerListText = availableProviders.map((entry) => entry.id).join(", ");
 
   server.registerTool(
+    "create_pipeline",
+    {
+      title: "Create a Long Chat task pipeline",
+      description:
+        "Create a business-level task pipeline under this Long Chat. A pipeline groups one or more dispatched CLI workers (e.g., plan -> impl -> review -> fix) and tracks its activeWorkerId, authorizedPlan, status, and optional git worktree.",
+      inputSchema: {
+        title: z.string().describe("Short human-readable title for the task pipeline."),
+        summary: z.string().optional().describe("One-line summary of the current goal or stage."),
+        project_path: z.string().optional().describe("Target project directory (absolute path or ~/...)."),
+        authorized_plan: z
+          .string()
+          .optional()
+          .describe("Multi-stage plan explicitly pre-authorized by the user (only these stages may auto-advance on background wakeups)."),
+        default_mode: z
+          .enum(["write", "readonly"])
+          .optional()
+          .describe("Default write intent for the pipeline (default 'write').")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async (input) =>
+      run("create_pipeline", {
+        title: input.title,
+        ...(input.summary !== undefined ? { summary: input.summary } : {}),
+        ...(input.project_path ? { projectPath: input.project_path } : {}),
+        ...(input.authorized_plan ? { authorizedPlan: input.authorized_plan } : {}),
+        ...(input.default_mode ? { defaultMode: input.default_mode } : {})
+      })
+  );
+
+  server.registerTool(
+    "list_pipelines",
+    {
+      title: "List Long Chat task pipelines",
+      description:
+        "List task pipelines in this Long Chat with their statuses, activeWorkerId, worktreePath, associated workers, and any pending user decisions.",
+      inputSchema: {
+        status: z
+          .enum(["active", "queued", "waiting_user", "blocked", "done", "archived"])
+          .optional()
+          .describe("Optional pipeline status filter."),
+        include_archived: z.boolean().optional().describe("Whether to include archived pipelines (default false).")
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) =>
+      run("list_pipelines", {
+        ...(input.status ? { status: input.status } : {}),
+        ...(input.include_archived !== undefined ? { includeArchived: input.include_archived } : {})
+      })
+  );
+
+  server.registerTool(
+    "update_pipeline",
+    {
+      title: "Update a Long Chat task pipeline",
+      description:
+        "Update a pipeline's title, summary, status (active/waiting_user/blocked/done/archived), authorized_plan, or active_worker_id. Mark a pipeline 'done' promptly once all authorized work is delivered so queued pipelines on the same repository can proceed.",
+      inputSchema: {
+        pipeline_id: z.string().describe("Pipeline id returned by create_pipeline or list_pipelines."),
+        title: z.string().optional().describe("Updated short title."),
+        summary: z.string().optional().describe("Updated one-line stage summary."),
+        status: z
+          .enum(["active", "queued", "waiting_user", "blocked", "done", "archived"])
+          .optional()
+          .describe("Updated pipeline status."),
+        authorized_plan: z.string().optional().describe("Updated pre-authorized multi-stage plan."),
+        active_worker_id: z.string().optional().describe("Updated primary worker task_id for follow-ups.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async (input) =>
+      run("update_pipeline", {
+        pipelineId: input.pipeline_id,
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.summary !== undefined ? { summary: input.summary } : {}),
+        ...(input.status ? { status: input.status } : {}),
+        ...(input.authorized_plan !== undefined ? { authorizedPlan: input.authorized_plan } : {}),
+        ...(input.active_worker_id ? { activeWorkerId: input.active_worker_id } : {})
+      })
+  );
+
+  server.registerTool(
+    "stop_pipeline",
+    {
+      title: "Stop a Long Chat task pipeline",
+      description:
+        "Stop all live workers belonging to a pipeline, clear queued actions and pending follow-ups, mark the pipeline done (or archived), and release repository occupancy for queued pipelines.",
+      inputSchema: {
+        pipeline_id: z.string().describe("Pipeline id to stop."),
+        archive: z.boolean().optional().describe("If true, mark pipeline archived instead of done."),
+        remove_worktree: z
+          .boolean()
+          .optional()
+          .describe("If true, remove the pipeline's managed git worktree when clean and merged.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async (input) =>
+      run("stop_pipeline", {
+        pipelineId: input.pipeline_id,
+        ...(input.archive !== undefined ? { archive: input.archive } : {}),
+        ...(input.remove_worktree !== undefined ? { removeWorktree: input.remove_worktree } : {})
+      })
+  );
+
+  server.registerTool(
+    "request_pipeline_route",
+    {
+      title: "Ask user which pipeline owns their message",
+      description:
+        "Non-blocking handoff to the user when you are uncertain whether their latest message belongs to an existing pipeline or should start a new pipeline. Renders an inline decision card and returns immediately so you MUST end your turn without dispatching anything. Only valid during a user message turn.",
+      inputSchema: {
+        original_text: z.string().describe("The user's message text that needs routing."),
+        reason: z.string().describe("Brief explanation of why routing is ambiguous."),
+        candidates: z
+          .array(z.string())
+          .describe("Candidate pipeline_ids for the user to choose from.")
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async (input) =>
+      run("request_pipeline_route", {
+        originalText: input.original_text,
+        reason: input.reason,
+        candidates: input.candidates
+      })
+  );
+
+  server.registerTool(
     "dispatch_task",
     {
       title: "Dispatch coding task to a project",
       description:
-        "Launch a coding agent (defaults to the first installed dispatchable CLI, preferring omp) in a Herdr terminal rooted at the given project directory with the given prompt. The worker is tracked under this Long Chat dispatcher; returns a task_id for monitoring. When project_path is omitted, the active VS Code workspace folder is used.",
+        "Launch a coding agent (defaults to the first installed dispatchable CLI, preferring omp) in a Herdr terminal rooted at the given project directory with the given prompt. Returns immediately without blocking; if another pipeline occupies the same working tree for writes, returns status='conflict_pending' with a decisionId so the user can choose git worktree, queue, or parallel.",
       inputSchema: {
+        pipeline_id: z
+          .string()
+          .optional()
+          .describe("Owning pipeline_id returned by create_pipeline (strongly recommended for multi-pipeline tracking)."),
+        stage: z
+          .string()
+          .optional()
+          .describe("Optional workflow stage tag such as plan, impl, review, fix, or research."),
+        mode: z
+          .enum(["write", "readonly"])
+          .optional()
+          .describe("Write mode (default 'write'). Readonly workers bypass same-directory write conflict checks."),
+        allow_repo_conflict: z
+          .boolean()
+          .optional()
+          .describe("Set true only when explicitly bypassing same-directory write conflict detection."),
         project_path: z
           .string()
           .optional()
-          .describe("Target project directory (absolute path or ~/...); omit to use the active VS Code workspace folder."),
+          .describe("Target project directory (absolute path or ~/...); omit to use the pipeline directory or active VS Code workspace folder."),
         prompt: z.string().describe("Task prompt for the worker agent."),
         provider: z
           .string()
@@ -280,6 +451,10 @@ export function registerDispatchTools(
         ? resolveDispatchProvider(input.provider, providerRegistry)?.id ?? input.provider
         : undefined;
       return run("dispatch_task", {
+        ...(input.pipeline_id ? { pipelineId: input.pipeline_id } : {}),
+        ...(input.stage ? { stage: input.stage } : {}),
+        ...(input.mode ? { mode: input.mode } : {}),
+        ...(input.allow_repo_conflict !== undefined ? { allowRepoConflict: input.allow_repo_conflict } : {}),
         ...(input.project_path ? { projectPath: input.project_path } : {}),
         prompt: input.prompt,
         ...(normalizedProvider ? { provider: normalizedProvider } : {}),
@@ -294,12 +469,13 @@ export function registerDispatchTools(
     {
       title: "List dispatched workers",
       description:
-        "List all workers dispatched by this Long Chat, with live status (working/blocked/error/done/stopped/idle), project path and provider.",
+        "List all workers dispatched by this Long Chat (deduplicated by taskId, preferring live terminals), with status, project path, pipelineId, and provider.",
       inputSchema: {
         status: z
           .enum(["working", "blocked", "error", "done", "stopped", "idle", "unknown"])
           .optional()
-          .describe("Optional status filter.")
+          .describe("Optional status filter."),
+        pipeline_id: z.string().optional().describe("Optional pipeline_id filter.")
       },
       annotations: {
         readOnlyHint: true,
@@ -308,7 +484,11 @@ export function registerDispatchTools(
         openWorldHint: false
       }
     },
-    async (input) => run("list_tasks", input.status ? { status: input.status } : {})
+    async (input) =>
+      run("list_tasks", {
+        ...(input.status ? { status: input.status } : {}),
+        ...(input.pipeline_id ? { pipelineId: input.pipeline_id } : {})
+      })
   );
 
   server.registerTool(
@@ -361,14 +541,22 @@ export function registerDispatchTools(
     {
       title: "Send message to dispatched worker",
       description:
-        "Send a follow-up instruction to a running dispatched worker terminal (e.g., send Agent B's review back to Agent A for counter-review and fixes). If file_path is provided or text is long/multi-line, the payload is safely handed off via a file reference on a single terminal line so interactive TUIs are never corrupted by embedded newlines.",
+        "Send a follow-up instruction to an existing dispatched worker (preferred over spawning a blank worker in the same pipeline). Automatically queues if the worker is busy/blocked (delivery='auto'), resumes exited workers when sessionRef is available, and re-checks write directory occupancy before reactivating a done pipeline.",
       inputSchema: {
         task_id: z.string().describe("Task id returned by dispatch_task."),
         text: z.string().describe("Instruction text (or concise directive when paired with file_path)."),
         file_path: z
           .string()
           .optional()
-          .describe("Optional absolute file path (e.g. outputFile from wait_task/read_task) for the worker to read in full.")
+          .describe("Optional absolute file path (e.g. outputFile from wait_task/read_task) for the worker to read in full."),
+        delivery: z
+          .enum(["auto", "immediate", "queue"])
+          .optional()
+          .describe("Delivery mode: 'auto' (default: send if idle/done, queue if working/blocked, auto-resume if exited), 'immediate' (force direct send, use on blocked only when explicitly answering a text prompt), or 'queue'."),
+        allow_repo_conflict: z
+          .boolean()
+          .optional()
+          .describe("Set true only when explicitly bypassing write directory conflict checks.")
       },
       annotations: {
         readOnlyHint: false,
@@ -381,7 +569,9 @@ export function registerDispatchTools(
       run("send_task", {
         taskId: input.task_id,
         text: input.text,
-        ...(input.file_path ? { filePath: input.file_path } : {})
+        ...(input.file_path ? { filePath: input.file_path } : {}),
+        ...(input.delivery ? { delivery: input.delivery } : {}),
+        ...(input.allow_repo_conflict !== undefined ? { allowRepoConflict: input.allow_repo_conflict } : {})
       })
   );
 

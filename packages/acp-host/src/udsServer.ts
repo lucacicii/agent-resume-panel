@@ -115,7 +115,14 @@ export class AcpHostUdsServer {
           this.send(socket, { type: "pong", id: req.id });
           return;
         case "send": {
-          const result = this.host.submitMessage(req.text ?? "", req.images ?? []);
+          const sendOptions = {
+            ...(req.contextPrefix !== undefined ? { contextPrefix: req.contextPrefix } : {}),
+            ...(req.pipelineId !== undefined ? { pipelineId: req.pipelineId } : {}),
+            ...(req.messageKind !== undefined ? { messageKind: req.messageKind } : {}),
+            ...(req.wakeupEventIds !== undefined ? { wakeupEventIds: req.wakeupEventIds } : {}),
+            ...(req.suppressUserEcho !== undefined ? { suppressUserEcho: req.suppressUserEcho } : {})
+          };
+          const result = this.host.submitMessage(req.text ?? "", req.images ?? [], sendOptions);
           if (!result.accepted) {
             this.send(socket, { type: "ack", id: req.id, ok: false, error: result.reason });
             this.send(socket, {
@@ -125,8 +132,27 @@ export class AcpHostUdsServer {
             });
             return;
           }
+          if (req.messageKind === "pipeline_event" || req.wakeupEventIds?.length) {
+            try {
+              await result.persisted;
+            } catch (persistErr) {
+              const message = persistErr instanceof Error ? persistErr.message : String(persistErr);
+              this.send(socket, { type: "ack", id: req.id, ok: false, error: message });
+              return;
+            }
+          }
           this.send(socket, { type: "ack", id: req.id, ok: true });
           await result.done;
+          return;
+        }
+        case "annotateMessage": {
+          const updated = await this.host.annotateMessage(req.messageId, req.pipelineId);
+          this.send(socket, {
+            type: "ack",
+            id: req.id,
+            ok: Boolean(updated),
+            ...(updated ? {} : { error: "Message not found." })
+          });
           return;
         }
         case "cancel":
@@ -168,8 +194,7 @@ export class AcpHostUdsServer {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      // Only compact has a pending ack resolver; every other request type reports failures as an error event.
-      if (req.type === "compact") {
+      if (req.type === "compact" || req.type === "send" || req.type === "annotateMessage") {
         this.send(socket, { type: "ack", id: req.id, ok: false, error: message });
         return;
       }

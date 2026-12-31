@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import type { PipelineWatcher } from "../dispatch/pipelineWatcher";
 import type { AcpStatusTracker } from "../status/acpStatusTracker";
 import {
   editorWebviewTerminalHost,
@@ -30,7 +31,8 @@ export class AcpChatManager {
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly reloadTree: () => Promise<void>,
-    private readonly statusTracker?: AcpStatusTracker
+    private readonly statusTracker?: AcpStatusTracker,
+    private readonly pipelineWatcher?: PipelineWatcher
   ) {
     activeAcpChatManager = this;
   }
@@ -63,7 +65,12 @@ export class AcpChatManager {
             record,
             this.reloadTree,
             onDispose,
-            { ...options, statusTracker: this.statusTracker, surface }
+            {
+              ...options,
+              statusTracker: this.statusTracker,
+              pipelineWatcher: this.pipelineWatcher,
+              surface
+            }
           );
           this.panels.set(record.id, panel);
           return panel;
@@ -77,7 +84,7 @@ export class AcpChatManager {
       record,
       this.reloadTree,
       onDispose,
-      { ...options, statusTracker: this.statusTracker }
+      { ...options, statusTracker: this.statusTracker, pipelineWatcher: this.pipelineWatcher }
     );
     this.panels.set(record.id, panel);
     if (record.source === "long-chat") {
@@ -98,7 +105,7 @@ export class AcpChatManager {
       () => {
         this.panels.delete(record.id);
       },
-      { existingPanel: panel, statusTracker: this.statusTracker }
+      { existingPanel: panel, statusTracker: this.statusTracker, pipelineWatcher: this.pipelineWatcher }
     );
     this.panels.set(record.id, chatPanel);
   }

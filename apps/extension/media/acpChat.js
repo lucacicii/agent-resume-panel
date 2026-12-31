@@ -117,7 +117,9 @@
   const lightboxImg = document.getElementById("image-lightbox-img");
   const dispatchToggleBtn = document.getElementById("dispatch-toggle");
   const dispatchBadge = document.getElementById("dispatch-badge");
+  const dispatchDecisionsEl = document.getElementById("dispatch-decisions");
   const dispatchActiveStrip = document.getElementById("dispatch-active-strip");
+  const pipelinePinnedBar = document.getElementById("pipeline-pinned-bar");
   const dispatchDrawer = document.getElementById("dispatch-drawer");
   const dispatchTitleEl = document.getElementById("dispatch-title");
   const dispatchList = document.getElementById("dispatch-list");
@@ -148,6 +150,11 @@
   let lastInit = null;
   let uiStrings = {};
   let dispatchTasks = [];
+  let dispatchPipelines = [];
+  let dispatchDecisions = [];
+  let pinnedPipelineId = null;
+  let filterPipelineId = null;
+  let failedWakeupAlert = null;
   const dispatchTaskById = new Map();
   const messageTaskIds = new Set();
   const taskFallbackMeta = new Map();
@@ -1258,7 +1265,15 @@
         : uiStrings.roleYou || "You";
 
     let header = card.querySelector(".turn-header");
-    if (header && card.dataset.headerRole === message.role && card.dataset.headerLabel === authorLabel) {
+    const pipelineId = message.pipelineId || "";
+    const pipelineObj = pipelineId ? dispatchPipelines.find((p) => p.pipelineId === pipelineId) : null;
+    const pipelineTitle = pipelineObj ? pipelineObj.title : pipelineId;
+    if (
+      header &&
+      card.dataset.headerRole === message.role &&
+      card.dataset.headerLabel === authorLabel &&
+      card.dataset.headerPipeline === `${pipelineId}:${pipelineTitle}`
+    ) {
       // Identity unchanged: only the copy button visibility can differ between updates.
       const copyBtn = header.querySelector(".turn-copy-btn");
       if (copyBtn) {
@@ -1275,6 +1290,11 @@
     header.replaceChildren();
     card.dataset.headerRole = message.role;
     card.dataset.headerLabel = authorLabel;
+    card.dataset.headerPipeline = `${pipelineId}:${pipelineTitle}`;
+    if (card.parentElement) {
+      card.parentElement.dataset.pipelineId = pipelineId;
+      applyPipelineFilterToRow(card.parentElement);
+    }
 
     const author = document.createElement("span");
     author.className = "turn-author";
@@ -1295,6 +1315,51 @@
       const label = document.createElement("span");
       label.textContent = authorLabel;
       author.appendChild(label);
+    }
+
+    if (pipelineId && lastInit?.isLongChat) {
+      const pill = document.createElement("button");
+      pill.type = "button";
+      pill.className = "pipeline-msg-pill";
+      pill.textContent = pipelineTitle;
+      pill.title = "Filter by pipeline";
+      pill.addEventListener("click", (event) => {
+        event.stopPropagation();
+        filterPipelineId = filterPipelineId === pipelineId ? null : pipelineId;
+        applyPipelineFilterToAllRows();
+        renderPipelinePinnedBar();
+      });
+      author.appendChild(pill);
+    }
+
+    if (message.role === "user" && lastInit?.isLongChat && dispatchPipelines.length > 0) {
+      const select = document.createElement("select");
+      select.className = "pipeline-reassign-select";
+      select.title = "Assign message to pipeline";
+      const noneOpt = document.createElement("option");
+      noneOpt.value = "";
+      noneOpt.textContent = "⇄";
+      select.appendChild(noneOpt);
+      for (const p of dispatchPipelines) {
+        if (p.status === "archived" && p.pipelineId !== pipelineId) {
+          continue;
+        }
+        const opt = document.createElement("option");
+        opt.value = p.pipelineId;
+        opt.textContent = p.title;
+        if (p.pipelineId === pipelineId) {
+          opt.selected = true;
+        }
+        select.appendChild(opt);
+      }
+      select.addEventListener("change", () => {
+        vscode.postMessage({
+          type: "annotateMessage",
+          messageId: message.id,
+          pipelineId: select.value
+        });
+      });
+      author.appendChild(select);
     }
 
     const copyBtn = document.createElement("button");
@@ -1811,8 +1876,40 @@
     return { count: match[1], detail: (match[2] || "").trim() };
   }
 
+  function applyPipelineFilterToRow(row) {
+    if (!row) {
+      return;
+    }
+    if (!filterPipelineId) {
+      row.classList.remove("pipeline-filtered-out");
+      return;
+    }
+    const rowPid = row.dataset.pipelineId || "";
+    row.classList.toggle("pipeline-filtered-out", rowPid !== filterPipelineId);
+  }
+
+  function applyPipelineFilterToAllRows() {
+    for (const row of rowById.values()) {
+      applyPipelineFilterToRow(row);
+    }
+  }
+
   function buildMessageRow(message) {
     if (message.role === "system") {
+      if (message.messageKind === "pipeline_event") {
+        const row = document.createElement("div");
+        row.className = "turn-row system pipeline-event-row";
+        row.dataset.id = message.id;
+        row.dataset.pipelineId = message.pipelineId || "";
+        const strip = document.createElement("div");
+        strip.className = "pipeline-event-strip";
+        strip.textContent = message.text || "Pipeline update";
+        strip.title = message.text || "";
+        row.appendChild(strip);
+        applyPipelineFilterToRow(row);
+        rowById.set(message.id, row);
+        return row;
+      }
       const compactInfo = parseCompactNotice(message.text);
       if (compactInfo) {
         const row = document.createElement("div");
@@ -3098,16 +3195,293 @@
     return `${Math.floor(min / 60)}h`;
   }
 
+  function renderPipelinePinnedBar() {
+    if (!pipelinePinnedBar) {
+      return;
+    }
+    const pinned = pinnedPipelineId
+      ? dispatchPipelines.find((p) => p.pipelineId === pinnedPipelineId)
+      : null;
+    const filtered = filterPipelineId
+      ? dispatchPipelines.find((p) => p.pipelineId === filterPipelineId)
+      : null;
+    if (!pinned && pinnedPipelineId) {
+      pinnedPipelineId = null;
+    }
+    if (!filtered && filterPipelineId) {
+      filterPipelineId = null;
+      applyPipelineFilterToAllRows();
+    }
+    const show = Boolean(lastInit?.isLongChat && (pinned || filtered));
+    pipelinePinnedBar.hidden = !show;
+    pipelinePinnedBar.replaceChildren();
+    if (!show) {
+      return;
+    }
+    if (pinned) {
+      const pill = document.createElement("span");
+      pill.className = "pipeline-pin-pill";
+      const label = document.createElement("span");
+      label.textContent = `→ ${pinned.title}`;
+      const clear = document.createElement("button");
+      clear.type = "button";
+      clear.className = "pipeline-pin-clear";
+      clear.textContent = "×";
+      clear.addEventListener("click", () => {
+        pinnedPipelineId = null;
+        renderPipelinePinnedBar();
+        renderDispatchActiveStrip();
+      });
+      pill.append(label, clear);
+      pipelinePinnedBar.appendChild(pill);
+    }
+    if (filtered) {
+      const pill = document.createElement("span");
+      pill.className = "pipeline-pin-pill filter-pill";
+      const label = document.createElement("span");
+      label.textContent = `Filter: ${filtered.title}`;
+      const clear = document.createElement("button");
+      clear.type = "button";
+      clear.className = "pipeline-pin-clear";
+      clear.textContent = "×";
+      clear.addEventListener("click", () => {
+        filterPipelineId = null;
+        applyPipelineFilterToAllRows();
+        renderPipelinePinnedBar();
+      });
+      pill.append(label, clear);
+      pipelinePinnedBar.appendChild(pill);
+    }
+  }
+
+  function renderDispatchDecisions() {
+    if (!dispatchDecisionsEl) {
+      return;
+    }
+    const isLongChat = Boolean(lastInit?.isLongChat);
+    const hasCards = isLongChat && (dispatchDecisions.length > 0 || Boolean(failedWakeupAlert));
+    dispatchDecisionsEl.hidden = !hasCards;
+    dispatchDecisionsEl.replaceChildren();
+    if (!hasCards) {
+      return;
+    }
+    if (failedWakeupAlert) {
+      const card = document.createElement("div");
+      card.className = "decision-card kind-conflict";
+      const title = document.createElement("div");
+      title.className = "decision-card-title";
+      title.textContent = failedWakeupAlert.message || "Coordinator wakeup failed";
+      const actions = document.createElement("div");
+      actions.className = "decision-card-actions";
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "decision-btn primary";
+      retryBtn.textContent = uiStrings.pipelineRetryWakeup || "Retry coordinator wakeup";
+      retryBtn.addEventListener("click", () => {
+        const events = failedWakeupAlert?.events || [];
+        failedWakeupAlert = null;
+        renderDispatchDecisions();
+        vscode.postMessage({ type: "retryWakeup", events });
+      });
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "decision-btn";
+      dismissBtn.textContent = uiStrings.pipelineCancel || "Cancel";
+      dismissBtn.addEventListener("click", () => {
+        failedWakeupAlert = null;
+        renderDispatchDecisions();
+      });
+      actions.append(retryBtn, dismissBtn);
+      card.append(title, actions);
+      dispatchDecisionsEl.appendChild(card);
+    }
+
+    for (const dec of dispatchDecisions) {
+      const card = document.createElement("div");
+      card.className = `decision-card${dec.kind === "repo_conflict" ? " kind-conflict" : ""}`;
+      const title = document.createElement("div");
+      title.className = "decision-card-title";
+      const meta = document.createElement("div");
+      meta.className = "decision-card-meta";
+      const actions = document.createElement("div");
+      actions.className = "decision-card-actions";
+
+      if (dec.kind === "route") {
+        title.textContent = uiStrings.pipelineRouteTitle || "Choose target task pipeline";
+        meta.textContent = dec.reason || dec.originalText || "";
+        for (const cand of dec.candidates || []) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "decision-btn primary";
+          btn.textContent = [cand.title, cand.projectName, cand.status].filter(Boolean).join(" · ");
+          btn.addEventListener("click", () => {
+            vscode.postMessage({
+              type: "dispatchDecision",
+              decisionId: dec.decisionId,
+              choice: { action: "select_pipeline", pipelineId: cand.pipelineId }
+            });
+          });
+          actions.appendChild(btn);
+        }
+        const newBtn = document.createElement("button");
+        newBtn.type = "button";
+        newBtn.className = "decision-btn";
+        newBtn.textContent = uiStrings.pipelineRouteNewTask || "+ New task";
+        newBtn.addEventListener("click", () => {
+          vscode.postMessage({
+            type: "dispatchDecision",
+            decisionId: dec.decisionId,
+            choice: { action: "new_pipeline" }
+          });
+        });
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "decision-btn";
+        cancelBtn.textContent = uiStrings.pipelineCancel || "Cancel";
+        cancelBtn.addEventListener("click", () => {
+          vscode.postMessage({
+            type: "dispatchDecision",
+            decisionId: dec.decisionId,
+            choice: { action: "cancel" }
+          });
+        });
+        actions.append(newBtn, cancelBtn);
+        card.append(title, meta, actions);
+      } else if (dec.kind === "repo_conflict") {
+        title.textContent = `${uiStrings.pipelineConflictTitle || "Same working tree write conflict"} · ${basenameOf(dec.effectiveDir)}`;
+        const blockers = [
+          ...(dec.conflictingPipelines || []).map((p) => `${p.title} (${p.status})`),
+          ...(dec.conflictingOrphanTaskIds || []).map((id) => `worker ${id}`)
+        ];
+        meta.textContent = `${dec.pipelineTitle} ← ${blockers.join(", ")}`;
+        card.append(title, meta);
+
+        if (dec.hasUnbornHead || !dec.isGitRepo) {
+          const warn = document.createElement("div");
+          warn.className = "decision-card-warn";
+          warn.textContent = uiStrings.pipelineConflictUnbornHint || "Git worktree unavailable.";
+          card.appendChild(warn);
+        } else if (dec.hasDirtyWorkingTree) {
+          const warn = document.createElement("div");
+          warn.className = "decision-card-warn";
+          warn.textContent =
+            uiStrings.pipelineConflictDirtyHint ||
+            "Worktree is created from HEAD (excludes uncommitted changes and node_modules).";
+          card.appendChild(warn);
+        }
+        if (dec.lastError) {
+          const err = document.createElement("div");
+          err.className = "decision-card-error";
+          err.textContent = dec.lastError;
+          card.appendChild(err);
+        }
+
+        const wtBtn = document.createElement("button");
+        wtBtn.type = "button";
+        wtBtn.className = "decision-btn primary";
+        wtBtn.disabled = !dec.isGitRepo || Boolean(dec.hasUnbornHead);
+        wtBtn.textContent = dec.requiresAbortConfirm
+          ? uiStrings.pipelineConflictConfirmAbort || "Confirm abort & worktree"
+          : uiStrings.pipelineConflictWorktree || "New git worktree";
+        wtBtn.addEventListener("click", () => {
+          vscode.postMessage({
+            type: "dispatchDecision",
+            decisionId: dec.decisionId,
+            choice: { action: "worktree", confirmAbortRunning: Boolean(dec.requiresAbortConfirm) }
+          });
+        });
+
+        const queueBtn = document.createElement("button");
+        queueBtn.type = "button";
+        queueBtn.className = "decision-btn";
+        queueBtn.textContent = uiStrings.pipelineConflictQueue || "Queue";
+        queueBtn.addEventListener("click", () => {
+          vscode.postMessage({
+            type: "dispatchDecision",
+            decisionId: dec.decisionId,
+            choice: { action: "queue" }
+          });
+        });
+
+        const forceBtn = document.createElement("button");
+        forceBtn.type = "button";
+        forceBtn.className = "decision-btn";
+        forceBtn.textContent = uiStrings.pipelineConflictForce || "Run in current dir";
+        forceBtn.addEventListener("click", () => {
+          vscode.postMessage({
+            type: "dispatchDecision",
+            decisionId: dec.decisionId,
+            choice: { action: "force" }
+          });
+        });
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "decision-btn";
+        cancelBtn.textContent = uiStrings.pipelineCancel || "Cancel";
+        cancelBtn.addEventListener("click", () => {
+          vscode.postMessage({
+            type: "dispatchDecision",
+            decisionId: dec.decisionId,
+            choice: { action: "cancel" }
+          });
+        });
+
+        actions.append(wtBtn, queueBtn, forceBtn, cancelBtn);
+        card.appendChild(actions);
+      }
+
+      dispatchDecisionsEl.appendChild(card);
+    }
+  }
+
   function renderDispatchActiveStrip() {
     if (!dispatchActiveStrip) {
       return;
     }
     const isLongChat = Boolean(lastInit?.isLongChat);
+    const visiblePipelines = dispatchPipelines.filter((p) => p.status !== "archived");
+    if (isLongChat && visiblePipelines.length > 0) {
+      dispatchActiveStrip.hidden = false;
+      dispatchActiveStrip.replaceChildren();
+      for (const pipeline of visiblePipelines) {
+        const workers = dispatchTasks.filter((t) => t.pipelineId === pipeline.pipelineId && !t.retiredAt);
+        const liveCount = workers.filter((t) => t.terminalState === "live").length;
+        const pill = document.createElement("button");
+        pill.type = "button";
+        pill.className = `dispatch-strip-pill status-${pipeline.status}${pinnedPipelineId === pipeline.pipelineId ? " is-pinned" : ""}`;
+        pill.title = [pipeline.title, pipeline.status, pipeline.summary].filter(Boolean).join(" · ");
+        const dot = document.createElement("span");
+        dot.className = "dispatch-strip-dot";
+        const name = document.createElement("span");
+        name.className = "dispatch-strip-name";
+        name.textContent = pipeline.title;
+        const state = document.createElement("span");
+        state.className = "dispatch-strip-status";
+        state.textContent =
+          workers.length > 0 ? `${liveCount}/${workers.length}` : pipeline.status;
+        pill.append(dot, name, state);
+        pill.addEventListener("click", () => {
+          pinnedPipelineId = pinnedPipelineId === pipeline.pipelineId ? null : pipeline.pipelineId;
+          renderPipelinePinnedBar();
+          renderDispatchActiveStrip();
+        });
+        pill.addEventListener("contextmenu", (event) => {
+          event.preventDefault();
+          openDispatchDrawer(pipeline.activeWorkerId || undefined);
+        });
+        dispatchActiveStrip.appendChild(pill);
+      }
+      renderPipelinePinnedBar();
+      return;
+    }
+
     const activeTasks = dispatchTasks.filter(isActiveDispatchTask);
     const shouldShow = isLongChat && !dispatchDrawerOpen && activeTasks.length > 0;
     dispatchActiveStrip.hidden = !shouldShow;
     if (!shouldShow) {
       dispatchActiveStrip.replaceChildren();
+      renderPipelinePinnedBar();
       return;
     }
     dispatchActiveStrip.replaceChildren();
@@ -3132,6 +3506,7 @@
       });
       dispatchActiveStrip.appendChild(pill);
     }
+    renderPipelinePinnedBar();
   }
 
   function openDispatchDrawer(selectTaskId) {
@@ -3157,7 +3532,9 @@
     }
     if (dispatchBadge) {
       const active = dispatchTasks.filter((task) => task.status === "working").length;
-      const attention = dispatchTasks.filter((task) => task.status === "blocked" || task.status === "error").length;
+      const attention =
+        dispatchTasks.filter((task) => task.status === "blocked" || task.status === "error").length +
+        dispatchDecisions.length;
       const count = active + attention;
       dispatchBadge.hidden = count === 0;
       dispatchBadge.classList.toggle("has-attention", attention > 0);
@@ -3169,6 +3546,7 @@
     if (!dispatchDrawerOpen) {
       clearDispatchStopConfirm();
     }
+    renderDispatchDecisions();
     renderDispatchActiveStrip();
   }
 
@@ -3341,11 +3719,172 @@
     return card;
   }
 
+  function buildPipelineGroup(pipeline, workers) {
+    const group = document.createElement("div");
+    group.className = "pipeline-group";
+    const header = document.createElement("div");
+    header.className = "pipeline-group-header";
+    const title = document.createElement("span");
+    title.className = "pipeline-group-title";
+    title.textContent = pipeline.title;
+    const statusPill = document.createElement("span");
+    statusPill.className = `dispatch-status status-${pipeline.status}`;
+    statusPill.textContent = pipeline.status;
+    header.append(title, statusPill);
+    group.appendChild(header);
+
+    const metaParts = [];
+    if (pipeline.projectPath) {
+      metaParts.push(basenameOf(pipeline.projectPath));
+    }
+    if (pipeline.worktreeBranch) {
+      metaParts.push(pipeline.worktreeBranch);
+    }
+    if (pipeline.status === "queued" && pipeline.queuedAction?.waitingOnPipelineIds?.length) {
+      const blockerNames = pipeline.queuedAction.waitingOnPipelineIds
+        .map((id) => dispatchPipelines.find((p) => p.pipelineId === id)?.title || id)
+        .join(", ");
+      metaParts.push(`waiting: ${blockerNames}`);
+    }
+    if (metaParts.length > 0) {
+      const meta = document.createElement("div");
+      meta.className = "pipeline-group-meta";
+      meta.textContent = metaParts.join(" · ");
+      group.appendChild(meta);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "pipeline-group-actions";
+    const makeBtn = (label, onClick) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "artifact-btn";
+      btn.textContent = label;
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        onClick();
+      });
+      return btn;
+    };
+
+    actions.appendChild(
+      makeBtn(uiStrings.pipelinePin || "Pin", () => {
+        pinnedPipelineId = pipeline.pipelineId;
+        renderPipelinePinnedBar();
+        renderDispatchActiveStrip();
+      })
+    );
+    if (pipeline.status === "queued") {
+      actions.appendChild(
+        makeBtn(uiStrings.pipelineRunWorktree || "Run in worktree", () => {
+          vscode.postMessage({
+            type: "pipelineAction",
+            pipelineId: pipeline.pipelineId,
+            pipelineAction: "promoteWorktree"
+          });
+        })
+      );
+      actions.appendChild(
+        makeBtn(uiStrings.pipelineRunNow || "Run now", () => {
+          vscode.postMessage({
+            type: "pipelineAction",
+            pipelineId: pipeline.pipelineId,
+            pipelineAction: "forceRun"
+          });
+        })
+      );
+    }
+    if (pipeline.status !== "done" && pipeline.status !== "archived") {
+      actions.appendChild(
+        makeBtn(uiStrings.pipelineDoneRelease || "Done / Release", () => {
+          vscode.postMessage({
+            type: "pipelineAction",
+            pipelineId: pipeline.pipelineId,
+            pipelineAction: "done"
+          });
+        })
+      );
+    }
+    if (pipeline.worktreePath) {
+      actions.appendChild(
+        makeBtn(uiStrings.pipelineOpenWorktree || "Open worktree", () => {
+          vscode.postMessage({
+            type: "pipelineAction",
+            pipelineId: pipeline.pipelineId,
+            pipelineAction: "openWorktree"
+          });
+        })
+      );
+      actions.appendChild(
+        makeBtn(uiStrings.pipelineCleanWorktree || "Clean worktree", () => {
+          vscode.postMessage({
+            type: "pipelineAction",
+            pipelineId: pipeline.pipelineId,
+            pipelineAction: "cleanupWorktree"
+          });
+        })
+      );
+    }
+    if (pipeline.status !== "archived") {
+      actions.appendChild(
+        makeBtn(uiStrings.pipelineArchive || "Archive", () => {
+          vscode.postMessage({
+            type: "pipelineAction",
+            pipelineId: pipeline.pipelineId,
+            pipelineAction: "archive"
+          });
+        })
+      );
+    }
+    group.appendChild(actions);
+
+    if (workers.length > 0) {
+      const workerWrap = document.createElement("div");
+      workerWrap.className = "pipeline-group-workers";
+      for (const task of workers) {
+        workerWrap.appendChild(buildDispatchCard(task));
+      }
+      group.appendChild(workerWrap);
+    }
+    return group;
+  }
+
   function renderDispatchList() {
     if (!dispatchList) {
       return;
     }
     dispatchList.replaceChildren();
+    const visiblePipelines = dispatchPipelines.filter((p) => p.status !== "archived");
+    if (visiblePipelines.length > 0) {
+      const assigned = new Set();
+      for (const pipeline of visiblePipelines) {
+        const workers = dispatchTasks.filter((t) => t.pipelineId === pipeline.pipelineId);
+        for (const w of workers) {
+          assigned.add(w.taskId);
+        }
+        dispatchList.appendChild(buildPipelineGroup(pipeline, workers));
+      }
+      const ungrouped = dispatchTasks.filter((t) => !assigned.has(t.taskId));
+      if (ungrouped.length > 0) {
+        const group = document.createElement("details");
+        group.className = "dispatch-completed-group";
+        const summary = document.createElement("summary");
+        summary.className = "dispatch-completed-summary";
+        summary.textContent = `${uiStrings.pipelineUngrouped || "Ungrouped / Earlier"} (${ungrouped.length})`;
+        group.appendChild(summary);
+        const body = document.createElement("div");
+        body.className = "dispatch-completed-list";
+        for (const task of ungrouped) {
+          body.appendChild(buildDispatchCard(task));
+        }
+        group.appendChild(body);
+        dispatchList.appendChild(group);
+      }
+      if (dispatchSelectedId) {
+        updateDispatchDetail(dispatchTasks.find((item) => item.taskId === dispatchSelectedId));
+      }
+      return;
+    }
     if (!dispatchTasks.length) {
       const empty = document.createElement("div");
       empty.className = "dispatch-empty";
@@ -3574,6 +4113,19 @@
       case "dispatchTasks":
         renderDispatchTasks(message.tasks);
         break;
+      case "dispatchPipelines":
+        dispatchPipelines = Array.isArray(message.pipelines) ? message.pipelines : [];
+        dispatchDecisions = Array.isArray(message.pendingDecisions) ? message.pendingDecisions : [];
+        renderDispatchChrome();
+        renderDispatchList();
+        break;
+      case "wakeupFailed":
+        failedWakeupAlert = {
+          events: Array.isArray(message.events) ? message.events : [],
+          message: message.message || "Coordinator wakeup failed"
+        };
+        renderDispatchDecisions();
+        break;
       case "dispatchProjects":
         dispatchProjects = Array.isArray(message.projects) ? message.projects : [];
         if (mentionMenuOpen) {
@@ -3632,7 +4184,8 @@
     vscode.postMessage({
       type: "send",
       text,
-      images: pendingImages.map(({ mimeType, fileName, data }) => ({ mimeType, fileName, data }))
+      images: pendingImages.map(({ mimeType, fileName, data }) => ({ mimeType, fileName, data })),
+      ...(pinnedPipelineId ? { pipelineId: pinnedPipelineId } : {})
     });
     input.value = "";
     pendingImages = [];

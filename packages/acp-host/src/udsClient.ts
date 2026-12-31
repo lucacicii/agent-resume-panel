@@ -6,6 +6,7 @@ import type {
   AcpHostEvent,
   AcpHostSnapshot,
   AcpPermissionOutcome,
+  AcpSendOptions,
   IncomingAcpImage
 } from "./types.js";
 
@@ -170,8 +171,59 @@ export class AcpHostSocketClient extends EventEmitter {
     });
   }
 
-  sendMessage(text: string, images?: IncomingAcpImage[]): void {
-    this.writeRequest({ type: "send", id: crypto.randomUUID(), text, images });
+  sendMessage(
+    text: string,
+    images?: IncomingAcpImage[],
+    options?: AcpSendOptions,
+    timeoutMs = 15_000
+  ): Promise<{ ok: boolean; error?: string }> {
+    const id = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingAckResolvers.delete(id);
+        reject(new Error("Timed out waiting for send acknowledgement"));
+      }, timeoutMs);
+      this.pendingAckResolvers.set(id, { resolve, reject, timer });
+      try {
+        this.writeRequest({
+          type: "send",
+          id,
+          text,
+          images,
+          ...(options?.contextPrefix !== undefined ? { contextPrefix: options.contextPrefix } : {}),
+          ...(options?.pipelineId !== undefined ? { pipelineId: options.pipelineId } : {}),
+          ...(options?.messageKind !== undefined ? { messageKind: options.messageKind } : {}),
+          ...(options?.wakeupEventIds !== undefined ? { wakeupEventIds: options.wakeupEventIds } : {}),
+          ...(options?.suppressUserEcho !== undefined ? { suppressUserEcho: options.suppressUserEcho } : {})
+        });
+      } catch (error) {
+        this.pendingAckResolvers.delete(id);
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  annotateMessage(
+    messageId: string,
+    pipelineId: string,
+    timeoutMs = 10_000
+  ): Promise<{ ok: boolean; error?: string }> {
+    const id = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingAckResolvers.delete(id);
+        reject(new Error("Timed out waiting for annotateMessage acknowledgement"));
+      }, timeoutMs);
+      this.pendingAckResolvers.set(id, { resolve, reject, timer });
+      try {
+        this.writeRequest({ type: "annotateMessage", id, messageId, pipelineId });
+      } catch (error) {
+        this.pendingAckResolvers.delete(id);
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
   }
 
   cancel(): void {

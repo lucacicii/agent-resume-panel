@@ -124,6 +124,16 @@ export interface IncomingAcpImage {
   data: string;
 }
 
+export type AcpMessageKind = "user" | "pipeline_event";
+
+export interface AcpSendOptions {
+  contextPrefix?: string;
+  pipelineId?: string;
+  messageKind?: AcpMessageKind;
+  wakeupEventIds?: string[];
+  suppressUserEcho?: boolean;
+}
+
 export interface AcpChatMessage {
   id: string;
   role: AcpChatMessageRole;
@@ -135,6 +145,9 @@ export interface AcpChatMessage {
   toolCalls?: AcpToolCallInfo[];
   toolCallId?: string;
   status?: string;
+  pipelineId?: string;
+  messageKind?: AcpMessageKind;
+  wakeupEventIds?: string[];
 }
 
 export interface AcpMode {
@@ -247,7 +260,23 @@ export interface AcpHostSnapshot {
 /** Messages sent from attached UDS client -> AcpSessionHost. */
 export type AcpHostClientRequest =
   | { type: "attach"; id?: string }
-  | { type: "send"; id?: string; text: string; images?: IncomingAcpImage[] }
+  | {
+      type: "send";
+      id?: string;
+      text: string;
+      images?: IncomingAcpImage[];
+      contextPrefix?: string;
+      pipelineId?: string;
+      messageKind?: AcpMessageKind;
+      wakeupEventIds?: string[];
+      suppressUserEcho?: boolean;
+    }
+  | {
+      type: "annotateMessage";
+      id?: string;
+      messageId: string;
+      pipelineId: string;
+    }
   | { type: "cancel"; id?: string }
   | { type: "setMode"; id?: string; modeId: string }
   | {

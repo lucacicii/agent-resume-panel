@@ -203,6 +203,22 @@ export class ProviderRegistry {
     throw new Error(`Resume command is not supported for ${session.provider}.`);
   }
 
+  /** Build optional one-shot resume + follow-up command when supported by the provider plugin. */
+  buildResumeFollowUpCommand(
+    session: { provider: string; id: string; projectPath: string },
+    prompt: string,
+    handoffFilePath?: string
+  ): string | undefined {
+    const plugin = this.plugins.get(session.provider);
+    if (plugin?.manifest.cli?.resumeUnsupportedMessage) {
+      return undefined;
+    }
+    if (plugin?.hooks.cli?.buildResumeFollowUpCommand) {
+      return plugin.hooks.cli.buildResumeFollowUpCommand(session, prompt, handoffFilePath);
+    }
+    return undefined;
+  }
+
   /** Build new session command via registered plugin CLI hooks/spec. */
   buildNewSessionCommand(provider: string, projectPath: string): string {
     const plugin = this.plugins.get(provider);

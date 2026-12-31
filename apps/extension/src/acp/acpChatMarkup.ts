@@ -37,8 +37,10 @@ export const ACP_CHAT_MARKUP = `<div id="chat-workspace" class="chat-workspace">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.2 2.8 7l1.06-1.06L7.25 9.33V2h1.5v7.33l3.39-3.39L13.2 7 8 12.2z"/></svg>
       </button>
       <footer id="composer" class="composer-wrap">
-        <div id="dispatch-active-strip" class="dispatch-active-strip" hidden aria-label="Active workers"></div>
+        <div id="dispatch-decisions" class="dispatch-decisions" hidden aria-label="Pending decisions"></div>
+        <div id="dispatch-active-strip" class="dispatch-active-strip" hidden aria-label="Active pipelines"></div>
         <div id="composer-card" class="composer-card">
+          <div id="pipeline-pinned-bar" class="pipeline-pinned-bar" hidden></div>
           <div id="slash-menu" class="slash-menu" hidden role="listbox"></div>
           <div id="mention-menu" class="mention-menu" hidden role="dialog" aria-label="Mention agents and projects"></div>
           <div id="pending-images" class="pending-images" hidden></div>

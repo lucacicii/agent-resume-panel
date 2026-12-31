@@ -971,7 +971,7 @@ export function shouldCompactLongChat(input: CompactCheckInput): boolean {
 }
 
 export function buildLongChatCompactCommand(): string {
-  return "/compact Preserve active task_ids, outputFile paths, current pipeline stage, user preferences, decisions, and pending TODOs.";
+  return "/compact Preserve active pipelineIds, pipeline titles, statuses, authorizedPlans, activeWorkerIds, task_ids, outputFile paths, pending decisionIds, user preferences, decisions, and pending TODOs.";
 }
 
 export function isLongChatCompactSkipped(replyText: string): boolean {
