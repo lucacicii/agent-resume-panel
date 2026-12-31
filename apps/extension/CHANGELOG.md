@@ -10,6 +10,15 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 新增
+
+- **Long Chat 多管线并发编排与任务路由**：新增三层调度模型（Long Chat → 多条管线 → 多个 Worker），同一 Long Chat 可同时监听并推进多条任务管线。新增 `create_pipeline` / `list_pipelines` / `update_pipeline` / `stop_pipeline` / `request_pipeline_route` MCP 工具并扩展 `dispatch_task` / `send_task` / `list_tasks`；协调器可通过动态管线上下文判断新消息归属，拿不准时生成内联路由决策卡片交由用户选择。面板新增管线标签条（支持钉选/筛选）、双层管线→Worker 抽屉（支持完成/释放、归档、worktree 运行与清理、消息重归属），以及后台独立运行的扩展级 `PipelineWatcher`（关页不中断、重开自动恢复、重启自动发现持久化管线，采用 Persist-Before-Ack 与发送仲裁保证事件不丢不重）。
+- **同目录写冲突守卫与 Git Worktree 隔离**：同一仓库目录发生并发写冲突时，自动弹出冲突决策卡片，支持选择排队等待、`git worktree` 隔离运行（位于 `<panelHome>/worktrees/`）或强制并行；`done`/`archived` 管线与 `send_task` 重激活均走统一占用检测与安全退役流程，避免双写覆盖。
+
+#### 修复
+
+- **区分已停止 Worker 并加强退出校验**：`stop_task` 与对账逻辑现显式校验终端退出状态并防竞态覆盖。
+
 ### [2.55.0]
 
 #### 新增
@@ -1198,6 +1207,15 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Added
+
+- **Long Chat multi-pipeline orchestration and message routing**: added a three-tier orchestration model (Long Chat → multiple pipelines → multiple workers) so one Long Chat can monitor and drive several task pipelines concurrently. Added MCP tools `create_pipeline` / `list_pipelines` / `update_pipeline` / `stop_pipeline` / `request_pipeline_route` and extended `dispatch_task` / `send_task` / `list_tasks`; dynamic pipeline context helps the coordinator route new messages or present an inline routing decision card when uncertain. The panel adds pipeline chips (pin/filter), a two-level Pipeline → Workers drawer (Done/Release, Archive, Run in worktree, cleanup, message reassignment), and an extension-level `PipelineWatcher` that keeps running when the panel is closed, restores state on reopen, auto-discovers persisted pipelines on restart, and uses Persist-Before-Ack plus a send arbiter to avoid lost or duplicate wakeups.
+- **Same-directory write conflict guard and Git worktree isolation**: concurrent writes targeting the same repository trigger an inline conflict decision card offering queue, isolated `git worktree` (`<panelHome>/worktrees/`), or force-parallel execution; unified occupancy checks and safe old-worker retirement protect `done`/`archived` transitions and `send_task` reactivations.
+
+#### Fixed
+
+- **Stopped worker distinction and exit verification**: `stop_task` and reconciliation now verify terminal exit state and prevent race-condition overwrites.
 
 ### [2.55.0]
 
