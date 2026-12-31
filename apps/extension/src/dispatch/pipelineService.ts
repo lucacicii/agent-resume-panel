@@ -545,6 +545,25 @@ async function evictDoneIdleWriteWorkersLocked(
   }
 }
 
+function deriveAutoPipelineTitle(
+  nameHint: string | undefined,
+  prompt: string,
+  projectPath: string
+): string {
+  const fromName = nameHint?.trim();
+  if (fromName) {
+    return fromName.slice(0, 80);
+  }
+  const firstLine = prompt
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (firstLine) {
+    return firstLine.length > 60 ? `${firstLine.slice(0, 59)}…` : firstLine;
+  }
+  return path.basename(projectPath) || "Task";
+}
+
 export async function dispatchPipelineTaskLocked(
   params: Record<string, unknown>,
   chatId: string,
@@ -691,42 +710,87 @@ export async function dispatchPipelineTaskLocked(
     );
   }
 
-  // Step 4: Launch worker terminal with all 9 labels.
-  const launched = await launchDispatchWorkerTerminal({
-    panelHome,
-    chatId,
-    projectPath,
-    prompt,
-    provider: requestedProvider,
-    name: nameHint,
-    outputFile: rawOutputFile,
-    pipelineId,
-    stage,
-    mode
-  });
-
-  if (pipelineId) {
-    const now = Date.now();
-    await mutatePipelineStore(panelHome, chatId, (store) => {
-      const target = store.pipelines.find((entry) => entry.pipelineId === pipelineId);
-      if (target) {
-        target.activeWorkerId = launched.taskId;
-        target.status = "active";
-        target.queuedAction = undefined;
-        if (!target.projectPath) {
-          target.projectPath = launched.projectPath;
-        }
-        if (!target.repoRoot) {
-          target.repoRoot = probe.repoRoot;
-        }
-        target.updatedAt = now;
-        target.lastActivityAt = now;
-      }
-    });
-    notifyPipelineMutated(panelHome, chatId, "dispatch_launched");
+  // Step 4: Always attach a real pipelineId so PipelineWatcher monitors and wakes up
+  // the coordinator even if the model called dispatch_task without create_pipeline first.
+  const autoCreatedPipeline = !pipeline;
+  let effectivePipelineId = pipelineId;
+  if (!effectivePipelineId) {
+    const existingIds = new Set(storeSnapshot.pipelines.map((entry) => entry.pipelineId));
+    do {
+      effectivePipelineId = `p_${crypto.randomUUID().slice(0, 8)}`;
+    } while (existingIds.has(effectivePipelineId));
   }
 
-  return launched;
+  // Persist + notify auto-created pipeline BEFORE launching the worker so PipelineWatcher
+  // begins tracking this chat prior to launch (avoiding first-baseline swallowing fast exits).
+  if (autoCreatedPipeline) {
+    const preNow = Date.now();
+    await mutatePipelineStore(panelHome, chatId, (store) => {
+      store.pipelines.push({
+        pipelineId: effectivePipelineId,
+        chatId,
+        title: deriveAutoPipelineTitle(nameHint, prompt, projectPath),
+        summary: "",
+        status: "active",
+        defaultMode: mode,
+        projectPath,
+        repoRoot: probe.repoRoot,
+        createdAt: preNow,
+        updatedAt: preNow,
+        lastActivityAt: preNow
+      });
+    });
+    notifyPipelineMutated(panelHome, chatId, "pipeline_auto_created");
+  }
+
+  // Launch worker terminal with all 9 labels.
+  let launched: Awaited<ReturnType<typeof launchDispatchWorkerTerminal>>;
+  try {
+    launched = await launchDispatchWorkerTerminal({
+      panelHome,
+      chatId,
+      projectPath,
+      prompt,
+      provider: requestedProvider,
+      name: nameHint,
+      outputFile: rawOutputFile,
+      pipelineId: effectivePipelineId,
+      stage,
+      mode
+    });
+  } catch (launchErr) {
+    if (autoCreatedPipeline) {
+      await mutatePipelineStore(panelHome, chatId, (store) => {
+        store.pipelines = store.pipelines.filter((entry) => entry.pipelineId !== effectivePipelineId);
+      }).catch(() => undefined);
+      notifyPipelineMutated(panelHome, chatId, "pipeline_auto_rollback");
+    }
+    throw launchErr;
+  }
+
+  const now = Date.now();
+  await mutatePipelineStore(panelHome, chatId, (store) => {
+    const target = store.pipelines.find((entry) => entry.pipelineId === effectivePipelineId);
+    if (target) {
+      target.activeWorkerId = launched.taskId;
+      target.status = "active";
+      target.queuedAction = undefined;
+      if (!target.projectPath) {
+        target.projectPath = launched.projectPath;
+      }
+      if (!target.repoRoot) {
+        target.repoRoot = probe.repoRoot;
+      }
+      target.updatedAt = now;
+      target.lastActivityAt = now;
+    }
+  });
+  notifyPipelineMutated(panelHome, chatId, "dispatch_launched", launched.taskId);
+
+  return {
+    ...launched,
+    pipelineId: effectivePipelineId
+  };
 }
 
 export function dispatchPipelineTask(

@@ -15,7 +15,6 @@ import {
 import type { HcTerminal } from "../herdr/types";
 
 export const DISPATCH_SEND_INLINE_MAX_CHARS = 400;
-export const DISPATCH_WAIT_IDLE_GRACE_MS = 4_000;
 
 export type DispatchStatusSource = "exit" | "jsonl" | "osc" | "fallback";
 
@@ -236,35 +235,6 @@ export function formatFollowUpTerminalLine(text: string, filePath?: string): str
     return directive;
   }
   return `${directive} (Read full details in ${filePath})`;
-}
-
-/**
- * Determine whether `wait_task` should settle on the current terminal snapshot.
- * Guarded against stale `idle` immediately after `dispatch_task` / `send_task`
- * before the worker TUI transitions to `working`.
- */
-export function isDispatchWaitSettled(
-  terminal: Pick<HcTerminal, "state" | "status" | "status_ms">,
-  lastSentAtMs?: number,
-  nowMs = Date.now()
-): boolean {
-  if (terminal.state === "finished") {
-    return true;
-  }
-  const status = mapDispatchStatus(terminal);
-  if (status === "done" || status === "blocked" || status === "error") {
-    return true;
-  }
-  if (status === "idle") {
-    if (typeof lastSentAtMs === "number" && Number.isFinite(lastSentAtMs)) {
-      const statusMs = typeof terminal.status_ms === "number" ? terminal.status_ms : 0;
-      if (statusMs <= lastSentAtMs && nowMs - lastSentAtMs < DISPATCH_WAIT_IDLE_GRACE_MS) {
-        return false;
-      }
-    }
-    return true;
-  }
-  return false;
 }
 
 function parseEntryTimestampMs(raw: unknown): number | undefined {

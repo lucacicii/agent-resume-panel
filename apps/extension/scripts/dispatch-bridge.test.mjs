@@ -61,8 +61,7 @@ const {
 const {
   listDispatchTasks,
   readDispatchTask,
-  stopDispatchTask,
-  waitDispatchTask
+  stopDispatchTask
 } = require("../out/dispatch/dispatchBridge.js");
 
 function makeTerminal(chatId, taskId, overrides = {}) {
@@ -86,33 +85,19 @@ function makeTerminal(chatId, taskId, overrides = {}) {
 function createFakeTracker(initialTerminals, options = {}) {
   let terminals = [...initialTerminals];
   let daemonAvailable = options.daemonAvailable ?? true;
-  const listeners = new Set();
   const killCalls = [];
-
-  const emit = () => {
-    for (const listener of [...listeners]) {
-      listener();
-    }
-  };
 
   return {
     killCalls,
     getTerminals: () => terminals,
-    setTerminals: (next, shouldEmit = true) => {
+    setTerminals: (next) => {
       terminals = [...next];
-      if (shouldEmit) {
-        emit();
-      }
     },
     setDaemonAvailable: (next) => {
       daemonAvailable = next;
     },
     isDaemonAvailable: () => daemonAvailable,
     runningSessionOf: () => undefined,
-    onDidChange: (listener) => {
-      listeners.add(listener);
-      return { dispose: () => listeners.delete(listener) };
-    },
     refresh: async () => {
       if (options.onRefresh) {
         await options.onRefresh({
@@ -122,11 +107,9 @@ function createFakeTracker(initialTerminals, options = {}) {
           },
           setDaemonAvailable: (next) => {
             daemonAvailable = next;
-          },
-          emit
+          }
         });
       }
-      emit();
     },
     client: {
       call: async (method, params) => {
@@ -140,8 +123,7 @@ function createFakeTracker(initialTerminals, options = {}) {
               },
               setDaemonAvailable: (next) => {
                 daemonAvailable = next;
-              },
-              emit
+              }
             });
           }
         }
@@ -182,7 +164,7 @@ test("stopDispatchTask refuses to persist stopped when terminal stays live after
   });
 });
 
-test("stopDispatchTask(user) persists stopped after terminal disappears and keeps read/wait truthful", async () => {
+test("stopDispatchTask(user) persists stopped after terminal disappears and keeps list/read truthful", async () => {
   await withTempPanelHome(async (panelHome) => {
     const chatId = "chat-user-gone";
     const taskId = "task-user-gone";
@@ -220,16 +202,10 @@ test("stopDispatchTask(user) persists stopped after terminal disappears and keep
     assert.equal(read.stopReason, "user");
     assert.equal(read.message, "Stopped by user.");
     assert.equal(read.result?.text, "partial output before stop");
-
-    const waited = await waitDispatchTask(chatId, taskId, { panelHome }, 5);
-    assert.equal(waited.status, "stopped");
-    assert.equal(waited.stopReason, "user");
-    assert.equal(waited.message, "Stopped by user.");
-    assert.equal(waited.timedOut, false);
   });
 });
 
-test("stopDispatchTask(coordinator) overrides stale Herdr finished status across list/read/wait", async () => {
+test("stopDispatchTask(coordinator) overrides stale Herdr finished status across list/read", async () => {
   await withTempPanelHome(async (panelHome) => {
     const chatId = "chat-coord-stale";
     const taskId = "task-coord-stale";
@@ -262,17 +238,10 @@ test("stopDispatchTask(coordinator) overrides stale Herdr finished status across
     assert.equal(read.status, "stopped");
     assert.equal(read.stopReason, "coordinator");
     assert.equal(read.message, "Stopped by coordinator.");
-
-    const waited = await waitDispatchTask(chatId, taskId, { panelHome }, 5);
-    assert.equal(waited.status, "stopped");
-    assert.equal(waited.stopReason, "coordinator");
-    assert.equal(waited.message, "Stopped by coordinator.");
-    assert.equal(waited.exitCode, 143);
-    assert.equal(waited.timedOut, false);
   });
 });
 
-test("waitDispatchTask and listDispatchTasks wait for concurrent stopDispatchTask without flashing error or done", async () => {
+test("listDispatchTasks waits for concurrent stopDispatchTask without flashing error or done", async () => {
   await withTempPanelHome(async (panelHome) => {
     const chatId = "chat-race";
     const taskId = "task-race";
@@ -295,42 +264,17 @@ test("waitDispatchTask and listDispatchTasks wait for concurrent stopDispatchTas
       }
     );
 
-    const waitPromise = waitDispatchTask(chatId, taskId, { panelHome }, 5);
-    await new Promise((resolve) => setTimeout(resolve, 15));
-
-    const [stopA, stopB, waited] = await Promise.all([
+    const [stopA, stopB] = await Promise.all([
       stopDispatchTask(chatId, taskId, panelHome, "user"),
-      stopDispatchTask(chatId, taskId, panelHome, "user"),
-      waitPromise
+      stopDispatchTask(chatId, taskId, panelHome, "user")
     ]);
     const listed = await listPromise;
 
     assert.deepEqual(activeTracker.killCalls, [`term-${taskId}`]);
     assert.equal(stopA.status, "stopped");
     assert.equal(stopB.status, "stopped");
-    assert.equal(waited.status, "stopped");
-    assert.equal(waited.stopReason, "user");
-    assert.equal(waited.message, "Stopped by user.");
-    assert.equal(waited.timedOut, false);
     assert.equal(listed[0].status, "stopped");
     assert.equal(listed[0].stopReason, "user");
-  });
-});
-
-test("waitDispatchTask still returns error when an unstopped terminal disappears unexpectedly", async () => {
-  await withTempPanelHome(async (panelHome) => {
-    const chatId = "chat-unexpected";
-    const taskId = "task-unexpected";
-    activeTracker = createFakeTracker([makeTerminal(chatId, taskId, { status: { state: "working" } })]);
-
-    const waitPromise = waitDispatchTask(chatId, taskId, { panelHome }, 5);
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    activeTracker.setTerminals([]);
-
-    const waited = await waitPromise;
-    assert.equal(waited.status, "error");
-    assert.equal(waited.stopReason, undefined);
-    assert.match(waited.message, /disappeared before settling/);
   });
 });
 
@@ -402,39 +346,5 @@ test("listDispatchTasks reconciles against stopDispatchTask completing during as
     const reread = await listDispatchTasks(chatId, panelHome);
     assert.equal(reread[0].status, "stopped");
     assert.equal(reread[0].stopReason, "user");
-  });
-});
-
-test("waitDispatchTask timeout racing with stopDispatchTask returns stopped with timedOut=false", async () => {
-  await withTempPanelHome(async (panelHome) => {
-    const chatId = "chat-timeout-stop";
-    const taskId = "task-timeout-stop";
-    let failTimeoutRefresh = false;
-
-    activeTracker = createFakeTracker([makeTerminal(chatId, taskId, { status: { state: "working" } })], {
-      onKill: (_addr, state) => {
-        state.setTerminals([]);
-      },
-      onRefresh: async (state) => {
-        if (failTimeoutRefresh) {
-          failTimeoutRefresh = false;
-          // Trigger stop after timeout refresh rejects so waitDispatchTask hits the non-missing branch.
-          void stopDispatchTask(chatId, taskId, panelHome, "user");
-          throw new Error("timeout refresh failed");
-        }
-        return state;
-      }
-    });
-
-    const waitPromise = waitDispatchTask(chatId, taskId, { panelHome }, 1);
-    setTimeout(() => {
-      failTimeoutRefresh = true;
-    }, 100);
-
-    const waited = await waitPromise;
-    assert.equal(waited.status, "stopped");
-    assert.equal(waited.stopReason, "user");
-    assert.equal(waited.timedOut, false);
-    assert.equal(waited.message, "Stopped by user.");
   });
 });

@@ -9,7 +9,12 @@ export interface ChatTurnContext {
 
 const chatTurnContexts = new Map<string, ChatTurnContext>();
 
-type PipelineMutationNotifier = (panelHome: string, chatId: string, reason: string) => void;
+type PipelineMutationNotifier = (
+  panelHome: string,
+  chatId: string,
+  reason: string,
+  launchedTaskId?: string
+) => void;
 let mutationNotifier: PipelineMutationNotifier | undefined;
 
 /**
@@ -17,7 +22,7 @@ let mutationNotifier: PipelineMutationNotifier | undefined;
  * and UI decision handlers.
  *
  * Global lock order: ALWAYS `withChatDispatchMutex(chatId)` outermost -> `mutatePipelineStore(chatId)` innermost.
- * Never wrap `wait_task` or read-only queries in this mutex.
+ * Never wrap read-only queries in this mutex.
  */
 export function withChatDispatchMutex<T>(chatId: string, fn: () => Promise<T>): Promise<T> {
   const prev = chatMutexChains.get(chatId) ?? Promise.resolve();
@@ -59,12 +64,17 @@ export function setPipelineMutationNotifier(notifier: PipelineMutationNotifier |
   mutationNotifier = notifier;
 }
 
-export function notifyPipelineMutated(panelHome: string, chatId: string, reason: string): void {
+export function notifyPipelineMutated(
+  panelHome: string,
+  chatId: string,
+  reason: string,
+  launchedTaskId?: string
+): void {
   if (!mutationNotifier) {
     return;
   }
   try {
-    mutationNotifier(panelHome, chatId, reason);
+    mutationNotifier(panelHome, chatId, reason, launchedTaskId);
   } catch {
     /* isolate listener failures */
   }

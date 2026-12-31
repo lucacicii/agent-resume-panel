@@ -272,7 +272,6 @@ export interface DispatchRpcResponse {
 export const DISPATCH_METHODS = [
   "dispatch_task",
   "list_tasks",
-  "wait_task",
   "send_task",
   "stop_task",
   "read_task",

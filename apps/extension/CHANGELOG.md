@@ -10,6 +10,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 
 ### [Unreleased]
 
+#### 修复
+
+- **移除 Long Chat 阻塞式 `wait_task` 工具并自动迁移旧宿主与指令模板**：彻底移除 `wait_task` MCP 工具，避免协调器在派发后继续阻塞回合导致输入框无法继续发送消息；未传 `pipeline_id` 直接调用 `dispatch_task` 时自动创建并绑定管线（启动前落盘通知 `PipelineWatcher`，失败自动回滚），确保后台唤醒不漏不重；新增 `LONG_CHAT_PIPELINE_PROTOCOL_VERSION = 2` 检测，打开 Long Chat 时自动重启旧版 Herdr ACP 宿主以加载新版 MCP 工具集，并按精确哈希自动升级未手改的旧版 `~/.agent-resume-panel/long-chat/AGENTS.md`（保留用户自定义编辑）。
+
 ### [2.56.0]
 
 #### 新增
@@ -1209,6 +1213,10 @@ This file is used for Open VSX release notes and follows [Keep a Changelog](http
 ## English
 
 ### [Unreleased]
+
+#### Fixed
+
+- **Remove blocking `wait_task` from Long Chat and auto-migrate legacy hosts and `AGENTS.md`**: removed the blocking `wait_task` MCP tool so the coordinator always releases the turn immediately after dispatching instead of locking the composer; `dispatch_task` without `pipeline_id` now auto-creates and binds a pipeline (persisted and tracked before launch, rolled back on launch error) so `PipelineWatcher` reliably wakes the coordinator without duplicates; added `LONG_CHAT_PIPELINE_PROTOCOL_VERSION = 2` to automatically restart stale Herdr ACP hosts onto the new MCP toolset, and exact-hash auto-upgrade for unedited legacy `~/.agent-resume-panel/long-chat/AGENTS.md` templates while preserving custom user edits.
 
 ### [2.56.0]
 

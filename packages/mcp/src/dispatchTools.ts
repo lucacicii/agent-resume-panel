@@ -231,10 +231,10 @@ export function registerDispatchTools(
 ): void {
   const chatId = options.chatId;
 
-  const run = async (method: string, params: Record<string, unknown>, timeoutMs?: number) => {
+  const run = async (method: string, params: Record<string, unknown>) => {
     try {
       return jsonResult(
-        await callDispatchBridgeWithFailover(options.panelHome, chatId, method, { ...params, chatId }, timeoutMs)
+        await callDispatchBridgeWithFailover(options.panelHome, chatId, method, { ...params, chatId })
       );
     } catch (error) {
       return errorResult(error instanceof Error ? error.message : String(error));
@@ -404,12 +404,12 @@ export function registerDispatchTools(
     {
       title: "Dispatch coding task to a project",
       description:
-        "Launch a coding agent (defaults to the first installed dispatchable CLI, preferring omp) in a Herdr terminal rooted at the given project directory with the given prompt. Returns immediately without blocking; if another pipeline occupies the same working tree for writes, returns status='conflict_pending' with a decisionId so the user can choose git worktree, queue, or parallel.",
+        "Launch a coding agent (defaults to the first installed dispatchable CLI, preferring omp) in a Herdr terminal rooted at the given project directory with the given prompt. Returns immediately without blocking — end your turn right after dispatching so the user can keep typing; PipelineWatcher automatically wakes you up when workers settle. If pipeline_id is omitted, a pipeline is auto-created and its generated pipelineId is returned so you can track/update/stop it. If another pipeline occupies the same working tree for writes, returns status='conflict_pending' with a decisionId so the user can choose git worktree, queue, or parallel.",
       inputSchema: {
         pipeline_id: z
           .string()
           .optional()
-          .describe("Owning pipeline_id returned by create_pipeline (strongly recommended for multi-pipeline tracking)."),
+          .describe("Owning pipeline_id returned by create_pipeline (recommended; if omitted, a pipeline is auto-created and returned as pipelineId)."),
         stage: z
           .string()
           .optional()
@@ -437,7 +437,7 @@ export function registerDispatchTools(
         output_file: z
           .string()
           .optional()
-          .describe("Optional absolute file path where the worker writes its plan/review/report; wait_task and read_task read it first when present.")
+          .describe("Optional absolute file path where the worker writes its plan/review/report; read_task and background wakeups read it first when present.")
       },
       annotations: {
         readOnlyHint: false,
@@ -492,63 +492,18 @@ export function registerDispatchTools(
   );
 
   server.registerTool(
-    "wait_task",
-    {
-      title: "Wait for dispatched worker to finish or block",
-      description:
-        "Block on Herdr status events (no polling loop) until a dispatched worker reaches idle, done, stopped, blocked, or error, or until timeout_sec elapses. Returns the worker's final status plus a compact result preview (default 1200 chars, max 4000) and outputFile path containing the full output so you can chain Plan -> Implement -> Review -> Counter-review without bloating Long Chat context.",
-      inputSchema: {
-        task_id: z.string().describe("Task id returned by dispatch_task."),
-        timeout_sec: z
-          .number()
-          .int()
-          .min(1)
-          .max(600)
-          .optional()
-          .describe("Max seconds to wait before returning current state (default 180, max 600)."),
-        preview_chars: z
-          .number()
-          .int()
-          .min(100)
-          .max(4000)
-          .optional()
-          .describe("Max characters of inline result preview to return (default 1200, max 4000); full text is always saved to outputFile.")
-      },
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false
-      }
-    },
-    async (input) => {
-      const timeoutSec = input.timeout_sec ?? 180;
-      const rpcTimeoutMs = Math.max(RPC_TIMEOUT_MS, (timeoutSec + 15) * 1000);
-      return run(
-        "wait_task",
-        {
-          taskId: input.task_id,
-          timeoutSec,
-          ...(input.preview_chars ? { previewChars: input.preview_chars } : {})
-        },
-        rpcTimeoutMs
-      );
-    }
-  );
-
-  server.registerTool(
     "send_task",
     {
       title: "Send message to dispatched worker",
       description:
-        "Send a follow-up instruction to an existing dispatched worker (preferred over spawning a blank worker in the same pipeline). Automatically queues if the worker is busy/blocked (delivery='auto'), resumes exited workers when sessionRef is available, and re-checks write directory occupancy before reactivating a done pipeline.",
+        "Send a follow-up instruction to an existing dispatched worker (preferred over spawning a blank worker in the same pipeline). Returns immediately without blocking — end your turn right after sending; PipelineWatcher automatically wakes you up when the worker settles. Automatically queues if the worker is busy/blocked (delivery='auto'), resumes exited workers when sessionRef is available, and re-checks write directory occupancy before reactivating a done pipeline.",
       inputSchema: {
         task_id: z.string().describe("Task id returned by dispatch_task."),
         text: z.string().describe("Instruction text (or concise directive when paired with file_path)."),
         file_path: z
           .string()
           .optional()
-          .describe("Optional absolute file path (e.g. outputFile from wait_task/read_task) for the worker to read in full."),
+          .describe("Optional absolute file path (e.g. outputFile from read_task) for the worker to read in full."),
         delivery: z
           .enum(["auto", "immediate", "queue"])
           .optional()
@@ -580,7 +535,7 @@ export function registerDispatchTools(
     {
       title: "Stop dispatched worker",
       description:
-        "Kill a dispatched worker terminal, verify exit (throws if still live or Herdr cannot be refreshed), and mark the task stopped with stopReason='coordinator' (distinct from done/error); any concurrent wait_task resolves as stopped.",
+        "Kill a dispatched worker terminal, verify exit (throws if still live or Herdr cannot be refreshed), and mark the task stopped with stopReason='coordinator' (distinct from done/error).",
       inputSchema: {
         task_id: z.string().describe("Task id returned by dispatch_task.")
       },

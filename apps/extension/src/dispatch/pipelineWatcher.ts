@@ -82,6 +82,8 @@ interface TrackedChat {
   chatId: string;
   baselineInitialized: boolean;
   prevObsByTaskId: Map<string, PrevTaskObservation>;
+  /** Task IDs absorbed silently during the first baseline pass (never emitted a wakeup). */
+  baselineSwallowedTaskIds: Set<string>;
   lastTasks: DispatchTask[];
 }
 
@@ -169,8 +171,21 @@ export class PipelineWatcher {
     if (this.disposed) {
       return;
     }
-    setPipelineMutationNotifier((home, chatId) => {
+    setPipelineMutationNotifier((home, chatId, reason, launchedTaskId) => {
       this.ensureTracked(home, chatId);
+      if (reason === "dispatch_launched" && launchedTaskId) {
+        const tracked = this.trackedChats.get(chatId);
+        if (tracked) {
+          // Only seed if unseen OR silently absorbed by a racing first-baseline pass;
+          // never clobber an already-observed post-baseline settlement (avoids duplicate turn:seq wakeups).
+          if (
+            !tracked.prevObsByTaskId.has(launchedTaskId) ||
+            tracked.baselineSwallowedTaskIds.delete(launchedTaskId)
+          ) {
+            tracked.prevObsByTaskId.set(launchedTaskId, { status: "working" });
+          }
+        }
+      }
       this.schedulePreciseTimer(home, chatId);
       void this.reconcileChat(home, chatId);
     });
@@ -237,6 +252,7 @@ export class PipelineWatcher {
         chatId,
         baselineInitialized: false,
         prevObsByTaskId: new Map(),
+        baselineSwallowedTaskIds: new Set(),
         lastTasks: []
       });
     }
@@ -577,12 +593,18 @@ export class PipelineWatcher {
     const obsByTaskId = new Map(observations.map((o) => [o.task.taskId, o]));
 
     const isFirstBaseline = !tracked.baselineInitialized;
+    const preBaselineSeededIds = isFirstBaseline
+      ? new Set(tracked.prevObsByTaskId.keys())
+      : undefined;
     if (isFirstBaseline) {
       for (const obs of observations) {
-        tracked.prevObsByTaskId.set(obs.task.taskId, {
-          status: obs.task.status,
-          rawStamp: computeObservationRawStamp(obs)
-        });
+        if (!tracked.prevObsByTaskId.has(obs.task.taskId)) {
+          tracked.prevObsByTaskId.set(obs.task.taskId, {
+            status: obs.task.status,
+            rawStamp: computeObservationRawStamp(obs)
+          });
+          tracked.baselineSwallowedTaskIds.add(obs.task.taskId);
+        }
       }
       tracked.baselineInitialized = true;
     }
@@ -817,7 +839,7 @@ export class PipelineWatcher {
 
     // 3. Detect status transitions AND same-status newer-timestamp completions (P1-2),
     // atomically persisting handledEventKeys + transitionSeq + pendingWakeups.
-    if (!isFirstBaseline) {
+    if (!isFirstBaseline || (preBaselineSeededIds && preBaselineSeededIds.size > 0)) {
       try {
         const storeAfterDrain = loadPipelineStore(panelHome, chatId);
         const pendingTransitions: Array<{
@@ -828,6 +850,9 @@ export class PipelineWatcher {
 
         for (const obs of observations) {
           const { task } = obs;
+          if (isFirstBaseline && !preBaselineSeededIds?.has(task.taskId)) {
+            continue;
+          }
           const prev = tracked.prevObsByTaskId.get(task.taskId);
           const rawStamp = computeObservationRawStamp(obs);
 

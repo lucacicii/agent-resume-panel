@@ -5,12 +5,10 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const {
-  DISPATCH_WAIT_IDLE_GRACE_MS,
   collectDispatchTasks,
   formatFollowUpTerminalLine,
   formatStoppedTaskMessage,
   inferDispatchStatusFromJsonlTail,
-  isDispatchWaitSettled,
   isTerminalSettledAfterKill,
   mapDispatchStatus,
   needsFileHandoffForFollowUp,
@@ -103,29 +101,6 @@ assert.equal(
   formatFollowUpTerminalLine("Please read /tmp/review.md", "/tmp/review.md"),
   "Please read /tmp/review.md"
 );
-
-// Stale idle immediately after send_task must wait through the grace window.
-assert.equal(
-  isDispatchWaitSettled({ state: "live", status: { state: "idle" }, status_ms: 900 }, 1000, 1500),
-  false
-);
-// Once status_ms advances past lastSentAt or grace window elapses, idle settles.
-assert.equal(
-  isDispatchWaitSettled({ state: "live", status: { state: "idle" }, status_ms: 1200 }, 1000, 1500),
-  true
-);
-assert.equal(
-  isDispatchWaitSettled(
-    { state: "live", status: { state: "idle" }, status_ms: 900 },
-    1000,
-    1000 + DISPATCH_WAIT_IDLE_GRACE_MS + 1
-  ),
-  true
-);
-// Working never settles; blocked / done / error / finished settle immediately.
-assert.equal(isDispatchWaitSettled({ state: "live", status: { state: "working" } }, 1000, 50_000), false);
-assert.equal(isDispatchWaitSettled({ state: "live", status: { state: "blocked" }, status_ms: 900 }, 1000, 1050), true);
-assert.equal(isDispatchWaitSettled({ state: "finished", status: { state: "working" } }, 1000, 1050), true);
 
 // JSONL tail status inference for CLI agents without Herdr OSC 7501 status (e.g. omp):
 const ompCompletedTail = [

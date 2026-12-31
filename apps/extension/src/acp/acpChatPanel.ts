@@ -6,6 +6,7 @@ import * as vscode from "vscode";
 import {
   AcpHostSocketClient,
   AcpSessionHost,
+  LONG_CHAT_PIPELINE_PROTOCOL_VERSION,
   getProviderLabel,
   type AcpAgentCapabilitiesSummary,
   type AcpHostEvent,
@@ -33,6 +34,7 @@ import { acpWebviewAssetUris, acpWebviewResourceRoots } from "./acpWebviewAssets
 import { ACP_CHAT_MARKUP } from "./acpChatMarkup";
 import { parseFileReference, resolveTargetFilePath, isPathInWorkspace } from "./fileNavigation";
 import { ensureHerdrAcpHost, killHerdrAcpHost } from "./herdrAcpHost";
+import { ensureLongChatWorkspace } from "./newSession";
 import {
   ensureDispatchBridgeForChat,
   listDispatchTasks,
@@ -393,6 +395,9 @@ export class AcpChatPanel {
     this.post({ type: "status", status: "connecting", isRunning: false, isConnecting: true });
 
     try {
+      if (this.isLongChat()) {
+        ensureLongChatWorkspace(this.panelHome);
+      }
       const { cwd, fallbackFrom } = this.resolveWorkingDirectory();
       this.cwdFallbackNotice = fallbackFrom
         ? {
@@ -439,7 +444,7 @@ export class AcpChatPanel {
           const stopped = await killHerdrAcpHost(herdrEndpoint);
           if (!stopped) {
             throw new Error(
-              "An existing Herdr ACP host for this Long Chat is incompatible with dispatch-only mode and could not be stopped. Close its Herdr terminal and reconnect."
+              "An existing Herdr ACP host for this Long Chat is incompatible with the current Long Chat protocol and could not be stopped. Close its Herdr terminal and reconnect."
             );
           }
           if (!this.disposed) {
@@ -448,7 +453,7 @@ export class AcpChatPanel {
               attachStatus = await this.attachToHerdrHost(herdrEndpoint.socketPath);
               if (attachStatus !== "attached") {
                 throw new Error(
-                  "The Herdr ACP host for this Long Chat did not accept dispatch-only configuration. Close its Herdr terminal and reconnect."
+                  "The Herdr ACP host for this Long Chat did not accept the current Long Chat protocol. Close its Herdr terminal and reconnect."
                 );
               }
             }
@@ -1608,7 +1613,9 @@ export class AcpChatPanel {
       }
       if (
         this.isLongChat() &&
-        (!snapshot.mcpServerNames?.includes("agent-resume-panel") || snapshot.dispatchOnly !== true)
+        (!snapshot.mcpServerNames?.includes("agent-resume-panel") ||
+          snapshot.dispatchOnly !== true ||
+          snapshot.pipelineProtocolVersion !== LONG_CHAT_PIPELINE_PROTOCOL_VERSION)
       ) {
         client.close();
         return "incompatible";

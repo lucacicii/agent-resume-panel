@@ -43,30 +43,31 @@ import {
   updateAcpRecord,
   validateIncomingImages
 } from "./store.js";
-import type {
-  AcpAgentLaunchConfig,
-  AcpAgentProvider,
-  AcpAvailableCommand,
-  AcpChatMessage,
-  AcpConfigOption,
-  AcpHostEvent,
-  AcpHostSnapshot,
-  AcpHostStatus,
-  AcpMcpServer,
-  AcpMode,
-  AcpPendingPermission,
-  AcpPermissionOutcome,
-  AcpPlanEntry,
-  AcpSendOptions,
-  AcpSessionModes,
-  AcpSessionRecord,
-  AcpToolCallInfo,
-  AcpToolCallLocation,
-  AcpToolCallStatus,
-  AcpTurnPhase,
-  AcpUsageInfo,
-  IncomingAcpImage,
-  LongChatMemorySummary
+import {
+  LONG_CHAT_PIPELINE_PROTOCOL_VERSION,
+  type AcpAgentLaunchConfig,
+  type AcpAgentProvider,
+  type AcpAvailableCommand,
+  type AcpChatMessage,
+  type AcpConfigOption,
+  type AcpHostEvent,
+  type AcpHostSnapshot,
+  type AcpHostStatus,
+  type AcpMcpServer,
+  type AcpMode,
+  type AcpPendingPermission,
+  type AcpPermissionOutcome,
+  type AcpPlanEntry,
+  type AcpSendOptions,
+  type AcpSessionModes,
+  type AcpSessionRecord,
+  type AcpToolCallInfo,
+  type AcpToolCallLocation,
+  type AcpToolCallStatus,
+  type AcpTurnPhase,
+  type AcpUsageInfo,
+  type IncomingAcpImage,
+  type LongChatMemorySummary
 } from "./types.js";
 
 export interface AcpSessionHostOptions {
@@ -185,7 +186,9 @@ export class AcpSessionHost extends EventEmitter {
       terminalAddress: this.terminalAddress,
       socketPath: this.socketPath,
       mcpServerNames: (this.options.mcpServers ?? []).map((server) => server.name),
-      dispatchOnly: this.record.source === "long-chat"
+      dispatchOnly: this.record.source === "long-chat",
+      pipelineProtocolVersion:
+        this.record.source === "long-chat" ? LONG_CHAT_PIPELINE_PROTOCOL_VERSION : undefined
     };
   }
 

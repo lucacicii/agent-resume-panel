@@ -68,9 +68,13 @@ test("dispatch tools forward RPCs to the dispatch bridge with the chat id", asyn
 
     const listed = (await client.listTools()).tools.map((tool) => tool.name);
     for (const name of [
+      "create_pipeline",
+      "list_pipelines",
+      "update_pipeline",
+      "stop_pipeline",
+      "request_pipeline_route",
       "dispatch_task",
       "list_tasks",
-      "wait_task",
       "read_task",
       "send_task",
       "stop_task",
@@ -83,6 +87,7 @@ test("dispatch tools forward RPCs to the dispatch bridge with the chat id", asyn
     ]) {
       assert.ok(listed.includes(name), `missing tool ${name}`);
     }
+    assert.equal(listed.includes("wait_task"), false, "blocking wait_task tool must be removed");
     assert.ok(listed.length >= 41, `expected all agent-resume-panel tools, got: ${listed.join(", ")}`);
 
     const dispatched = parseToolJson(
@@ -125,11 +130,6 @@ test("dispatch tools forward RPCs to the dispatch bridge with the chat id", asyn
     );
     assert.deepEqual(stoppedTasks.params, { chatId: "chat-long-1", status: "stopped" });
 
-    const waited = parseToolJson(
-      await client.callTool({ name: "wait_task", arguments: { task_id: "t1", timeout_sec: 30, preview_chars: 800 } })
-    );
-    assert.deepEqual(waited.params, { chatId: "chat-long-1", taskId: "t1", timeoutSec: 30, previewChars: 800 });
-
     const read = parseToolJson(
       await client.callTool({ name: "read_task", arguments: { task_id: "t1", lines: 12 } })
     );
@@ -155,7 +155,7 @@ test("dispatch tools forward RPCs to the dispatch bridge with the chat id", asyn
 
     assert.deepEqual(
       requests.map((request) => request.method),
-      ["dispatch_task", "dispatch_task", "dispatch_task", "list_tasks", "list_tasks", "wait_task", "read_task", "send_task", "stop_task"]
+      ["dispatch_task", "dispatch_task", "dispatch_task", "list_tasks", "list_tasks", "read_task", "send_task", "stop_task"]
     );
 
     failNext = true;

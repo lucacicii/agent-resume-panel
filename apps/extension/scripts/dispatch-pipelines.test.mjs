@@ -832,3 +832,170 @@ test("P1-3 & P1-4 & P2-6 & P2-8: Conflict Cancel cleanup, queuedAction preservat
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("dispatchPipelineTask without pipelineId auto-creates a pipeline and Watcher wakes coordinator even on immediate settle", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "arp-auto-pipe-"));
+  const panelHome = path.join(root, "panel-home");
+  const repoDir = path.join(root, "repo-auto");
+  fs.mkdirSync(repoDir, { recursive: true });
+  const chatId = "chat-auto-pipe";
+  const terminals = [];
+  let launchedLabels;
+  const previousTracker = activeTracker;
+
+  activeTracker = {
+    isDaemonAvailable: () => true,
+    getTerminals: () => terminals.slice(),
+    refresh: async () => undefined,
+    onDidChange: () => ({ dispose() {} }),
+    killTerminal: async () => undefined,
+    sendText: async () => undefined
+  };
+
+  const watcher = new PipelineWatcher();
+  watcher.start();
+
+  // Simulate a fast worker that finishes immediately upon launch (before the first reconcile reads it).
+  launchCommandOverride = async (opts) => {
+    launchedLabels = opts.labels;
+    const taskId = opts.labels?.[DISPATCH_LABEL_TASK] ?? "auto";
+    const addr = `term-${taskId}`;
+    terminals.push(
+      makeTerm(chatId, taskId, {
+        address: addr,
+        name: opts.name,
+        cwd: opts.cwd,
+        state: "finished",
+        finished_ms: 2500,
+        status: { state: "done" },
+        labels: opts.labels
+      })
+    );
+    return { launched: true, prefillAddress: addr };
+  };
+
+  try {
+    const launched = await dispatchPipelineTask(
+      { projectPath: repoDir, prompt: "check v2.56 release status", provider: "omp", mode: "readonly", name: "check-release" },
+      chatId,
+      panelHome
+    );
+    assert.equal(typeof launched.pipelineId, "string");
+    assert.ok(launched.pipelineId.startsWith("p_"));
+    assert.equal(launchedLabels?.[DISPATCH_LABEL_PIPELINE], launched.pipelineId);
+
+    // Reconcile and verify the fast-settled worker was NOT swallowed by first-baseline init.
+    await watcher.reconcileChat(panelHome, chatId);
+    const store = loadPipelineStore(panelHome, chatId);
+    const created = store.pipelines.find((p) => p.pipelineId === launched.pipelineId);
+    assert.ok(created, "auto-created pipeline must be persisted");
+    assert.equal(created.title, "check-release");
+    assert.equal(created.activeWorkerId, launched.taskId);
+    assert.equal(created.defaultMode, "readonly");
+    const initialWakeups = store.pendingWakeups.filter(
+      (w) => w.pipelineId === launched.pipelineId && w.taskId === launched.taskId && w.status === "done"
+    );
+    assert.equal(initialWakeups.length, 1, "Watcher must queue exactly one wakeup event");
+
+    // Round-2 regression: if reconcileChat ALREADY observed a fast worker settled without a raw
+    // timestamp (turn:seq fallback) BEFORE dispatch_launched fires, dispatch_launched MUST NOT
+    // clobber prevObsByTaskId and trigger a duplicate wakeup.
+    launchCommandOverride = async (opts) => {
+      const taskId = opts.labels?.[DISPATCH_LABEL_TASK] ?? "fast-no-ts";
+      const addr = `term-${taskId}`;
+      terminals.push(
+        makeTerm(chatId, taskId, {
+          address: addr,
+          name: opts.name,
+          cwd: opts.cwd,
+          state: "finished",
+          finished_ms: undefined,
+          status: { state: "done" },
+          status_ms: undefined,
+          labels: opts.labels
+        })
+      );
+      // Force an early reconcile pass right inside launch (before dispatch_launched notifies).
+      await watcher.reconcileChat(panelHome, chatId);
+      return { launched: true, prefillAddress: addr };
+    };
+    const fastNoTs = await dispatchPipelineTask(
+      { pipelineId: launched.pipelineId, projectPath: repoDir, prompt: "fast no-ts", provider: "omp", mode: "readonly" },
+      chatId,
+      panelHome
+    );
+    await watcher.reconcileChat(panelHome, chatId);
+    const fastWakeups = loadPipelineStore(panelHome, chatId).pendingWakeups.filter(
+      (w) => w.taskId === fastNoTs.taskId && w.status === "done"
+    );
+    assert.equal(fastWakeups.length, 1, "dispatch_launched must not clobber already-observed settlement into a duplicate turn:seq wakeup");
+
+    // Failed launch on auto-created pipeline must roll back and leave no orphan pipeline.
+    launchCommandOverride = async () => {
+      throw new Error("boom");
+    };
+    await assert.rejects(
+      () => dispatchPipelineTask({ projectPath: repoDir, prompt: "should fail", provider: "omp", mode: "readonly" }, chatId, panelHome),
+      /boom/
+    );
+    assert.equal(loadPipelineStore(panelHome, chatId).pipelines.length, 1);
+  } finally {
+    launchCommandOverride = undefined;
+    activeTracker = previousTracker;
+    watcher.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("ensureLongChatWorkspace upgrades unedited legacy AGENTS.md and preserves custom user edits", () => {
+  const { ensureLongChatWorkspace, shouldUpgradeLongChatAgentsMd } = require("../out/acp/newSession.js");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "arp-agents-upgrade-"));
+  try {
+    // 1. Fresh workspace seeds v2 marker + sha256.
+    const ws = ensureLongChatWorkspace(root);
+    const agentsPath = path.join(ws, "AGENTS.md");
+    const seeded = fs.readFileSync(agentsPath, "utf8");
+    assert.match(seeded, /^<!-- agent-resume-long-chat-agents:v2 sha256:[0-9a-f]{64} -->/);
+    assert.equal(seeded.includes("wait_task({"), false);
+    assert.equal(shouldUpgradeLongChatAgentsMd(seeded), false);
+
+    // 2. Unedited v2.56.0 template (with real backticks) auto-upgrades to v2.
+    const legacyV256 = execFileSync("git", ["show", "9b14ca3d:apps/extension/src/acp/newSession.ts"], {
+      cwd: path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../.."),
+      encoding: "utf8"
+    });
+    const m256 = legacyV256.match(/const LONG_CHAT_AGENTS_MD = `([\s\S]*?)\n`;/);
+    assert.ok(m256);
+    const unedited256 = m256[1].replace(/\\`/g, "`").replace(/\\\$/g, "$");
+    fs.writeFileSync(agentsPath, `${unedited256}\n`, "utf8");
+    assert.equal(shouldUpgradeLongChatAgentsMd(unedited256), true);
+    ensureLongChatWorkspace(root);
+    assert.equal(fs.readFileSync(agentsPath, "utf8"), seeded);
+
+    // 3. Unedited v2.55.0 template (d770a2aa) auto-upgrades to v2.
+    const legacyV255 = execFileSync("git", ["show", "d770a2aa:apps/extension/src/acp/newSession.ts"], {
+      cwd: path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../.."),
+      encoding: "utf8"
+    });
+    const m255 = legacyV255.match(/const LONG_CHAT_AGENTS_MD = `([\s\S]*?)\n`;/);
+    assert.ok(m255);
+    const unedited255 = m255[1].replace(/\\`/g, "`").replace(/\\\$/g, "$");
+    fs.writeFileSync(agentsPath, `${unedited255}\n`, "utf8");
+    assert.equal(shouldUpgradeLongChatAgentsMd(unedited255), true);
+    ensureLongChatWorkspace(root);
+    assert.equal(fs.readFileSync(agentsPath, "utf8"), seeded);
+
+    // 4. User-edited legacy file (even with wait_task intact) is NEVER overwritten.
+    const userEditedLegacy = `${unedited255}\n\n## My custom rule\nAlways speak Japanese.\n`;
+    fs.writeFileSync(agentsPath, userEditedLegacy, "utf8");
+    assert.equal(shouldUpgradeLongChatAgentsMd(userEditedLegacy), false);
+    ensureLongChatWorkspace(root);
+    assert.equal(fs.readFileSync(agentsPath, "utf8"), userEditedLegacy);
+
+    // 5. User-edited marker-versioned older file is NEVER overwritten.
+    const userEditedMarker = "<!-- agent-resume-long-chat-agents:v1 sha256:0000000000000000000000000000000000000000000000000000000000000000 -->\n# Custom\n";
+    assert.equal(shouldUpgradeLongChatAgentsMd(userEditedMarker), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

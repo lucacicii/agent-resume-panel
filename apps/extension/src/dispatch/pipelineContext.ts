@@ -72,7 +72,7 @@ export function buildPipelineContextPrefix(params: {
 
   const lines: string[] = [
     "[Long Chat Pipeline Context]",
-    "Protocol: Release turn immediately after dispatch_task/send_task/request_pipeline_route (no long wait_task). Prefer send_task to activeWorkerId over spawning blank workers. Mark pipelines done promptly when finished.",
+    "Protocol: NEVER wait or poll for workers (wait_task is removed). Immediately after create_pipeline/dispatch_task/send_task/request_pipeline_route, write a brief status line and END YOUR TURN so the user can keep typing; PipelineWatcher wakes you automatically on worker events. Prefer send_task to activeWorkerId over spawning blank workers. Mark pipelines done promptly when finished.",
     pinned
       ? `[Pinned Pipeline: ${pinned.pipelineId}] ("${pinned.title}") — User pinned this pipeline. Act on it directly and do NOT call request_pipeline_route.`
       : "Pinned pipeline: none (auto-route enabled; if ambiguous across pipelines, call request_pipeline_route and end turn without dispatching)."

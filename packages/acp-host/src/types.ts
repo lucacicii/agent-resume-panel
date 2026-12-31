@@ -235,6 +235,8 @@ export interface LongChatMemorySummary {
   isCompacting: boolean;
 }
 
+export const LONG_CHAT_PIPELINE_PROTOCOL_VERSION = 2;
+
 export interface AcpHostSnapshot {
   record: AcpSessionRecord;
   messages: AcpChatMessage[];
@@ -255,6 +257,7 @@ export interface AcpHostSnapshot {
   socketPath?: string;
   mcpServerNames?: string[];
   dispatchOnly?: boolean;
+  pipelineProtocolVersion?: number;
 }
 
 /** Messages sent from attached UDS client -> AcpSessionHost. */
